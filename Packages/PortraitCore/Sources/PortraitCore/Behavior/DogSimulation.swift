@@ -863,12 +863,26 @@ public struct WorldEngine: Sendable {
         return candidates.last?.id
     }
 
+    /// Restores persisted world entities (dogs, reservations, props, RNG, rare-event ledger)
+    /// before `reconcileAfterResume` fast-forwards across offline downtime.
+    public mutating func restore(from persisted: PersistedWorldState) {
+        self.rng = persisted.rng
+        if persisted.dogs.count == self.profiles.count {
+            self.dogs = persisted.dogs
+            self.reservations = persisted.reservations
+        }
+        self.props = persisted.props
+        self.ledger = persisted.ledger
+    }
+
     /// Emits a pure render draw-list snapshot for the Metal compositor & thermal/FPS governor.
+    /// `displayTimestampOverride` previews lighting/sky at another time without mutating `clockGuard`.
     public func renderSnapshot(
         thermalLevel: ThermalLevel = .nominal,
-        isOnExternalPower: Bool = true
+        isOnExternalPower: Bool = true,
+        displayTimestampOverride: PortraitTimestamp? = nil
     ) -> RenderSnapshot {
-        let now = clockGuard.lastTrustedCheckpoint
+        let now = displayTimestampOverride ?? clockGuard.lastTrustedCheckpoint
         let localDate = CivilDate(timestamp: now, utcOffsetSeconds: almanac.location.utcOffsetSeconds)
         let season = localDate.season(northernHemisphere: almanac.location.latitudeDegrees >= 0)
         let sky = OfflineAstronomy.evaluate(date: localDate, location: almanac.location)

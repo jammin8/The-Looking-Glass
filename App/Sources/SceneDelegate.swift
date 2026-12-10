@@ -32,4 +32,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidEnterBackground(_ scene: UIScene) {
         rootViewController?.handleSceneDidEnterBackground()
     }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        rootViewController?.handleSceneDidDisconnect()
+        rootViewController = nil
+        window = nil
+    }
 }

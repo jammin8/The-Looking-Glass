@@ -65,6 +65,9 @@ final class LocalWeatherService: NSObject {
         }
 
         return await withCheckedContinuation { continuation in
+            if let existing = self.locationContinuation {
+                existing.resume(returning: nil)
+            }
             self.locationContinuation = continuation
             self.locationManager.requestLocation()
         }

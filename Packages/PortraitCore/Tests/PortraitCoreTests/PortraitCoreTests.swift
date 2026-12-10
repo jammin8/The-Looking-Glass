@@ -275,4 +275,25 @@ struct PortraitCoreTests {
             _ = try PackageValidator.inspectStoreOnlyZip(compressedZip)
         }
     }
+
+    @Test("Time preview override leaves live ClockSanityGuard untouched and restore(from:) preserves state")
+    func timePreviewAndStateRestore() {
+        let t0 = PortraitTimestamp(unixSeconds: 1_767_268_800) // midday
+        var engine = WorldEngine(worldSeed: 9001, initialWallClock: t0)
+        for step in 1...40 {
+            engine.advance(wallClock: t0.adding(seconds: Int64(step * 60)), monotonicSeconds: Int64(step * 60))
+        }
+        let checkpointBefore = engine.clockGuard.lastTrustedCheckpoint
+        let previewSnap = engine.renderSnapshot(displayTimestampOverride: checkpointBefore.adding(seconds: 12 * 3600))
+        #expect(previewSnap.timestamp == checkpointBefore.adding(seconds: 12 * 3600))
+        #expect(engine.clockGuard.lastTrustedCheckpoint == checkpointBefore)
+
+        let saved = PersistedWorldState(packageID: "stone-hearth", packageVersion: "0.1.0", engine: engine)
+        var restored = WorldEngine(worldSeed: saved.worldSeed, initialWallClock: saved.savedAt)
+        restored.restore(from: saved)
+        #expect(restored.dogs == engine.dogs)
+        #expect(restored.rng == engine.rng)
+        #expect(restored.props == engine.props)
+        #expect(restored.ledger == engine.ledger)
+    }
 }
