@@ -57,6 +57,10 @@ final class PortraitSessionController {
     private static let orientationModeKey = "lg_orientation_mode"
     private static let nightDimKey = "lg_night_dim_enabled"
     private static let onboardingDoneKey = "lg_onboarding_done"
+    private static let sensorTierKey = "lg_sensor_tier"
+
+    private var savedSensorTier: SensorPrivacyTier
+    private var wasInNightDim = false
 
     init() {
         let defaults = UserDefaults.standard
@@ -65,6 +69,8 @@ final class PortraitSessionController {
         let savedOrient = defaults.string(forKey: Self.orientationModeKey).flatMap(FrameOrientationMode.init(rawValue:))
         self.orientationMode = savedOrient ?? .autoFollowDevice
         self.nightDimEnabled = defaults.object(forKey: Self.nightDimKey) as? Bool ?? true
+        let rawTier = defaults.object(forKey: Self.sensorTierKey) as? Int
+        self.savedSensorTier = rawTier.flatMap(SensorPrivacyTier.init(rawValue:)) ?? .tier1AmbientAndKnock
 
         self.weatherService = LocalWeatherService()
         self.sensors = SensorManager()
@@ -89,7 +95,7 @@ final class PortraitSessionController {
             nightDim: dimSched,
             initialWallClock: PortraitTimestamp(unixSeconds: nowSec),
             initialMonotonicSeconds: 0,
-            maxEnabledTier: .tier1AmbientAndKnock
+            maxEnabledTier: savedSensorTier
         )
 
         switch store.load() {
@@ -100,7 +106,7 @@ final class PortraitSessionController {
                 nightDim: dimSched,
                 initialWallClock: persisted.savedAt,
                 initialMonotonicSeconds: 0,
-                maxEnabledTier: .tier1AmbientAndKnock
+                maxEnabledTier: savedSensorTier
             )
             newEngine.reconcileAfterResume(
                 wallClock: PortraitTimestamp(unixSeconds: nowSec),
@@ -123,7 +129,7 @@ final class PortraitSessionController {
 
     func start(screen: UIScreen?) {
         sensors.updateDeviceMetrics(screen: screen)
-        sensors.setTier(.tier1AmbientAndKnock)
+        sensors.setTier(savedSensorTier)
         saveCheckpoint()
         refreshLiveWeatherAsync()
     }
@@ -134,6 +140,8 @@ final class PortraitSessionController {
     }
 
     func setSensorTier(_ tier: SensorPrivacyTier) {
+        savedSensorTier = tier
+        UserDefaults.standard.set(tier.rawValue, forKey: Self.sensorTierKey)
         engine.setMaxSensorTier(tier)
         sensors.setTier(tier)
     }
@@ -200,10 +208,17 @@ final class PortraitSessionController {
         let onPower = sensors.telemetry.isOnExternalPower
         let snap = engine.renderSnapshot(thermalLevel: thermal, isOnExternalPower: onPower)
 
-        if snap.lighting.isNightDimWindow, let screen {
-            let desired = CGFloat(snap.lighting.displayBrightness)
-            if abs(screen.brightness - desired) > 0.04 {
-                screen.brightness = desired
+        if let screen {
+            if snap.lighting.isNightDimWindow {
+                wasInNightDim = true
+                let desired = CGFloat(snap.lighting.displayBrightness)
+                if abs(screen.brightness - desired) > 0.04 {
+                    screen.brightness = desired
+                }
+            } else if wasInNightDim {
+                // Smoothly restore daytime brightness at 06:00 AM when leaving the night-dim window
+                wasInNightDim = false
+                screen.brightness = CGFloat(snap.lighting.displayBrightness)
             }
         }
 

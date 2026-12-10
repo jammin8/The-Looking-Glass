@@ -291,6 +291,7 @@ fragment float4 roomFinalCompositeFragment(
     texture2d<float> bakedWindowMask [[texture(3)]],
     texture2d<float> paperTexture [[texture(4)]],
     texture2d<float> heroDogTex [[texture(5)]],
+    texture2d<float> heroDogBlinkTex [[texture(6)]],
     constant RoomUniforms& u [[buffer(0)]]
 ) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
@@ -358,16 +359,17 @@ fragment float4 roomFinalCompositeFragment(
             float shafts = 0.55 + 0.45 * sin(across * 46.0 + 0.6);
             float beamMask = smoothstep(beamWidth, 0.02, abs(across)) * smoothstep(-0.06, 0.08, along) * smoothstep(0.75, 0.15, along);
             float3 beamCol = mix(float3(1.35, 0.84, 0.40), float3(1.08, 0.98, 0.84), clamp(u.windowSun, 0.0, 1.0));
-            col += beamCol * beamMask * shafts * u.windowSun * 0.14;
+            // Fable: 6-8% soft-edged additive beam; floor sun pool carries the main light
+            col += beamCol * beamMask * shafts * u.windowSun * 0.07;
 
             // Gentle drifting golden dust motes strictly inside the sunbeam
-            for (int m = 0; m < 10; ++m) {
+            for (int m = 0; m < 16; ++m) {
                 float mf = float(m);
-                float mx = u.windowCenterUV.x - 0.06 - 0.34 * fract(sin(mf * 91.7) * 43758.5) + sin(u.timeSeconds * 0.28 + mf * 2.1) * 0.018;
-                float my = u.windowCenterUV.y - 0.04 - 0.42 * fract(cos(mf * 47.3) * 28461.2) + cos(u.timeSeconds * 0.22 + mf * 1.7) * 0.016;
+                float mx = u.windowCenterUV.x - 0.06 - 0.34 * fract(sin(mf * 91.7) * 43758.5) + sin(u.timeSeconds * 0.22 + mf * 2.1) * 0.018;
+                float my = u.windowCenterUV.y - 0.04 - 0.42 * fract(cos(mf * 47.3) * 28461.2) + cos(u.timeSeconds * 0.18 + mf * 1.7) * 0.016;
                 float md = length((uv - float2(mx, my)) * float2(1.0, u.resolution.y / max(1.0, u.resolution.x)));
-                float mote = smoothstep(0.0032, 0.0008, md) * (0.45 + 0.55 * sin(u.timeSeconds * 1.1 + mf * 3.1));
-                col += beamCol * mote * beamMask * u.windowSun * 0.55;
+                float mote = smoothstep(0.0028, 0.0007, md) * (0.35 + 0.65 * sin(u.timeSeconds * 0.85 + mf * 3.1));
+                col += beamCol * mote * beamMask * u.windowSun * 0.42;
             }
         }
     }
@@ -398,34 +400,56 @@ fragment float4 roomFinalCompositeFragment(
         col += precipCol * speck * wMask * 0.65;
     }
 
-    // 4A. Sculpted Cycles Hero Spotted Dog Layer (5-layer grounding + live relighting + breathing!)
+    // 4A. Painted-Realism Hero Spotted Dog Layer (Fable anti-sticker spec: wrap-diffuse ±25%, edge bleed, occlusion lip, irregular breathing!)
     if (u.hasHeroDogSprite == 1 && heroDogTex.get_width() > 4) {
         float2 localD = (uv - u.heroDogCenterUV) / max(u.heroDogSizeUV, float2(0.001)) + 0.5;
-        // Layer 1 & 2: Soft velvet cushion / rug contact shadow + belly AO directly beneath the dog
-        float2 shP = (localD - float2(0.50, 0.22)) / float2(0.42, 0.16);
-        float contactShadow = exp(-dot(shP, shP) * 1.45);
-        col *= (1.0 - 0.62 * contactShadow);
+        // Layer 1 & 2: Soft cushion compression contact shadow + ambient occlusion beneath the dog
+        float2 shP = (localD - float2(0.50, 0.18)) / float2(0.40, 0.14);
+        float contactShadow = exp(-dot(shP, shP) * 1.65);
+        float3 roomUnderDog = col;
+        col *= (1.0 - 0.58 * contactShadow);
 
         if (localD.x > 0.0 && localD.x < 1.0 && localD.y > 0.0 && localD.y < 1.0) {
-            // Subtle 0.35 Hz ribcage breathing expansion (>= 3 px on iPad!) + reactive ear perk
-            float breathWave = sin(u.dogBreathPhase) * 0.014 * smoothstep(0.18, 0.55, localD.y) * smoothstep(0.88, 0.45, localD.y);
-            float earPerk = u.dogAttention * 0.012 * smoothstep(0.60, 0.95, localD.y);
-            float2 animUV = float2(localD.x, clamp(1.0 - (localD.y - breathWave - earPerk), 0.0, 1.0));
+            // Irregular organic ribcage breathing (1.5-2% swell, head lagging gently) + occasional subtle ear perk
+            float breathSig = sin(u.dogBreathPhase) + 0.22 * sin(u.dogBreathPhase * 0.43 + 1.1);
+            float ribMask = smoothstep(0.16, 0.46, localD.y) * smoothstep(0.76, 0.42, localD.y);
+            float headLag = sin(u.dogBreathPhase - 0.55) * 0.0035 * smoothstep(0.58, 0.85, localD.y);
+            float earPerk = u.dogAttention * 0.009 * smoothstep(0.68, 0.96, localD.y);
+            float2 animUV = float2(localD.x, clamp(1.0 - (localD.y - breathSig * 0.011 * ribMask - headLag - earPerk), 0.0, 1.0));
             float4 dogRGBA = heroDogTex.sample(s, animUV);
+            if (u.dogBlinkAmount > 0.01 && heroDogBlinkTex.get_width() > 4) {
+                float4 blinkRGBA = heroDogBlinkTex.sample(s, animUV);
+                dogRGBA = mix(dogRGBA, blinkRGBA, clamp(u.dogBlinkAmount, 0.0, 1.0));
+            }
             if (dogRGBA.a > 0.01) {
-                float3 dogAlbedo = dogRGBA.rgb / max(dogRGBA.a, 0.001);
-                // Live relighting: warm hearth firelight on left flank + cool window sky/moonlight on right flank + ambient
-                float fireSide = smoothstep(0.85, 0.15, localD.x);
-                float winSide = smoothstep(0.15, 0.85, localD.x);
-                float seatAO = smoothstep(0.08, 0.34, localD.y);
-                float3 ambientL = float3(0.24, 0.22, 0.20) * (0.45 + 0.55 * u.exteriorSky);
-                float3 fireL = float3(1.55, 0.62, 0.14) * (u.hearthFire * flicker) * (0.42 + 0.82 * fireSide);
-                float3 skyL = float3(0.58, 0.72, 1.05) * (u.exteriorSky * 0.68 + u.moonlight * 0.72) * (0.35 + 0.75 * winSide);
-                float3 sunL = float3(1.20, 0.94, 0.68) * (u.windowSun * 0.55) * winSide;
-                float3 relitDog = dogAlbedo * (ambientL + fireL + skyL + sunL) * mix(0.62, 1.0, seatAO);
-                // Warm velvet floor/cushion bounce glow on lower underside
-                relitDog += float3(0.16, 0.035, 0.025) * (1.0 - seatAO) * u.hearthFire * 0.45;
-                col = mix(col, relitDog, dogRGBA.a);
+                // Hero textures are explicitly premultiplied on load; recover clean albedo safely
+                float3 dogAlbedo = clamp(dogRGBA.rgb / max(dogRGBA.a, 0.02), float3(0.018), float3(0.78));
+
+                // Fable: Wrap-diffuse room lighting capped at ±25% so painted brushwork always survives!
+                float fireSide = smoothstep(0.88, 0.12, localD.x);
+                float winSide = smoothstep(0.12, 0.88, localD.x);
+                float seatAO = smoothstep(0.06, 0.28, localD.y);
+                float3 roomBase = float3(0.78, 0.76, 0.74) * (0.48 + 0.52 * max(u.exteriorSky, u.hearthFire * 0.85));
+                float3 warmWrap = float3(0.32, 0.13, 0.03) * (u.hearthFire * flicker) * (0.35 + 0.65 * fireSide);
+                float3 coolWrap = float3(0.12, 0.16, 0.25) * (u.exteriorSky * 0.65 + u.moonlight * 0.85) * (0.30 + 0.70 * winSide);
+                float3 sunWrap = float3(0.24, 0.19, 0.12) * (u.windowSun * 0.55) * winSide;
+                float3 lightMult = clamp(roomBase + warmWrap + coolWrap + sunWrap, float3(0.22), float3(1.18));
+                float3 relitDog = dogAlbedo * lightMult * mix(0.66, 1.0, seatAO);
+                // Warm velvet cushion bounce on lower fur
+                relitDog += roomUnderDog * 0.18 * (1.0 - seatAO);
+
+                // Anti-sticker edge integration: bleed 18% of room color into the outer 3-4 px antialiased fur rim!
+                float2 pxStep = float2(3.0 / max(1.0, float(heroDogTex.get_width())), 3.0 / max(1.0, float(heroDogTex.get_height())));
+                float aMin = min(
+                    min(heroDogTex.sample(s, animUV + float2(pxStep.x, 0)).a, heroDogTex.sample(s, animUV - float2(pxStep.x, 0)).a),
+                    min(heroDogTex.sample(s, animUV + float2(0, pxStep.y)).a, heroDogTex.sample(s, animUV - float2(0, pxStep.y)).a)
+                );
+                float rimFactor = clamp(dogRGBA.a - aMin, 0.0, 1.0);
+                relitDog = mix(relitDog, roomUnderDog, rimFactor * 0.20);
+
+                // Subtle foreground velvet seat lip soft-feathers the bottom 5% so she sits IN the chair, not on top
+                float chairNest = smoothstep(0.02, 0.10, localD.y);
+                col = mix(col, relitDog, dogRGBA.a * chairNest);
             }
         }
     }

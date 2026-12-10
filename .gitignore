@@ -17,6 +17,10 @@ Local.xcconfig
 *.blend1
 *.blend2
 
+# Locally rendered room light passes & private dog sprites (regenerated or loaded via .lppkg)
+App/Resources/Rooms/
+App/Resources/Dogs/
+
 # Swift Package Manager & Xcode build/user artifacts
 .build/
 .swiftpm/

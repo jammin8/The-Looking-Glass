@@ -228,23 +228,113 @@ def generate_persian_rug_png(out_path: Path, style: str = "stone-hearth", w: int
     return out_path
 
 
+def generate_tapestry_png(out_path: Path, style: str = "stone-hearth", w: int = 512, h: int = 768) -> Path:
+    """Generates a woven medieval damask or botanical linen wall tapestry in pure code."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    u = xx / float(w)
+    v = yy / float(h)
+    au = np.abs(u - 0.5) * 2.0
+    av = np.abs(v - 0.5) * 2.0
+
+    if style == "sunlit-cottage":
+        bg = np.array([0.52, 0.48, 0.39], dtype=np.float32)
+        motif = np.array([0.24, 0.34, 0.22], dtype=np.float32)
+        gold = np.array([0.58, 0.44, 0.24], dtype=np.float32)
+        border = np.array([0.36, 0.26, 0.18], dtype=np.float32)
+    else:
+        bg = np.array([0.22, 0.028, 0.028], dtype=np.float32)
+        motif = np.array([0.36, 0.14, 0.05], dtype=np.float32)
+        gold = np.array([0.48, 0.33, 0.12], dtype=np.float32)
+        border = np.array([0.08, 0.025, 0.025], dtype=np.float32)
+
+    img = np.broadcast_to(bg, (h, w, 3)).copy()
+    edge = np.maximum(au, av)
+    img[edge > 0.88] = border
+    img[(edge > 0.84) & (edge <= 0.88)] = gold
+
+    # Woven damask floral lattice across field
+    damask = np.sin(u * 26.0 + np.sin(v * 18.0)) * np.cos(v * 34.0)
+    img[(edge <= 0.84) & (damask > 0.25)] = motif
+    medallion = ((au * 1.4) ** 2 + (av * 1.1) ** 2) < 0.28
+    filigree = (np.sin(au * 42.0) * np.cos(av * 42.0)) > 0.35
+    img[medallion & filigree] = gold
+
+    # Vertical woven warp/weft thread sheen + age darkening near edges
+    rng = np.random.default_rng(1482)
+    threads = (0.90 + 0.18 * rng.random((h, w, 1), dtype=np.float32)) * (0.95 + 0.05 * np.sin(xx * 2.4))[:, :, None]
+    shade = np.clip(1.0 - 0.35 * (edge ** 2), 0.55, 1.0)[:, :, None]
+    img = np.clip(img * threads * shade, 0.0, 1.0)
+
+    bpy_img = bpy.data.images.new("WallTapestryImg", width=w, height=h, alpha=False)
+    rgba = np.ones((h, w, 4), dtype=np.float32)
+    rgba[:, :, :3] = np.power(img, 1.0 / 2.2)
+    bpy_img.pixels.foreach_set(rgba.ravel())
+    bpy_img.filepath_raw = str(out_path)
+    bpy_img.file_format = "PNG"
+    bpy_img.save()
+    bpy.data.images.remove(bpy_img)
+    strip_png_metadata(out_path)
+    return out_path
+
+
+def generate_wood_planks_png(out_path: Path, w: int = 1024, h: int = 1024) -> Path:
+    """Generates warm sunlit honey-oak cottage floorboards with plank seams & wood grain."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    u = xx / float(w)
+    v = yy / float(h)
+
+    plank_idx = np.floor(u * 10.0).astype(np.int32)
+    plank_u = (u * 10.0) - plank_idx
+    seam = (plank_u < 0.025) | (plank_u > 0.975)
+
+    # Staggered butt joints per plank
+    butt_v = (v * 3.0 + (plank_idx % 3) * 0.37) % 1.0
+    butt_seam = butt_v < 0.012
+
+    rng = np.random.default_rng(4207)
+    plank_tone = 0.84 + 0.28 * rng.random(12, dtype=np.float32)[plank_idx % 12]
+    grain = 0.88 + 0.14 * np.sin(v * 68.0 + np.sin(u * 90.0 + plank_idx * 1.7) * 2.4)
+    grain += 0.06 * np.cos(u * 210.0 + np.sin(v * 25.0) * 3.0)
+
+    base = np.array([0.46, 0.30, 0.16], dtype=np.float32)
+    img = base[None, None, :] * (plank_tone * grain)[:, :, None]
+    img[seam | butt_seam] = np.array([0.11, 0.07, 0.04], dtype=np.float32)
+    img = np.clip(img, 0.0, 1.0)
+
+    bpy_img = bpy.data.images.new("CottagePlanksImg", width=w, height=h, alpha=False)
+    rgba = np.ones((h, w, 4), dtype=np.float32)
+    rgba[:, :, :3] = np.power(img, 1.0 / 2.2)
+    bpy_img.pixels.foreach_set(rgba.ravel())
+    bpy_img.filepath_raw = str(out_path)
+    bpy_img.file_format = "PNG"
+    bpy_img.save()
+    bpy.data.images.remove(bpy_img)
+    strip_png_metadata(out_path)
+    return out_path
+
+
 def generate_hearth_painting_png(out_path: Path, w: int = 512, h: int = 384) -> Path:
     """Generates an original antique pastoral landscape oil painting for the overmantel frame."""
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     u = xx / float(w)
     v = yy / float(h)
 
-    # Golden twilight sky over misty hills and dark highland pines
+    # Golden twilight sky over misty hills and dark highland pines (rich oil contrast!)
     sky = (
-        np.array([0.09, 0.07, 0.05], dtype=np.float32) * (1.0 - v[:, :, None])
-        + np.array([0.28, 0.19, 0.10], dtype=np.float32) * np.exp(-((v - 0.52) * 3.2) ** 2)[:, :, None]
-        + np.array([0.05, 0.06, 0.09], dtype=np.float32) * v[:, :, None]
+        np.array([0.04, 0.03, 0.02], dtype=np.float32) * (1.0 - v[:, :, None])
+        + np.array([0.20, 0.12, 0.05], dtype=np.float32) * np.exp(-((v - 0.56) * 3.8) ** 2)[:, :, None]
+        + np.array([0.025, 0.038, 0.068], dtype=np.float32) * v[:, :, None]
     )
     img = sky.copy()
-    hill1 = 0.42 + 0.08 * np.sin(u * 5.2 + 0.4) + 0.03 * np.cos(u * 13.0)
-    hill2 = 0.28 + 0.06 * np.sin(u * 7.8 + 2.1) + 0.02 * np.sin(u * 19.0)
-    img[v < hill1] = np.array([0.065, 0.055, 0.042], dtype=np.float32)
-    img[v < hill2] = np.array([0.032, 0.030, 0.020], dtype=np.float32)
+    # Glowing moon / sunset sliver + distant mountain ridge + dark spruce treeline
+    sun_disc = np.exp(-(((u - 0.62) * 8.0) ** 2 + ((v - 0.62) * 8.0) ** 2))[:, :, None]
+    img += np.array([0.32, 0.22, 0.10], dtype=np.float32) * sun_disc
+    hill1 = 0.44 + 0.09 * np.sin(u * 5.2 + 0.4) + 0.03 * np.cos(u * 13.0)
+    hill2 = 0.28 + 0.07 * np.sin(u * 7.8 + 2.1) + 0.025 * np.sin(u * 23.0)
+    lake = (v < 0.23) & (v > 0.12) & (u > 0.25) & (u < 0.82)
+    img[v < hill1] = np.array([0.042, 0.034, 0.024], dtype=np.float32)
+    img[v < hill2] = np.array([0.016, 0.018, 0.012], dtype=np.float32)
+    img[lake] = np.array([0.11, 0.075, 0.040], dtype=np.float32)
 
     # Varnish craquelure & canvas weave
     rng = np.random.default_rng(1894)
@@ -253,6 +343,91 @@ def generate_hearth_painting_png(out_path: Path, w: int = 512, h: int = 384) -> 
     img = np.clip(img * weave * vig, 0.0, 1.0)
 
     bpy_img = bpy.data.images.new("OvermantelPainting", width=w, height=h, alpha=False)
+    rgba = np.ones((h, w, 4), dtype=np.float32)
+    rgba[:, :, :3] = np.power(img, 1.0 / 2.2)
+    bpy_img.pixels.foreach_set(rgba.ravel())
+    bpy_img.filepath_raw = str(out_path)
+    bpy_img.file_format = "PNG"
+    bpy_img.save()
+    bpy.data.images.remove(bpy_img)
+    strip_png_metadata(out_path)
+    return out_path
+
+
+def generate_tapestry_png(out_path: Path, style: str = "stone-hearth", w: int = 512, h: int = 768) -> Path:
+    """Generates a woven medieval damask or botanical linen wall tapestry in pure code."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    u = xx / float(w)
+    v = yy / float(h)
+    au = np.abs(u - 0.5) * 2.0
+    av = np.abs(v - 0.5) * 2.0
+
+    if style == "sunlit-cottage":
+        bg = np.array([0.52, 0.48, 0.39], dtype=np.float32)
+        motif = np.array([0.24, 0.34, 0.22], dtype=np.float32)
+        gold = np.array([0.58, 0.44, 0.24], dtype=np.float32)
+        border = np.array([0.36, 0.26, 0.18], dtype=np.float32)
+    else:
+        bg = np.array([0.22, 0.028, 0.028], dtype=np.float32)
+        motif = np.array([0.36, 0.14, 0.05], dtype=np.float32)
+        gold = np.array([0.48, 0.33, 0.12], dtype=np.float32)
+        border = np.array([0.08, 0.025, 0.025], dtype=np.float32)
+
+    img = np.broadcast_to(bg, (h, w, 3)).copy()
+    edge = np.maximum(au, av)
+    img[edge > 0.88] = border
+    img[(edge > 0.84) & (edge <= 0.88)] = gold
+
+    # Woven damask floral lattice across field
+    damask = np.sin(u * 26.0 + np.sin(v * 18.0)) * np.cos(v * 34.0)
+    img[(edge <= 0.84) & (damask > 0.25)] = motif
+    medallion = ((au * 1.4) ** 2 + (av * 1.1) ** 2) < 0.28
+    filigree = (np.sin(au * 42.0) * np.cos(av * 42.0)) > 0.35
+    img[medallion & filigree] = gold
+
+    # Vertical woven warp/weft thread sheen + age darkening near edges
+    rng = np.random.default_rng(1482)
+    threads = (0.90 + 0.18 * rng.random((h, w, 1), dtype=np.float32)) * (0.95 + 0.05 * np.sin(xx * 2.4))[:, :, None]
+    shade = np.clip(1.0 - 0.35 * (edge ** 2), 0.55, 1.0)[:, :, None]
+    img = np.clip(img * threads * shade, 0.0, 1.0)
+
+    bpy_img = bpy.data.images.new("WallTapestryImg", width=w, height=h, alpha=False)
+    rgba = np.ones((h, w, 4), dtype=np.float32)
+    rgba[:, :, :3] = np.power(img, 1.0 / 2.2)
+    bpy_img.pixels.foreach_set(rgba.ravel())
+    bpy_img.filepath_raw = str(out_path)
+    bpy_img.file_format = "PNG"
+    bpy_img.save()
+    bpy.data.images.remove(bpy_img)
+    strip_png_metadata(out_path)
+    return out_path
+
+
+def generate_wood_planks_png(out_path: Path, w: int = 1024, h: int = 1024) -> Path:
+    """Generates warm sunlit honey-oak cottage floorboards with plank seams & wood grain."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    u = xx / float(w)
+    v = yy / float(h)
+
+    plank_idx = np.floor(u * 10.0).astype(np.int32)
+    plank_u = (u * 10.0) - plank_idx
+    seam = (plank_u < 0.025) | (plank_u > 0.975)
+
+    # Staggered butt joints per plank
+    butt_v = (v * 3.0 + (plank_idx % 3) * 0.37) % 1.0
+    butt_seam = butt_v < 0.012
+
+    rng = np.random.default_rng(4207)
+    plank_tone = 0.84 + 0.28 * rng.random(12, dtype=np.float32)[plank_idx % 12]
+    grain = 0.88 + 0.14 * np.sin(v * 68.0 + np.sin(u * 90.0 + plank_idx * 1.7) * 2.4)
+    grain += 0.06 * np.cos(u * 210.0 + np.sin(v * 25.0) * 3.0)
+
+    base = np.array([0.46, 0.30, 0.16], dtype=np.float32)
+    img = base[None, None, :] * (plank_tone * grain)[:, :, None]
+    img[seam | butt_seam] = np.array([0.11, 0.07, 0.04], dtype=np.float32)
+    img = np.clip(img, 0.0, 1.0)
+
+    bpy_img = bpy.data.images.new("CottagePlanksImg", width=w, height=h, alpha=False)
     rgba = np.ones((h, w, 4), dtype=np.float32)
     rgba[:, :, :3] = np.power(img, 1.0 / 2.2)
     bpy_img.pixels.foreach_set(rgba.ravel())
@@ -428,67 +603,103 @@ def add_box(
 
 # MARK: - Reference-Faithful Sanctuary Builder
 
-def build_sanctuary(style: str, rug_png: Path, painting_png: Path) -> dict[str, list[bpy.types.Object]]:
+def build_sanctuary(
+    style: str, rug_png: Path, painting_png: Path, tapestry_png: Path, planks_png: Path
+) -> dict[str, list[bpy.types.Object]]:
     is_cottage = (style == "sunlit-cottage")
     rng = random.Random(20261209)
 
-    # Real CC0 scanned PBR materials from Poly Haven (with rich tints matching the 7 refs!)
-    stone_wall_mat = make_pbr_material(
-        "AshlarStoneWall",
-        "large_sandstone_blocks",
-        fallback_rgb=(0.56, 0.49, 0.40) if is_cottage else (0.24, 0.20, 0.16),
-        uv_scale=0.55,
-        tint=(1.68, 1.58, 1.42) if is_cottage else (0.72, 0.65, 0.56),
-        bump_strength=0.40 if is_cottage else 0.65,
-    )
-    hearth_stone_mat = make_pbr_material(
-        "CarvedHearthStone",
-        "medieval_blocks_02",
-        fallback_rgb=(0.48, 0.42, 0.34) if is_cottage else (0.30, 0.25, 0.19),
-        uv_scale=0.75,
-        tint=(1.32, 1.24, 1.12) if is_cottage else (0.95, 0.86, 0.72),
-        bump_strength=0.55 if is_cottage else 0.70,
-    )
-    # Stone flagstones (stone-hearth) or warm honey flagstone/timber (sunlit-cottage)
-    flagstone_mat = make_pbr_material(
-        "FlagstoneFloor",
-        "stone_pavers",
-        fallback_rgb=(0.34, 0.26, 0.18) if is_cottage else (0.16, 0.14, 0.12),
-        uv_scale=0.65,
-        tint=(1.38, 1.18, 0.88) if is_cottage else (0.78, 0.74, 0.68),
-        roughness_override=0.42 if is_cottage else 0.34,
-        bump_strength=0.38 if is_cottage else 0.45,
-    )
+    if is_cottage:
+        # Genuinely distinct Sunlit Storybook Cottage: warm limewash plaster walls, honey-oak planks, cream timber trim!
+        stone_wall_mat = make_pbr_material(
+            "WarmLimewashPlaster",
+            None,
+            fallback_rgb=(0.74, 0.68, 0.57),
+            roughness_override=0.84,
+            bump_strength=0.18,
+        )
+        hearth_stone_mat = make_pbr_material(
+            "CottageCreamStone",
+            "large_sandstone_blocks",
+            fallback_rgb=(0.64, 0.57, 0.46),
+            uv_scale=0.65,
+            tint=(1.42, 1.32, 1.15),
+            bump_strength=0.42,
+        )
+        flagstone_mat = bpy.data.materials.new("HoneyOakPlankFloor")
+        fnt = flagstone_mat.node_tree
+        fbsdf = fnt.nodes.get("Principled BSDF")
+        fimg = fnt.nodes.new("ShaderNodeTexImage")
+        fimg.image = bpy.data.images.load(str(planks_png), check_existing=True)
+        fbsdf.inputs["Roughness"].default_value = 0.44
+        fnt.links.new(fimg.outputs["Color"], fbsdf.inputs["Base Color"])
+
+        window_frame_mat = make_pbr_material("CreamTimberCasement", None, (0.72, 0.67, 0.58), roughness_override=0.52)
+    else:
+        # Moody Gothic/Tudor Stone Hearth (faithful to the 7 cinematic aesthetic references!)
+        stone_wall_mat = make_pbr_material(
+            "AshlarStoneWall",
+            "large_sandstone_blocks",
+            fallback_rgb=(0.24, 0.20, 0.16),
+            uv_scale=0.55,
+            tint=(0.72, 0.65, 0.56),
+            bump_strength=0.65,
+        )
+        hearth_stone_mat = make_pbr_material(
+            "CarvedHearthStone",
+            "medieval_blocks_02",
+            fallback_rgb=(0.30, 0.25, 0.19),
+            uv_scale=0.75,
+            tint=(0.95, 0.86, 0.72),
+            bump_strength=0.70,
+        )
+        flagstone_mat = make_pbr_material(
+            "FlagstoneFloor",
+            "stone_pavers",
+            fallback_rgb=(0.16, 0.14, 0.12),
+            uv_scale=0.65,
+            tint=(0.78, 0.74, 0.68),
+            roughness_override=0.34,
+            bump_strength=0.45,
+        )
+        window_frame_mat = hearth_stone_mat
+
     red_velvet_mat = make_pbr_material(
         "DarkRedVelvet",
         "velour_velvet",
         fallback_rgb=(0.20, 0.34, 0.22) if is_cottage else (0.22, 0.02, 0.03),
         uv_scale=2.2,
-        tint=(0.24, 0.42, 0.26) if is_cottage else (0.45, 0.04, 0.06),
+        tint=(0.22, 0.40, 0.25) if is_cottage else (0.45, 0.04, 0.06),
         roughness_override=0.72,
         sheen=0.95,
         bump_strength=0.25,
     )
     iron_mat = make_pbr_material("WroughtIron", None, (0.025, 0.025, 0.028), roughness_override=0.40)
-    soot_mat = make_pbr_material("FireboxSoot", None, (0.018, 0.015, 0.014), roughness_override=0.95)
+    soot_mat = make_pbr_material("FireboxSoot", None, (0.015, 0.013, 0.012), roughness_override=0.94)
     oak_mat = make_pbr_material(
         "DarkOak",
         None,
-        (0.24, 0.15, 0.08) if is_cottage else (0.10, 0.055, 0.028),
+        (0.34, 0.22, 0.12) if is_cottage else (0.10, 0.055, 0.028),
         roughness_override=0.50,
     )
-    log_mat = make_pbr_material("OakLogs", None, (0.07, 0.04, 0.022), roughness_override=0.88)
-    gilt_frame_mat = make_pbr_material("AntiqueGilt", None, (0.46, 0.31, 0.11), roughness_override=0.36)
-    tapestry_mat = make_pbr_material(
-        "WallTapestry",
-        "velour_velvet",
-        fallback_rgb=(0.20, 0.04, 0.04),
-        uv_scale=1.8,
-        tint=(0.35, 0.08, 0.06) if not is_cottage else (0.34, 0.36, 0.24),
-        roughness_override=0.88,
-        sheen=0.45,
-        bump_strength=0.20,
+    log_mat = make_pbr_material(
+        "HearthLogs",
+        None,
+        (0.68, 0.64, 0.56) if is_cottage else (0.07, 0.04, 0.022),
+        roughness_override=0.86,
     )
+    gilt_frame_mat = make_pbr_material("AntiqueGilt", None, (0.44, 0.30, 0.10), roughness_override=0.36)
+
+    # Woven patterned damask/botanical wall tapestry (replaces flat solid red panel!)
+    tapestry_mat = bpy.data.materials.new("WallTapestryDamask")
+    tnt = tapestry_mat.node_tree
+    tbsdf = tnt.nodes.get("Principled BSDF")
+    timg = tnt.nodes.new("ShaderNodeTexImage")
+    timg.image = bpy.data.images.load(str(tapestry_png), check_existing=True)
+    tbsdf.inputs["Roughness"].default_value = 0.88
+    if "Sheen Weight" in tbsdf.inputs:
+        tbsdf.inputs["Sheen Weight"].default_value = 0.45
+    tnt.links.new(timg.outputs["Color"], tbsdf.inputs["Base Color"])
 
     # Antique overmantel oil painting material
     painting_mat = bpy.data.materials.new("OvermantelCanvas")
@@ -496,7 +707,7 @@ def build_sanctuary(style: str, rug_png: Path, painting_png: Path) -> dict[str, 
     pbsdf = pnt.nodes.get("Principled BSDF")
     pimg = pnt.nodes.new("ShaderNodeTexImage")
     pimg.image = bpy.data.images.load(str(painting_png), check_existing=True)
-    pbsdf.inputs["Roughness"].default_value = 0.42
+    pbsdf.inputs["Roughness"].default_value = 0.48
     pnt.links.new(pimg.outputs["Color"], pbsdf.inputs["Base Color"])
 
     # Pure-code Persian medallion rug material
@@ -541,40 +752,47 @@ def build_sanctuary(style: str, rug_png: Path, painting_png: Path) -> dict[str, 
     add_box("Hearth_Apron", (-1.14, 3.62, 0.04), (1.86, 0.56, 0.08), hearth_stone_mat, hrot, bevel=0.015)
     add_box("Hearth_BackFirebox", (-1.58, 4.08, 0.56), (1.16, 0.18, 1.12), soot_mat, hrot, bevel=0.01)
 
-    # Carved stone mantel cornice molding + antique gilded overmantel painting (Ref 03 signature!)
+    # Carved stone mantel cornice + flush-mounted gilded overmantel painting (proud of hood face so NEVER occluded!)
     add_box("Hearth_CorniceLo", (-1.22, 3.70, 1.36), (1.88, 0.30, 0.06), hearth_stone_mat, hrot, bevel=0.012)
-    add_box("Hearth_PaintingFrame", (-1.16, 3.74, 1.98), (1.02, 0.07, 0.76), gilt_frame_mat, hrot, bevel=0.014)
-    bpy.ops.mesh.primitive_plane_add(size=1.0, location=(-1.12, 3.70, 1.98))
-    canvas = bpy.context.active_object
-    canvas.name = "Hearth_PaintingCanvas"
-    canvas.scale = (0.88, 0.62, 1.0)
-    canvas.rotation_euler = Euler((math.radians(90.0), 0.0, math.radians(-40.0)), "XYZ")
-    bpy.ops.object.transform_apply(scale=True)
-    canvas.data.materials.append(painting_mat)
-
-    # Woven crimson tapestry banner flanking the hearth on the back stone wall (Ref 03!)
-    add_box("WallTapestry_Rod", (-0.18, 4.35, 2.52), (0.86, 0.035, 0.035), iron_mat, bevel=0.005)
-    add_box("WallTapestry_Cloth", (-0.18, 4.36, 1.92), (0.76, 0.022, 1.18), tapestry_mat, bevel=0.008)
-
-    # Massive tapered stone hood rising cleanly to the ceiling behind the overmantel painting
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-1.42, 3.92, 2.24))
+    # Recessed stone hood behind the painting so the gilded frame & oil painting stand cleanly proud
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-1.56, 4.04, 2.24))
     hood = bpy.context.active_object
     hood.name = "Hearth_TaperedHood"
-    hood.scale = (1.58, 0.56, 1.44)
+    hood.scale = (1.56, 0.46, 1.44)
     hood.rotation_euler = Euler((0, 0, math.radians(-40.0)), "XYZ")
     bpy.ops.object.transform_apply(scale=True)
-    # Taper top vertices inward toward back corner
     for v in hood.data.vertices:
         if v.co.z > 0.0:
-            v.co.x *= 0.70
-            v.co.y *= 0.52
-            v.co.y += 0.14
+            v.co.x *= 0.72
+            v.co.y *= 0.56
+            v.co.y += 0.10
     hb = hood.modifiers.new("Bevel", "BEVEL")
     hb.width = 0.025
     hb.segments = 2
     hood.data.materials.append(hearth_stone_mat)
 
-    # Wrought-iron fireplace grate, oak logs, and isolated white ember bed (fire pass ONLY!)
+    # Overmantel frame & painting mounted forward along hearth normal (+0.643, -0.766) at Z=1.96
+    add_box("Hearth_PaintingFrame", (-1.22, 3.74, 1.96), (1.06, 0.06, 0.76), gilt_frame_mat, hrot, bevel=0.014)
+    bpy.ops.mesh.primitive_plane_add(size=1.0, location=(-1.195, 3.71, 1.96))
+    canvas = bpy.context.active_object
+    canvas.name = "Hearth_PaintingCanvas"
+    canvas.scale = (0.92, 0.62, 1.0)
+    canvas.rotation_euler = Euler((math.radians(90.0), 0.0, math.radians(-40.0)), "XYZ")
+    bpy.ops.object.transform_apply(scale=True)
+    canvas.data.materials.append(painting_mat)
+
+    # Woven damask/botanical tapestry banner mounted cleanly on back wall beside window
+    add_box("WallTapestry_Rod", (-0.18, 4.35, 2.52), (0.86, 0.035, 0.035), iron_mat, bevel=0.005)
+    bpy.ops.mesh.primitive_plane_add(size=1.0, location=(-0.18, 4.36, 1.92))
+    tap = bpy.context.active_object
+    tap.name = "WallTapestry_Cloth"
+    tap.scale = (0.76, 1.18, 1.0)
+    tap.rotation_euler = Euler((math.radians(90.0), 0.0, 0.0), "XYZ")
+    bpy.ops.object.transform_apply(scale=True)
+    tap.data.materials.append(tapestry_mat)
+
+    # Cast-iron embossed fireback + wrought-iron grate + full stacked hearth log pile (no blank firebox!)
+    add_box("Hearth_CastIronBack", (-1.46, 3.98, 0.48), (0.88, 0.04, 0.84), iron_mat, hrot, bevel=0.012)
     add_box("GrateRail", (-1.06, 3.58, 0.18), (0.96, 0.028, 0.028), iron_mat, hrot, bevel=0.004)
     for gi in range(-4, 5):
         off = gi * 0.105
@@ -582,36 +800,49 @@ def build_sanctuary(style: str, rug_png: Path, painting_png: Path) -> dict[str, 
         gy = 3.58 + off * math.sin(math.radians(-40.0))
         add_box(f"GrateBar_{gi}", (gx, gy, 0.11), (0.018, 0.018, 0.18), iron_mat, hrot, bevel=0.002)
 
-    for li, (lx, ly, lz, rotz) in enumerate([(-1.34, 3.86, 0.18, -32), (-1.38, 3.90, 0.25, -52), (-1.28, 3.82, 0.14, -18)]):
-        bpy.ops.mesh.primitive_cylinder_add(vertices=18, radius=0.062, depth=0.52, location=(lx, ly, lz))
+    log_specs = [
+        (-1.32, 3.84, 0.15, 86, 4, -36),
+        (-1.26, 3.78, 0.16, 86, -6, -44),
+        (-1.36, 3.88, 0.22, 84, 12, -26),
+        (-1.28, 3.82, 0.26, 78, -14, -56),
+        (-1.22, 3.75, 0.21, 82, 8, -22),
+        (-1.34, 3.86, 0.30, 74, 16, -40),
+    ]
+    for li, (lx, ly, lz, rx, ry, rz) in enumerate(log_specs):
+        bpy.ops.mesh.primitive_cylinder_add(vertices=18, radius=0.068, depth=0.62, location=(lx, ly, lz))
         log = bpy.context.active_object
         log.name = f"HearthLog_{li}"
-        log.rotation_euler = Euler((math.radians(86), math.radians(6 * li), math.radians(rotz)), "XYZ")
+        log.rotation_euler = Euler((math.radians(rx), math.radians(ry), math.radians(rz)), "XYZ")
         log.data.materials.append(log_mat)
 
-    ember = add_box("EmberCore", (-1.34, 3.86, 0.10), (0.44, 0.24, 0.08), white_fire_em, hrot, bevel=0.03)
+    ember = add_box("EmberCore", (-1.28, 3.81, 0.11), (0.58, 0.32, 0.09), white_fire_em, hrot, bevel=0.03)
     emissive_groups["fire"].append(ember)
 
-    # 4. Tall 3-Light Gothic Leaded Diamond-Pane Window (X: 0.42...1.78, Z: 0.44...2.58, glass at Y=4.84)
-    # Stone mullions dividing into 3 tall lancet lights + two horizontal transoms (Ref 03, 05, 07!)
-    add_box("WinJamb_L", (0.42, 4.66, 1.50), (0.14, 0.46, 2.20), hearth_stone_mat, bevel=0.018)
-    add_box("WinJamb_R", (1.78, 4.66, 1.50), (0.14, 0.46, 2.20), hearth_stone_mat, bevel=0.018)
-    add_box("WinMullion_1", (0.87, 4.80, 1.50), (0.075, 0.24, 2.16), hearth_stone_mat, bevel=0.012)
-    add_box("WinMullion_2", (1.33, 4.80, 1.50), (0.075, 0.24, 2.16), hearth_stone_mat, bevel=0.012)
-    add_box("WinTransom_Lo", (1.10, 4.82, 1.18), (1.36, 0.14, 0.07), hearth_stone_mat, bevel=0.010)
-    add_box("WinTransom_Hi", (1.10, 4.82, 1.92), (1.36, 0.14, 0.07), hearth_stone_mat, bevel=0.010)
-    add_box("WinSill", (1.10, 4.62, 0.44), (1.46, 0.56, 0.09), hearth_stone_mat, bevel=0.015)
+    # 4. Tall 3-Light Window: Gothic Leaded Diamond (stone-hearth) vs Cream Cottage Casement (sunlit-cottage)
+    add_box("WinJamb_L", (0.42, 4.66, 1.50), (0.14, 0.46, 2.20), window_frame_mat, bevel=0.018)
+    add_box("WinJamb_R", (1.78, 4.66, 1.50), (0.14, 0.46, 2.20), window_frame_mat, bevel=0.018)
+    add_box("WinMullion_1", (0.87, 4.80, 1.50), (0.075, 0.24, 2.16), window_frame_mat, bevel=0.012)
+    add_box("WinMullion_2", (1.33, 4.80, 1.50), (0.075, 0.24, 2.16), window_frame_mat, bevel=0.012)
+    add_box("WinTransom_Lo", (1.10, 4.82, 1.18), (1.36, 0.14, 0.07), window_frame_mat, bevel=0.010)
+    add_box("WinTransom_Hi", (1.10, 4.82, 1.92), (1.36, 0.14, 0.07), window_frame_mat, bevel=0.010)
+    add_box("WinSill", (1.10, 4.62, 0.44), (1.46, 0.56, 0.09), window_frame_mat, bevel=0.015)
 
-    # Pointed stone arch hoods at the top of each of the 3 lancets
-    for lx in (0.645, 1.10, 1.555):
-        add_box(f"ArchCuspsL_{lx}", (lx - 0.10, 4.78, 2.48), (0.24, 0.22, 0.16), hearth_stone_mat, rot_deg=(0, 32, 0), bevel=0.01)
-        add_box(f"ArchCuspsR_{lx}", (lx + 0.10, 4.78, 2.48), (0.24, 0.22, 0.16), hearth_stone_mat, rot_deg=(0, -32, 0), bevel=0.01)
-
-    # Complete authentic Gothic diamond lead cames across ALL 9 window panes (fixing lower-left gap!)
-    for di in range(-6, 9):
-        cx = 0.52 + di * 0.13
-        add_box(f"LeadA_{di}", (cx, 4.84, 1.52), (0.010, 0.010, 2.12), iron_mat, rot_deg=(0, 35, 0), bevel=0.0)
-        add_box(f"LeadB_{di}", (cx, 4.84, 1.52), (0.010, 0.010, 2.12), iron_mat, rot_deg=(0, -35, 0), bevel=0.0)
+    if is_cottage:
+        # Bright cream cottage casement muntin grid (clean rectangular panes, airy daylight!)
+        for mx in (0.645, 1.10, 1.555):
+            add_box(f"CottageMuntinV_{mx}", (mx, 4.84, 1.50), (0.022, 0.024, 2.12), window_frame_mat, bevel=0.003)
+        for mz in (0.81, 1.55, 2.24):
+            add_box(f"CottageMuntinH_{mz}", (1.10, 4.84, mz), (1.36, 0.024, 0.022), window_frame_mat, bevel=0.003)
+    else:
+        # Pointed stone arch hoods at the top of each of the 3 Gothic lancets
+        for lx in (0.645, 1.10, 1.555):
+            add_box(f"ArchCuspsL_{lx}", (lx - 0.10, 4.78, 2.48), (0.24, 0.22, 0.16), hearth_stone_mat, rot_deg=(0, 32, 0), bevel=0.01)
+            add_box(f"ArchCuspsR_{lx}", (lx + 0.10, 4.78, 2.48), (0.24, 0.22, 0.16), hearth_stone_mat, rot_deg=(0, -32, 0), bevel=0.01)
+        # Full diamond lead lattice extending past every corner/sill (zero missing crossings or bottom voids!)
+        for di in range(-12, 16):
+            cx = 0.42 + di * 0.13
+            add_box(f"LeadA_{di}", (cx, 4.84, 1.50), (0.010, 0.010, 3.20), iron_mat, rot_deg=(0, 35, 0), bevel=0.0)
+            add_box(f"LeadB_{di}", (cx, 4.84, 1.50), (0.010, 0.010, 3.20), iron_mat, rot_deg=(0, -35, 0), bevel=0.0)
 
     # 5. Pure-Code Woven Persian Medallion Rug on the Flagstones
     bpy.ops.mesh.primitive_plane_add(size=1.0, location=(-0.38, 2.72, 0.008))
@@ -694,21 +925,21 @@ def build_honest_lights(style: str = "stone-hearth") -> dict[str, list[bpy.types
         return obj
 
     return {
-        # Sun shines from OUTSIDE the gothic window, casting diamond leading onto stone flagstones!
-        "sun": [sun("GothicSun", rot=(54.0, 0.0, 146.0), energy=14.0 if is_cottage else 10.0, angle_deg=2.2)],
-        # Sky portal sits OUTSIDE the glass plane (Y = 5.20 > 4.84!) so diamond cames cast real shadow!
-        "sky": [area("ExteriorSkyPortal", loc=(1.10, 5.20, 1.50), rot=(-90.0, 0.0, 0.0), energy=460.0 if is_cottage else 260.0, sx=1.50, sy=2.20)],
+        # Sun shines from OUTSIDE the window at a generous golden diagonal sweeping across chair & rug!
+        "sun": [sun("GothicSun", rot=(38.0 if is_cottage else 46.0, 0.0, 148.0), energy=18.0 if is_cottage else 12.0, angle_deg=2.8)],
+        # Sky portal sits OUTSIDE the glass plane (Y = 5.20 > 4.84!) so window mullions cast real shadow!
+        "sky": [area("ExteriorSkyPortal", loc=(1.10, 5.20, 1.50), rot=(-90.0, 0.0, 0.0), energy=640.0 if is_cottage else 280.0, sx=1.55, sy=2.20)],
         # Warm roaring hearth fire strictly inside firebox
         "fire": [
-            point("HearthCore", loc=(-1.28, 3.78, 0.34), energy=260.0, radius=0.16),
-            area("HearthMouth", loc=(-1.12, 3.64, 0.44), rot=(86.0, 0.0, -40.0), energy=90.0, sx=0.72, sy=0.56),
+            point("HearthCore", loc=(-1.26, 3.76, 0.34), energy=260.0, radius=0.16),
+            area("HearthMouth", loc=(-1.10, 3.62, 0.44), rot=(86.0, 0.0, -40.0), energy=95.0, sx=0.72, sy=0.56),
         ],
-        # Mantel candlesticks + oil reading lamp + hallway doorway sconce
+        # Mantel candlesticks (balanced so overmantel oil painting never blows out!) + reading lamp + passage sconce
         "candle": [
-            point("CandleL", loc=(-1.42, 3.60, 1.74), energy=26.0, radius=0.04),
-            point("CandleR", loc=(-0.98, 3.98, 1.71), energy=26.0, radius=0.04),
-            point("OilLamp", loc=(-0.44, 4.12, 1.34), energy=55.0, radius=0.07),
-            area("PassageSconce", loc=(2.18, 3.70, 1.48), rot=(84.0, 0.0, 90.0), energy=40.0, sx=0.55, sy=0.75),
+            point("CandleL", loc=(-1.46, 3.58, 1.74), energy=15.0, radius=0.04),
+            point("CandleR", loc=(-0.94, 4.00, 1.71), energy=15.0, radius=0.04),
+            point("OilLamp", loc=(-0.44, 4.12, 1.34), energy=48.0, radius=0.07),
+            area("PassageSconce", loc=(2.18, 3.70, 1.48), rot=(84.0, 0.0, 90.0), energy=42.0, sx=0.55, sy=0.75),
         ],
     }
 
@@ -761,14 +992,19 @@ def shared_region_painted_realism(passes_linear: dict[str, np.ndarray]) -> dict[
     num_cells = gx * gy
     counts = np.maximum(1.0, np.bincount(labels, minlength=num_cells).astype(np.float32))
 
+    # Fable lost-edges focus: keep crisp detail near focal center (armchair + hearth), soften outer corners!
+    norm_x = (xx / float(w) - 0.44) * 1.4
+    norm_y = (yy / float(h) - 0.46) * 1.4
+    dist_focus = np.clip(np.sqrt(norm_x ** 2 + norm_y ** 2), 0.0, 1.0)
+    paint_weight = 0.42 + 0.36 * (dist_focus ** 1.35)  # 42% brush in focal heart -> 78% soft lost edges in corners!
+
     painted: dict[str, np.ndarray] = {}
     for name, arr in passes_linear.items():
         out = np.empty_like(arr)
         for ch in range(3):
             sums = np.bincount(labels, weights=arr[:, :, ch].ravel(), minlength=num_cells).astype(np.float32)
             cell_mean = (sums / counts)[labels].reshape((h, w))
-            # 55% subtle painted-brush blend preserves high-frequency stone & velvet micro-texture
-            out[:, :, ch] = arr[:, :, ch] * 0.45 + cell_mean * 0.55
+            out[:, :, ch] = arr[:, :, ch] * (1.0 - paint_weight) + cell_mean * paint_weight
         painted[name] = out
     return painted
 
@@ -786,9 +1022,13 @@ def main() -> None:
 
     rug_png = tmp_dir / "persian_rug.png"
     painting_png = tmp_dir / "overmantel_painting.png"
+    tapestry_png = tmp_dir / "wall_tapestry.png"
+    planks_png = tmp_dir / "cottage_planks.png"
     generate_persian_rug_png(rug_png, style=args.style)
     generate_hearth_painting_png(painting_png)
-    emissive_groups = build_sanctuary(args.style, rug_png, painting_png)
+    generate_tapestry_png(tapestry_png, style=args.style)
+    generate_wood_planks_png(planks_png)
+    emissive_groups = build_sanctuary(args.style, rug_png, painting_png, tapestry_png, planks_png)
     light_groups = build_honest_lights(args.style)
 
     # Project exact 3D room anchors into camera UV (0..1 bottom-left origin matching Metal uv!)
@@ -886,9 +1126,9 @@ def main() -> None:
             + painted["sky"] * np.array([0.75, 0.96, 2.05], dtype=np.float32) * 0.35
         )
         day = (
-            painted["sun"] * np.array([1.22, 0.96, 0.76], dtype=np.float32) * 0.85
-            + painted["sky"] * np.array([0.86, 0.99, 1.48], dtype=np.float32) * 0.95
-            + painted["fire"] * np.array([2.24, 0.69, 0.09], dtype=np.float32) * 0.30
+            painted["sun"] * np.array([1.22, 0.96, 0.76], dtype=np.float32) * 0.95
+            + painted["sky"] * np.array([0.88, 0.99, 1.35], dtype=np.float32) * 1.05
+            + painted["fire"] * np.array([2.24, 0.69, 0.09], dtype=np.float32) * (0.0 if args.style == "sunlit-cottage" else 0.25)
         )
         for label, img_lin in [("preview_dusk.png", dusk), ("preview_day.png", day)]:
             lum = 0.229 * img_lin[:, :, 0] + 0.6917 * img_lin[:, :, 1] + 0.0793 * img_lin[:, :, 2]

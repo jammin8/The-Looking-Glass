@@ -94,7 +94,10 @@ final class MetalPortraitRenderer {
     private var bakedFireTex: (any MTLTexture)?
     private var bakedCandleTex: (any MTLTexture)?
     private var bakedWindowMaskTex: (any MTLTexture)?
-    private var heroDogSpriteTex: (any MTLTexture)?
+    private var heroDogLoafTex: (any MTLTexture)?
+    private var heroDogLoafBlinkTex: (any MTLTexture)?
+    private var heroDogSphinxTex: (any MTLTexture)?
+    private var heroDogAsleepTex: (any MTLTexture)?
     private var fallbackBlackTex: (any MTLTexture)?
     private var paperToothTex: (any MTLTexture)?
 
@@ -105,7 +108,8 @@ final class MetalPortraitRenderer {
     private var candleRAnchorUV = SIMD2<Float>(0.285, 0.78)
     private var owlAnchorUV = SIMD2<Float>(0.643, 0.578)
     private var windowCenterUV = SIMD2<Float>(0.73, 0.68)
-    private var chairSeatAnchorUV = SIMD2<Float>(0.45, 0.36)
+    private var chairSeatAnchorUV = SIMD2<Float>(0.45, 0.44)
+    private var hearthRugAnchorUV = SIMD2<Float>(0.37, 0.24)
 
     private var lastSlowLightKey: String = ""
     private var lastSlowBuildTime: CFTimeInterval = -1000
@@ -262,6 +266,7 @@ final class MetalPortraitRenderer {
                 owlAnchorUV = anchor("owl_uv", fallback: owlAnchorUV)
                 windowCenterUV = anchor("window_center_uv", fallback: windowCenterUV)
                 chairSeatAnchorUV = anchor("chair_seat_uv", fallback: chairSeatAnchorUV)
+                hearthRugAnchorUV = anchor("hearth_rug_uv", fallback: hearthRugAnchorUV)
                 break
             }
         }
@@ -271,20 +276,42 @@ final class MetalPortraitRenderer {
     }
 
     func loadHeroDogSpriteIfAvailable() {
-        let opts: [MTKTextureLoader.Option: Any] = [
-            .SRGB: true,
-            .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
-            .textureStorageMode: NSNumber(value: MTLStorageMode.private.rawValue)
-        ]
-        for sub in ["Dogs/spotted", "Dogs"] {
-            for name in ["spotted_loaf_chair_sprite", "loaf_chair_sprite", "spotted-herder_loaf_chair_still"] {
-                if let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: sub),
-                   let tex = try? textureLoader.newTexture(URL: url, options: opts) {
-                    heroDogSpriteTex = tex
-                    return
+        func loadPremultiplied(_ names: [String]) -> (any MTLTexture)? {
+            for sub in ["Dogs/spotted", "Dogs"] {
+                for name in names {
+                    guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: sub),
+                          let img = UIImage(contentsOfFile: url.path)?.cgImage else { continue }
+                    let w = img.width
+                    let h = img.height
+                    guard w > 0, h > 0 else { continue }
+                    let bytesPerRow = w * 4
+                    var buf = [UInt8](repeating: 0, count: bytesPerRow * h)
+                    let cs = CGColorSpaceCreateDeviceRGB()
+                    let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                    guard let ctx = CGContext(
+                        data: &buf,
+                        width: w,
+                        height: h,
+                        bitsPerComponent: 8,
+                        bytesPerRow: bytesPerRow,
+                        space: cs,
+                        bitmapInfo: info
+                    ) else { continue }
+                    ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+                    let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: w, height: h, mipmapped: false)
+                    desc.usage = .shaderRead
+                    guard let tex = device.makeTexture(descriptor: desc) else { continue }
+                    tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: buf, bytesPerRow: bytesPerRow)
+                    return tex
                 }
             }
+            return nil
         }
+
+        heroDogLoafTex = loadPremultiplied(["spotted_loaf_chair_sprite", "loaf_chair_sprite"])
+        heroDogLoafBlinkTex = loadPremultiplied(["spotted_loaf_chair_blink_sprite", "loaf_chair_blink_sprite"])
+        heroDogSphinxTex = loadPremultiplied(["spotted_hearth_sphinx_sprite", "hearth_sphinx_sprite"])
+        heroDogAsleepTex = loadPremultiplied(["spotted_asleep_sprite", "asleep_sprite"])
     }
 
     func draw(
@@ -326,17 +353,48 @@ final class MetalPortraitRenderer {
         case .mist: 4
         }
 
-        let isEveningOrNight = (snapshot.sky.dayPhase == .dusk || snapshot.sky.dayPhase == .evening || snapshot.sky.dayPhase == .night)
-        let owlVis: Float = isEveningOrNight ? 0.95 : 0.0
+        // Fable: defer snowy owl while focusing on the hero spotted dog so attention never splits
+        let owlVis: Float = 0.0
 
-        // Hero dog sprite size calibrated to preserve exact 1:1 square sprite proportion in Landscape vs Portrait
+        // Select active spotted-dog pose & room anchor from PortraitCore simulation
         let aspect = Float(size.width / max(1.0, size.height))
-        let dogHeightUV: Float = isPortrait ? 0.165 : 0.245
+        let firstDog = snapshot.dogs.first
+        let firstDogPose = firstDog?.pose
+        let isSleeping = (firstDogPose == .sleeping)
+        let isOnHearthRug = (firstDog?.spotID.contains("hearth") == true || firstDog?.spotID.contains("rug") == true)
+
+        let activeDogTex: (any MTLTexture)?
+        let activeBlinkTex: (any MTLTexture)?
+        let baseAnchor: SIMD2<Float>
+        let dogHeightUV: Float
+        if isSleeping, let asleep = heroDogAsleepTex {
+            activeDogTex = asleep
+            activeBlinkTex = nil
+            baseAnchor = chairSeatAnchorUV
+            dogHeightUV = isPortrait ? 0.165 : 0.240
+        } else if isOnHearthRug, let sphinx = heroDogSphinxTex {
+            activeDogTex = sphinx
+            activeBlinkTex = nil
+            baseAnchor = hearthRugAnchorUV
+            dogHeightUV = isPortrait ? 0.195 : 0.285
+        } else {
+            activeDogTex = heroDogLoafTex ?? heroDogSphinxTex ?? heroDogAsleepTex
+            activeBlinkTex = heroDogLoafBlinkTex
+            baseAnchor = chairSeatAnchorUV
+            dogHeightUV = isPortrait ? 0.175 : 0.260
+        }
+
         let dogWidthUV: Float = dogHeightUV / max(0.5, aspect)
-        let dogCenter = SIMD2<Float>(chairSeatAnchorUV.x, chairSeatAnchorUV.y + dogHeightUV * 0.26)
-        let firstDogAttention: Float = snapshot.dogs.first?.pose == .curious ? 1.0 : 0.0
-        let blinkCycle = (elapsedSeconds * 0.21).truncatingRemainder(dividingBy: 1.0)
-        let blinkAmt: Float = (blinkCycle > 0.96) ? 1.0 : 0.0
+        let dogCenter = SIMD2<Float>(baseAnchor.x, baseAnchor.y + dogHeightUV * 0.22)
+        let firstDogAttention: Float = (firstDogPose == .watchingWindow || firstDogPose == .sniffing || firstDogPose == .sitting || firstDogPose == .playing) ? 1.0 : 0.0
+
+        // Fable: natural 4-9s irregular blink cadence with occasional double-blink (~120 ms crossfade)
+        let blinkCycle = elapsedSeconds.truncatingRemainder(dividingBy: 6.4)
+        let blink1 = max(0.0, 1.0 - abs(blinkCycle - 5.20) / 0.09)
+        let isDoubleCycle = Int(elapsedSeconds / 6.4) % 3 == 0
+        let blink2 = isDoubleCycle ? max(0.0, 1.0 - abs(blinkCycle - 5.52) / 0.09) : 0.0
+        let blinkAmt = Float(min(1.0, max(blink1, blink2)))
+        let breathRate: Double = isSleeping ? 1.57 : 2.51 // 0.25 Hz asleep, 0.40 Hz awake
 
         var uniforms = MetalRoomUniforms(
             resolution: SIMD2<Float>(Float(size.width), Float(size.height)),
@@ -362,10 +420,10 @@ final class MetalPortraitRenderer {
             blackFloor: 0.012,
             roomStyle: roomStyle == .sunlitStorybookCottage ? 1 : 0,
             owlVisibility: owlVis,
-            dogBreathPhase: Float(elapsedSeconds * 2.2),
+            dogBreathPhase: Float(elapsedSeconds * breathRate),
             dogAttention: firstDogAttention,
             dogBlinkAmount: blinkAmt,
-            hasHeroDogSprite: heroDogSpriteTex != nil ? 1 : 0,
+            hasHeroDogSprite: activeDogTex != nil ? 1 : 0,
             pad0: 0,
             pad1: 0
         )
@@ -439,7 +497,8 @@ final class MetalPortraitRenderer {
             enc.setFragmentTexture(bakedFireTex ?? fallback, index: 2)
             enc.setFragmentTexture(bakedWindowMaskTex ?? fallback, index: 3)
             enc.setFragmentTexture(paperToothTex ?? fallback, index: 4)
-            enc.setFragmentTexture(heroDogSpriteTex ?? fallback, index: 5)
+            enc.setFragmentTexture(activeDogTex ?? fallback, index: 5)
+            enc.setFragmentTexture(activeBlinkTex ?? fallback, index: 6)
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
