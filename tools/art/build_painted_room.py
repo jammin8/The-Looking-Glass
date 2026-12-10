@@ -253,6 +253,36 @@ def synthesize_glaze_plate(master_srgb: np.ndarray, mood: str, preset: dict) -> 
     return linear_to_srgb(np.clip(lin * mult, 0.0, 1.0))
 
 
+def _fill_binary_holes(binary: np.ndarray) -> np.ndarray:
+    """Flood-fill background from image borders so dark interior patches (e.g. black fur over dark velvet) stay 100% solid."""
+    from collections import deque
+
+    h, w = binary.shape
+    visited = np.zeros((h, w), dtype=bool)
+    q: deque[tuple[int, int]] = deque()
+    for x in range(w):
+        if not binary[0, x]:
+            visited[0, x] = True
+            q.append((0, x))
+        if not binary[h - 1, x]:
+            visited[h - 1, x] = True
+            q.append((h - 1, x))
+    for y in range(1, h - 1):
+        if not binary[y, 0]:
+            visited[y, 0] = True
+            q.append((y, 0))
+        if not binary[y, w - 1]:
+            visited[y, w - 1] = True
+            q.append((y, w - 1))
+    while q:
+        cy, cx = q.popleft()
+        for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+            if 0 <= ny < h and 0 <= nx < w and not visited[ny, nx] and not binary[ny, nx]:
+                visited[ny, nx] = True
+                q.append((ny, nx))
+    return ~visited
+
+
 def extract_in_situ_diff_patch(master_srgb: np.ndarray, dog_scene_srgb: np.ndarray, roi_hint: tuple[float, float, float, float] | None = None) -> np.ndarray:
     """
     Extracts a cleanly feathered full-canvas RGBA patch containing ONLY the painted dog
@@ -263,7 +293,7 @@ def extract_in_situ_diff_patch(master_srgb: np.ndarray, dog_scene_srgb: np.ndarr
     h, w = diff.shape
 
     # Suppress subtle whole-frame JPEG/diffusion shimmer outside the dog's neighborhood
-    mask = np.clip((diff - 0.085) / 0.12, 0.0, 1.0)
+    mask = np.clip((diff - 0.045) / 0.09, 0.0, 1.0)
     if roi_hint is not None:
         x0, y0, x1, y1 = roi_hint
         yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
@@ -272,10 +302,17 @@ def extract_in_situ_diff_patch(master_srgb: np.ndarray, dog_scene_srgb: np.ndarr
         in_roi = (u >= x0) & (u <= x1) & (v >= y0) & (v <= y1)
         mask = np.where(in_roi, mask, 0.0)
 
-    # Dilate slightly so contact shadows & fur wisps stay intact, then apply smooth 8 px Gaussian feather
+    # Close tiny dark-on-dark gaps & flood-fill interior holes at 1/2 res for instant speed
     m_img = Image.fromarray((mask * 255.0).astype(np.uint8), mode="L")
-    m_img = m_img.filter(ImageFilter.MaxFilter(9))
-    m_img = m_img.filter(ImageFilter.GaussianBlur(7.5))
+    m_closed = m_img.filter(ImageFilter.MaxFilter(11)).filter(ImageFilter.MinFilter(5))
+    small = m_closed.resize((w // 2, h // 2), Image.Resampling.BILINEAR)
+    filled_small = _fill_binary_holes(np.asarray(small) > 32)
+    filled_img = Image.fromarray((filled_small.astype(np.uint8) * 255), mode="L").resize((w, h), Image.Resampling.BILINEAR)
+    m_union = Image.fromarray(np.maximum(np.asarray(m_closed), np.asarray(filled_img)), mode="L")
+
+    # Dilate slightly so contact shadows & fur wisps stay intact, then apply smooth Gaussian feather
+    m_img = m_union.filter(ImageFilter.MaxFilter(7))
+    m_img = m_img.filter(ImageFilter.GaussianBlur(7.0))
     alpha = np.asarray(m_img, dtype=np.float32) / 255.0
     alpha = np.where(alpha < 0.02, 0.0, np.clip(alpha * 1.15, 0.0, 1.0))
 
