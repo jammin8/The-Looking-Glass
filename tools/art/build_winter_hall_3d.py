@@ -24,14 +24,15 @@ BACK = 13.65
 FOCAL = 2048 * 30 / 36
 
 
-def read_plate(path):
+def read_plate(path, sizes):
     reader = oiio.ImageInput.open(str(path))
     if not reader:
         raise ValueError(f"Unable to open {path.name}")
     try:
         spec = reader.spec()
-        if (spec.width, spec.height) != LANDSCAPE or spec.nchannels not in (3, 4):
-            raise ValueError(f"{path.name} must be a 2048 × 1536 RGB or RGBA plate")
+        if (spec.width, spec.height) not in sizes or spec.nchannels not in (3, 4):
+            dimensions = " or ".join(f"{w} × {h}" for w, h in sizes)
+            raise ValueError(f"{path.name} must be a {dimensions} RGB or RGBA plate")
         pixels = reader.read_image(format=oiio.UINT8)
         if pixels is None:
             raise ValueError(f"Unable to decode {path.name}")
@@ -76,7 +77,7 @@ def sample_rgb(pixels, x, y):
 
 
 def frame_plate(pixels, size):
-    if size == LANDSCAPE:
+    if pixels.shape[1::-1] == size:
         return pixels
     w, h = size
     x = (np.arange(w) + 0.5 - w / 2) * 1536 / h + 1023.5
@@ -84,11 +85,39 @@ def frame_plate(pixels, size):
     return sample_rgb(pixels, x[None, :], y[:, None])
 
 
-class Camera:
-    def __init__(self, scene, size):
+class LandmarkRays:
+    def intersect(self, pixel, axis, value):
+        direction = self.ray(*pixel)
+        return self.eye + direction * ((value - self.eye[axis]) / direction[axis])
+
+    def floor(self, pixel, height=0):
+        return self.intersect(pixel, 2, height)
+
+    def at_y(self, pixel, distance):
+        return self.intersect(pixel, 1, distance)
+
+
+class PlateRegion(LandmarkRays):
+    def __init__(self, camera, scale, offset):
+        self.camera = camera
+        self.eye = camera.eye
+        self.scale = scale
+        self.offset = offset
+
+    def ray(self, u, v):
+        return self.camera.ray(u * self.scale[0] + self.offset[0], v * self.scale[1] + self.offset[1])
+
+
+class Camera(LandmarkRays):
+    def __init__(self, scene, size, native_portrait):
         self.size = size
-        pitch = math.atan2(790 - 768, FOCAL)
-        yaw = math.atan2(-(1190 - 1024) * math.cos(pitch), FOCAL)
+        self.native_portrait = native_portrait
+        self.center = (768, 1024) if native_portrait else (1024, 768)
+        self.focal = 1450 if native_portrait else FOCAL
+        vanishing = (858, 1353) if native_portrait else (1190, 790)
+        pitch = math.atan2(vanishing[1] - self.center[1], self.focal)
+        yaw = math.atan2((self.center[0] - vanishing[0]) * math.cos(pitch), self.focal)
+        self.render_focal = self.focal if native_portrait else FOCAL * size[1] / 1536
         self.right = Vector((math.cos(yaw), -math.sin(yaw), 0))
         self.forward = Vector((math.sin(yaw) * math.cos(pitch), math.cos(yaw) * math.cos(pitch), math.sin(pitch)))
         self.up = self.right.cross(self.forward)
@@ -96,7 +125,7 @@ class Camera:
         data = bpy.data.cameras.new("HallCamera")
         data.sensor_fit = "VERTICAL"
         data.sensor_height = 27
-        data.lens = 30
+        data.lens = self.render_focal * data.sensor_height / size[1] if native_portrait else 30
         data.clip_start, data.clip_end = NEAR, FAR
         self.obj = bpy.data.objects.new("HallCamera", data)
         scene.collection.objects.link(self.obj)
@@ -110,17 +139,7 @@ class Camera:
         bpy.context.view_layer.update()
 
     def ray(self, u, v):
-        return self.forward + self.right * ((u - 1024) / FOCAL) + self.up * ((768 - v) / FOCAL)
-
-    def intersect(self, pixel, axis, value):
-        direction = self.ray(*pixel)
-        return self.eye + direction * ((value - self.eye[axis]) / direction[axis])
-
-    def floor(self, pixel, height=0):
-        return self.intersect(pixel, 2, height)
-
-    def at_y(self, pixel, distance):
-        return self.intersect(pixel, 1, distance)
+        return self.forward + self.right * ((u - self.center[0]) / self.focal) + self.up * ((self.center[1] - v) / self.focal)
 
     def matrices(self):
         w, h = self.size
@@ -245,72 +264,199 @@ def vault(mesh, left, right, front, back, spring, rise):
         mesh.tube(rib, [0.055] * len(rib), 4)
 
 
+def portrait_window(walls, cam):
+    left, _, front, _ = FLOOR_BOUNDS
+    opening = [(199, 1327), (197, 340), (203, 285), (226, 215), (266, 151), (328, 79),
+               (361, 109), (407, 171), (446, 262), (470, 354), (478, 459), (482, 1348)]
+    glazing = [(221, 1313), (218, 355), (224, 303), (246, 230), (277, 170), (328, 107),
+               (355, 131), (392, 190), (428, 273), (452, 363), (461, 469), (465, 1325)]
+    rim = [cam.intersect(p, 0, left) for p in opening]
+    pane = [cam.intersect(p, 0, left - 0.25) for p in glazing]
+    outer = [(left, front, 0), (left, front, 17)]
+    outer.extend((left, p.y, 17) for p in rim[2:-2])
+    outer.extend(((left, BACK, 17), (left, BACK, 0)))
+    walls.rings((outer, rim, pane), caps=False)
+    walls.face(pane)
+    bench_front, bench_back = rim[0].y, rim[-1].y
+    walls.box(left, left + 0.43, bench_front, bench_back, 0, 0.48)
+    bars = [
+        [(264, 1315), (265, 387), (259, 326), (245, 290)],
+        [(341, 1319), (335, 412), (329, 185), (317, 145)],
+        [(412, 1325), (405, 498), (404, 414), (394, 384)],
+        [(217, 388), (228, 347), (247, 317), (264, 348), (269, 392)],
+        [(269, 392), (281, 350), (303, 324), (322, 350), (335, 412)],
+        [(335, 412), (351, 370), (371, 351), (390, 379), (404, 414)],
+        [(405, 498), (416, 460), (431, 438), (446, 459), (461, 498)],
+        [(230, 293), (240, 245), (260, 205), (279, 236), (294, 279), (307, 325)],
+        [(280, 236), (300, 211), (319, 194), (332, 234)],
+        [(333, 279), (351, 227), (375, 201), (391, 230), (402, 271)],
+        [(347, 371), (365, 325), (391, 293), (412, 324), (425, 370)],
+        [(316, 145), (328, 120), (346, 137), (355, 163), (342, 180), (328, 185), (316, 145)],
+    ]
+    for bar in bars:
+        path = [cam.intersect(p, 0, left - 0.21) for p in bar]
+        walls.tube(path, [0.027] * len(path), 6)
+    return bench_front, bench_back
+
+
+def portrait_vault(walls, cam):
+    boss = Vector((776, 109))
+    corners = [(-300, -310), (57, 328), (574, 658), (1256, 599), (1254, 307), (1690, -230), (750, -430)]
+    controls = [(330, -83), (340, -238), (587, 256), (1190, 213), (1167, 38), (1240, -189), (741, -65)]
+    boundaries = [
+        [(-20, -145)],
+        [(150, 48), (328, 20), (572, 46)],
+        [(656, 333), (990, 263), (1201, 321)],
+        [(1270, 451)], [(1266, -115)], [(1200, -420)], [(298, -410)],
+    ]
+    left = FLOOR_BOUNDS[0]
+    depths = [2.4, cam.intersect(corners[1], 0, left).y, cam.intersect(corners[2], 0, left).y,
+              BACK - 0.10, 10.2, 5.0, 2.8]
+    ticks = [i / 12 for i in range(13)]
+
+    def curve(a, control, b, t):
+        return (1 - t) ** 2 * a + 2 * t * (1 - t) * control + t * t * b
+
+    for i, corner in enumerate(corners):
+        j = (i + 1) % len(corners)
+        a, b = Vector(corner), Vector(corners[j])
+        edge = [a, *map(Vector, boundaries[i]), b]
+
+        def surface(u, v):
+            segments = (len(edge) - 1) // 2
+            segment = min(int(u * segments), segments - 1)
+            k = 2 * segment
+            tip = curve(*edge[k:k + 3], u * segments - segment)
+            control = Vector(controls[i]).lerp(Vector(controls[j]), u)
+            pixel = curve(boss, control, tip, v)
+            if i == 1:
+                edge_depth = cam.intersect(tip, 0, FLOOR_BOUNDS[0]).y
+            else:
+                edge_depth = (1 - u) * depths[i] + u * depths[j]
+            return cam.at_y(pixel, (1 - v) * 8.0 + v * edge_depth - 0.07)
+
+        grid(walls, ticks, ticks, surface)
+        walls.tube([surface(0, v) for v in ticks], [0.066] * len(ticks), 6)
+        walls.tube([surface(u, 1) for u in ticks], [0.085] * len(ticks), 6)
+    center = cam.at_y(boss, 7.76)
+    boss_rim = [cam.at_y((boss.x + 39 * math.cos(t), boss.y + 32 * math.sin(t)), 7.84) for t in angles(16)]
+    for i, point in enumerate(boss_rim):
+        walls.face((center, boss_rim[i - 1], point))
+
+
+def portrait_corridor(walls, cam, opening, jamb, half, end):
+    left, right = opening.x - half - 0.015, opening.x + half + 0.015
+    spans = [(BACK + 0.48, opening.z, jamb.z)]
+    for y, peak, spring in ((16.1, 999, 1125), (19.2, 1069, 1164), (22.2, 1143, 1213)):
+        peak_z, spring_z = [cam.at_y((856, v), y).z for v in (peak, spring)]
+        spans.append((y, peak_z, spring_z))
+        arch(walls, opening.x, half * 0.94, spring_z, peak_z - spring_z, y, 0.13, left, right, opening.z + 0.2)
+    spans.append((end, spans[-1][1], spans[-1][2]))
+    for x in (left, right):
+        walls.box(x - 0.04, x + 0.04, spans[0][0], end, 0, opening.z + 0.2)
+    for near, far in zip(spans, spans[1:]):
+        def roof(t, side):
+            y, peak, spring = (near, far)[side]
+            return (opening.x + half * t, y, spring + pointed(t, peak - spring))
+        grid(walls, np.linspace(-1, 1, 13), (0, 1), roof)
+    far_y = end - 0.24
+    peak = cam.at_y((858, 1196), far_y)
+    spring = cam.at_y((835, 1222), far_y)
+    arch(walls, peak.x, peak.x - spring.x, spring.z, peak.z - spring.z, far_y, 0.12,
+         left - 0.1, right + 0.1, spans[-1][1] + 0.2)
+    walls.box(left - 0.1, right + 0.1, end, end + 0.05, 0, spans[-1][1] + 0.2)
+    walls.box(peak.x - 0.025, peak.x + 0.025, end - 0.11, end, 0.92, peak.z - 0.08)
+    return peak.x
+
+
 def architecture(cam):
     left, right, front, end = FLOOR_BOUNDS
     floor = Mesh("Hall_OakFloor")
     grid(floor, np.linspace(left, right, 9), np.geomspace(front, BACK, 16), lambda x, y: (x, y, 0))
     rug = Mesh("Hall_PersianRug")
-    rug_top = [cam.floor(p, 0.005) for p in ((-900, 1310), (946, 1316), (1150, 1860), (-1040, 1860))]
+    rug_corners = ((-610, 1822), (651, 1820), (876, 2335), (-790, 2335)) if cam.native_portrait else (
+        (-900, 1310), (946, 1316), (1150, 1860), (-1040, 1860))
+    rug_top = [cam.floor(p, 0.005) for p in rug_corners]
     for point in rug_top:
         point.x = max(left + 0.01, point.x)
     rug.slab(rug_top, 0.004)
     walls = Mesh("Hall_WallsAndVaults")
-    frame = lambda p: cam.intersect(p, 0, left)
-    window_front, window_back = frame((335, 770)).y, frame((794, 795)).y
-    outer_height = 8.5
-    walls.box(left - 0.12, left, front, window_front, 0, outer_height)
-    walls.box(left - 0.12, left, window_back, BACK, 0, outer_height)
-    mid, half = (window_front + window_back) / 2, (window_back - window_front) / 2
-    sill, spring, rise, recess = 0.90, 4.05, 2.50, 0.40
-    ticks = np.linspace(-1, 1, 13)
-    window = lambda t, x: (x, mid + half * t, spring + pointed(t, rise))
-    grid(walls, ticks, (0, 1), lambda t, v: (left, mid + half * t, outer_height if v else window(t, left)[2]))
-    glass_front, glass_back = [cam.intersect(p, 0, left - recess).y for p in ((435, 765), (707, 771))]
-    glass_y = lambda t: glass_front + (glass_back - glass_front) * (t + 1) / 2
-    glass_sill = 1.02
-    def reveal(t, v):
-        y = (1 - v) * (mid + half * t) + v * glass_y(t)
-        return (left - recess * v, y, spring + pointed(t, rise))
-    grid(walls, ticks, (0, 1), reveal)
-    grid(walls, ticks, (0, 1), lambda t, v: (left - recess, glass_y(t), window(t, left)[2] if v else glass_sill))
-    for t in (-1, 1):
-        a, b = reveal(t, 0), reveal(t, 1)
-        walls.face(((a[0], a[1], sill), (b[0], b[1], glass_sill), b, a))
-    walls.face(((left, window_front, sill), (left, window_back, sill),
-                (left - recess, glass_back, glass_sill), (left - recess, glass_front, glass_sill)))
-    walls.box(left - recess, left + 0.02, window_front, window_back, 0, sill)
-    walls.box(left, left + 0.43, window_front, window_back, 0, 0.48)
-    for px in (526, 636):
-        y = cam.intersect((px, 770), 0, left - recess).y
-        t = 2 * (y - glass_front) / (glass_back - glass_front) - 1
-        walls.box(left - recess, left - recess + 0.065, y - 0.04, y + 0.04, glass_sill, window(t, left)[2])
+    outer_height = 17 if cam.native_portrait else 8.5
+    if cam.native_portrait:
+        window_front, window_back = portrait_window(walls, cam)
+    else:
+        frame = lambda p: cam.intersect(p, 0, left)
+        window_front, window_back = frame((335, 770)).y, frame((794, 795)).y
+        walls.box(left - 0.12, left, front, window_front, 0, outer_height)
+        walls.box(left - 0.12, left, window_back, BACK, 0, outer_height)
+        mid, half = (window_front + window_back) / 2, (window_back - window_front) / 2
+        sill, spring, rise, recess = 0.90, 4.05, 2.50, 0.40
+        ticks = np.linspace(-1, 1, 13)
+        window = lambda t, x: (x, mid + half * t, spring + pointed(t, rise))
+        grid(walls, ticks, (0, 1), lambda t, v: (left, mid + half * t, outer_height if v else window(t, left)[2]))
+        glass_front, glass_back = [cam.intersect(p, 0, left - recess).y for p in ((435, 765), (707, 771))]
+        glass_y = lambda t: glass_front + (glass_back - glass_front) * (t + 1) / 2
+        glass_sill = 1.02
+        def reveal(t, v):
+            y = (1 - v) * (mid + half * t) + v * glass_y(t)
+            return (left - recess * v, y, spring + pointed(t, rise))
+        grid(walls, ticks, (0, 1), reveal)
+        grid(walls, ticks, (0, 1), lambda t, v: (left - recess, glass_y(t), window(t, left)[2] if v else glass_sill))
+        for t in (-1, 1):
+            a, b = reveal(t, 0), reveal(t, 1)
+            walls.face(((a[0], a[1], sill), (b[0], b[1], glass_sill), b, a))
+        walls.face(((left, window_front, sill), (left, window_back, sill),
+                    (left - recess, glass_back, glass_sill), (left - recess, glass_front, glass_sill)))
+        walls.box(left - recess, left + 0.02, window_front, window_back, 0, sill)
+        walls.box(left, left + 0.43, window_front, window_back, 0, 0.48)
+        for px in (526, 636):
+            y = cam.intersect((px, 770), 0, left - recess).y
+            t = 2 * (y - glass_front) / (glass_back - glass_front) - 1
+            walls.box(left - recess, left - recess + 0.065, y - 0.04, y + 0.04, glass_sill, window(t, left)[2])
     walls.box(right, right + 0.12, front, BACK, 0, outer_height)
-    opening = cam.at_y((1191, 540), BACK)
-    jamb = cam.at_y((1083, 670), BACK)
+    opening = cam.at_y((851, 931) if cam.native_portrait else (1191, 540), BACK)
+    jamb = cam.at_y((720, 1096) if cam.native_portrait else (1083, 670), BACK)
     half = opening.x - jamb.x
     arch(walls, opening.x, half, jamb.z, opening.z - jamb.z, BACK, 0.48, left, right, outer_height)
-    panel = [cam.at_y(p, BACK - 0.018) for p in ((932, 0), (1510, 0), (1510, 462), (932, 462))]
+    panel_rim = ((577, 655), (610, 522), (717, 378), (850, 300), (990, 267), (1111, 307),
+                 (1205, 400), (1260, 600), (1250, 1370), (1010, 1370), (1010, 1094),
+                 (997, 1027), (965, 960), (910, 895), (850, 860), (790, 889), (740, 937),
+                 (705, 993), (679, 1087), (678, 1370), (580, 1370)) if cam.native_portrait else (
+        (932, 0), (1510, 0), (1510, 462), (932, 462))
+    panel_depth = BACK - (0.10 if cam.native_portrait else 0.018)
+    panel = [cam.at_y(p, panel_depth) for p in panel_rim]
     walls.face(panel)
+    if cam.native_portrait:
+        for rim in (panel_rim[8:-1], ((703, 1370), (704, 1095), (721, 1016), (753, 970),
+                    (797, 921), (851, 896), (904, 924), (952, 978), (985, 1046), (987, 1094), (988, 1370))):
+            path = [cam.at_y(p, panel_depth - 0.05) for p in rim]
+            walls.tube(path, [0.052] * len(path), 6)
     inner_left, inner_right = opening.x - half - 0.015, opening.x + half + 0.015
     grid(floor, (inner_left, opening.x, inner_right), np.linspace(BACK, end, 7), lambda x, y: (x, y, 0))
-    for x in (inner_left, inner_right):
-        walls.box(x - 0.04, x + 0.04, BACK + 0.48, end, 0, 3.85)
-    for y in (16.1, 19.2, 22.2):
-        arch(walls, opening.x, half * 0.94, 1.76, 1.08, y, 0.13, inner_left, inner_right, 4.05)
-    far_center = cam.at_y((1207, 660), end).x
-    arch(walls, far_center, 0.31, 2.12, 0.60, end - 0.24, 0.12, inner_left - 0.1, inner_right + 0.1, 4.2)
-    walls.box(inner_left - 0.1, inner_right + 0.1, end, end + 0.05, 0, 4.2)
-    walls.box(far_center - 0.025, far_center + 0.025, end - 0.11, end, 0.92, 2.53)
-    cabinet_left = cam.at_y((1164, 794), end - 2.25)
-    cabinet_right = cam.at_y((1240, 794), end - 2.25)
+    if cam.native_portrait:
+        far_center = portrait_corridor(walls, cam, opening, jamb, half, end)
+    else:
+        for x in (inner_left, inner_right):
+            walls.box(x - 0.04, x + 0.04, BACK + 0.48, end, 0, 3.85)
+        for y in (16.1, 19.2, 22.2):
+            arch(walls, opening.x, half * 0.94, 1.76, 1.08, y, 0.13, inner_left, inner_right, 4.05)
+        far_center = cam.at_y((1207, 660), end).x
+        arch(walls, far_center, 0.31, 2.12, 0.60, end - 0.24, 0.12, inner_left - 0.1, inner_right + 0.1, 4.2)
+        walls.box(inner_left - 0.1, inner_right + 0.1, end, end + 0.05, 0, 4.2)
+        walls.box(far_center - 0.025, far_center + 0.025, end - 0.11, end, 0.92, 2.53)
+    cabinet_left = cam.at_y((822, 1331) if cam.native_portrait else (1164, 794), end - 2.25)
+    cabinet_right = cam.at_y((893, 1331) if cam.native_portrait else (1240, 794), end - 2.25)
     walls.box(cabinet_left.x, cabinet_right.x, end - 2.25, end - 1.8, 0, cabinet_left.z)
-    far_sill = cam.at_y((1207, 765), end - 0.24).z
+    far_sill = cam.at_y((858, 1307) if cam.native_portrait else (1207, 765), end - 0.24).z
     walls.box(far_center - 0.34, far_center + 0.34, end - 0.28, end, 0, far_sill)
-    for bay_start, bay_end in ((front, window_front), (window_front, window_back), (window_back, BACK)):
-        vault(walls, left, right, bay_start, bay_end, 4.4, 2.8)
-    for bay_start, bay_end in ((BACK, 16.1), (16.1, 19.2), (19.2, 22.2), (22.2, end)):
-        vault(walls, inner_left, inner_right, bay_start, bay_end, 2.15, 1.28)
-    return [floor, rug, walls], rug_top, opening.x
+    if cam.native_portrait:
+        portrait_vault(walls, cam)
+    else:
+        for bay_start, bay_end in ((front, window_front), (window_front, window_back), (window_back, BACK)):
+            vault(walls, left, right, bay_start, bay_end, 4.4, 2.8)
+        for bay_start, bay_end in ((BACK, 16.1), (16.1, 19.2), (19.2, 22.2), (22.2, end)):
+            vault(walls, inner_left, inner_right, bay_start, bay_end, 2.15, 1.28)
+    return [floor, rug, walls], rug_top, (opening.x, half, window_front, window_back)
 
 
 def turned_silhouette(mesh, cam, u, y, profile, sides=8):
@@ -329,7 +475,8 @@ def candle(mesh, cam, u, y, tip, rim, base, width):
                                        (rim - 2, width), (tip, width * 0.74)], 6)
 
 
-def buffet_and_painting(cam):
+def buffet_and_painting(camera):
+    cam = PlateRegion(camera, (0.74, 0.83), (-3, 702)) if camera.native_portrait else camera
     buffet = Mesh("Prop_WalnutBuffet")
     near = cam.floor((158, 1262))
     far = cam.floor((390, 1146))
@@ -348,8 +495,19 @@ def buffet_and_painting(cam):
     turned_silhouette(buffet, cam, 236, y, [(817, 32), (810, 31), (804, 54), (785, 85)], 8)
     candle(buffet, cam, 303, y, 599, 663, 817, 6.1)
     candle(buffet, cam, 359, y, 620, 690, 824, 6.6)
+    if camera.native_portrait:
+        foliage = [(-28, 1142), (15, 1155), (9, 1129), (41, 1144), (62, 1110), (70, 1142),
+                   (123, 1120), (113, 1143), (152, 1123), (149, 1159), (200, 1144),
+                   (176, 1181), (211, 1174), (187, 1198), (207, 1217), (181, 1213),
+                   (215, 1252), (178, 1240), (186, 1269), (141, 1249), (128, 1267),
+                   (98, 1259), (62, 1266), (33, 1259), (13, 1278), (19, 1251), (-28, 1270)]
+        crown = camera.at_y((88, 1198), y - 0.12)
+        for i, pixel in enumerate(foliage):
+            buffet.face((crown, camera.at_y(foliage[i - 1], y), camera.at_y(pixel, y)))
     painting = Mesh("Prop_SidePainting")
-    corners = [cam.intersect(p, 0, -2.65) for p in ((-12, 42), (278, 219), (266, 555), (-12, 678))]
+    frame = ((18, 722), (201, 852), (188, 1160), (10, 1132)) if camera.native_portrait else (
+        (-12, 42), (278, 219), (266, 555), (-12, 678))
+    corners = [camera.intersect(p, 0, -2.65) for p in frame]
     painting.rings((corners, [p + Vector((0.045, 0, 0)) for p in corners]))
     return buffet, painting
 
@@ -373,10 +531,31 @@ def chair(mesh, cam, feet, backs, seat_height, radius, arms=False):
             mesh.tube(rail, [radius * 0.86, radius, radius * 0.68], 7)
 
 
-def dining(cam):
+def portrait_armchair(mesh, cam):
+    feet = [cam.floor(p) for p in ((318, 1624), (353, 1606), (467, 1625), (437, 1639))]
+    corners = [(320, 1513), (359, 1493), (467, 1501), (439, 1516)]
+    seat = [cam.at_y(p, foot.y) for p, foot in zip(corners, feet)]
+    mesh.slab(seat, 0.13)
+    for foot, top in zip(feet, seat):
+        mesh.leg(foot, top, 0.036, True)
+    back = [seat[0], seat[1], cam.at_y((339, 1335), feet[1].y),
+            cam.at_y((310, 1326), feet[0].y), cam.at_y((279, 1320), feet[0].y)]
+    mesh.rings((back, [p + Vector((0, 0.047, 0)) for p in back]))
+    for i, j, start, finish in ((0, 3, (311, 1448), (438, 1458)), (1, 2, (352, 1442), (467, 1454))):
+        rail = [cam.at_y(start, feet[i].y), cam.at_y(finish, feet[j].y)]
+        mesh.leg(seat[j], rail[-1], 0.027, True)
+        mesh.tube(rail, [0.031, 0.032], 7)
+        mesh.tube((feet[i].lerp(seat[i], 0.24), feet[j].lerp(seat[j], 0.24)), [0.020] * 2, 6)
+
+
+def dining(camera):
     red = Mesh("Prop_RedArmchair")
-    chair(red, cam, [(421, 1124), (495, 1091), (632, 1104), (592, 1126)],
-          [(381, 735), (472, 728)], 0.44, 0.037, True)
+    if camera.native_portrait:
+        portrait_armchair(red, camera)
+    else:
+        chair(red, camera, [(421, 1124), (495, 1091), (632, 1104), (592, 1126)],
+              [(381, 735), (472, 728)], 0.44, 0.037, True)
+    cam = PlateRegion(camera, (0.764, 0.809), (-76, 710)) if camera.native_portrait else camera
     table = Mesh("Prop_RefectoryTable")
     tabletop = [cam.floor(p, 0.76) for p in ((736, 827), (1043, 827), (1032, 821), (754, 822))]
     table.slab(tabletop, 0.055)
@@ -412,6 +591,11 @@ def daybed(cam):
                (1513, 987), (1670, 982), (1940, 975), (2250, 977), (2470, 1055),
                (2460, 1300), (2210, 1608), (2048, 1504), (1760, 1390), (1425, 1260),
                (1200, 1172), (1080, 1132)]
+    if cam.native_portrait:
+        outline = [(725, 1660), (745, 1637), (789, 1614), (851, 1596), (963, 1560),
+                   (1095, 1535), (1220, 1513), (1455, 1506), (1600, 1502), (1780, 1558),
+                   (1830, 1820), (1730, 2017), (1536, 1945), (1340, 1869), (1070, 1772),
+                   (860, 1699), (750, 1671)]
     upper = [cam.floor(p, 0.48) for p in outline]
     center = sum(upper, Vector()) / len(upper)
     def ring(scale, z):
@@ -420,6 +604,8 @@ def daybed(cam):
         for i, pixel in anchors.items():
             points[i] = cam.floor(pixel, height)
         return points
+    if cam.native_portrait:
+        cam = PlateRegion(cam, (0.78, 0.775), (-86, 797))
     rail_bottom = front_edge(ring(0.99, 0.25), 0.25,
                              {0: (1023, 1313), 16: (1072, 1336), 15: (1200, 1394),
                               14: (1425, 1493), 13: (1760, 1642), 12: (2048, 1771)})
@@ -441,7 +627,42 @@ def daybed(cam):
     return mesh
 
 
+def portrait_pine(cam):
+    pine = Mesh("Prop_CandlelitPine")
+    depth = 8.5
+    tips = [(958, 1484), (961, 1334), (1013, 1238), (977, 1142), (1055, 1059),
+            (1060, 925), (1082, 814), (1146, 730), (1173, 625), (1173, 524),
+            (1240, 425), (1213, 350), (1285, 282), (1321, 226), (1360, 180), (1387, 152)]
+    base = cam.at_y((1468, 1484), depth)
+    pine.leg((base.x, depth, 0), base, 0.15)
+    rings = []
+    for layer, (u, v) in enumerate(tips):
+        axis = cam.at_y((1408 + 60 * (v - 152) / 1332, v), depth)
+        tip = cam.at_y((u, v), depth)
+        radius = axis.x - tip.x
+        next_v = tips[layer + 1][1] if layer + 1 < len(tips) else 135
+        lift = cam.at_y((u, next_v), depth).z - tip.z
+        for width, height in ((0.59, -0.12), (1.0, 0.0), (0.61, 0.89)):
+            ring = []
+            for i, a in enumerate(angles(20)):
+                taper = 0.92 + 0.08 * math.cos(i * math.pi) + 0.04 * math.sin(3 * a + layer) * math.sin(a)
+                r = radius * width * taper
+                z = tip.z + lift * (height + 0.13 * (1 - math.cos(i * math.pi)))
+                ring.append((axis.x + r * math.cos(a), depth + r * 0.60 * math.sin(a), z))
+            rings.append(ring)
+    pine.rings(rings)
+    star = [(1408, 38), (1414, 80), (1441, 62), (1422, 88), (1467, 97),
+            (1422, 103), (1440, 133), (1415, 113), (1409, 156), (1403, 114),
+            (1375, 135), (1394, 105), (1349, 96), (1393, 88), (1374, 62), (1401, 80)]
+    center = cam.at_y((1408, 96), depth - 0.045)
+    for i, corner in enumerate(star):
+        pine.face((center, cam.at_y(star[i - 1], depth), cam.at_y(corner, depth)))
+    return pine
+
+
 def evergreen(cam):
+    if cam.native_portrait:
+        return portrait_pine(cam)
     pine = Mesh("Prop_CandlelitPine")
     y = 8.5
     axis = cam.at_y((1980, 973), y)
@@ -496,7 +717,7 @@ class Surfaces:
         w, h = camera.size
         depth = np.full((h, w), FAR, dtype=np.float32)
         hits = np.full((h, w), -1, dtype=np.int32)
-        focal = FOCAL * h / 1536
+        focal = camera.render_focal
         dx = camera.right / focal
         start = camera.forward + dx * (0.5 - w / 2)
         for row in range(h):
@@ -559,7 +780,8 @@ def segment_hits_rectangle(start, end, bounds):
     return enter <= leave
 
 
-def navigation(cam, builds, surfaces, rug, opening):
+def navigation(cam, builds, surfaces, rug, passage):
+    opening, half, bench_start, bench_end = passage
     by_name = {mesh.name: mesh for mesh in builds}
     obstacles = {zone: rectangle(by_name[name]) for zone, name in (
         ("buffet", "Prop_WalnutBuffet"), ("red_chair", "Prop_RedArmchair"), ("dining_table", "Prop_RefectoryTable"),
@@ -567,17 +789,15 @@ def navigation(cam, builds, surfaces, rug, opening):
     dining_bounds = np.array([obstacles["dining_table"], rectangle(by_name["Prop_DiningChairs"])])
     obstacles["dining_table"] = [float(f(dining_bounds[:, i])) for i, f in enumerate((min, max, min, max))]
     left, right, front, end = FLOOR_BOUNDS
-    half = opening - cam.at_y((1083, 670), BACK).x
     corridor_left, corridor_right = opening - half * 0.88, opening + half * 0.88
-    bench_start, bench_end = [cam.intersect(p, 0, left).y for p in ((335, 770), (794, 795))]
     polygon = [[left, front], [right, front], [right, BACK], [corridor_right, BACK],
                [corridor_right, end - 2.5], [corridor_left, end - 2.5], [corridor_left, BACK], [left, BACK],
                [left, bench_end], [left + 0.44, bench_end], [left + 0.44, bench_start], [left, bench_start]]
-    bed = cam.floor((1500, 1120), 0.48)
+    bed = cam.floor((1070, 1667) if cam.native_portrait else (1500, 1120), 0.48)
     tree_left = obstacles["pine_tree"][0]
     table = obstacles["dining_table"]
-    waypoints = dict(daybed=[*bed.xy, 0.48], persian_rug=[*cam.floor((690, 1400)).xy, 0],
-                     tree_base=[tree_left - 0.20, 7.1, 0], window_seat=[*cam.floor((672, 1020)).xy, 0],
+    waypoints = dict(daybed=[*bed.xy, 0.48], persian_rug=[*cam.floor((470, 1935) if cam.native_portrait else (690, 1400)).xy, 0],
+                     tree_base=[tree_left - 0.20, 7.1, 0], window_seat=[*cam.floor((492, 1545) if cam.native_portrait else (672, 1020)).xy, 0],
                      corridor_arch=[opening, BACK + 0.8, 0])
     nodes = {**waypoints, "bed_step": [obstacles["daybed"][0] - 0.17, bed.y, 0],
              "front_aisle": [-0.64, 5.35, 0], "table_aisle": [table[1] + 0.28, 7.0, 0],
@@ -591,6 +811,8 @@ def navigation(cam, builds, surfaces, rug, opening):
         support = surfaces.objects[surfaces.owners[index]].name if hit is not None else None
         if support != expected and not (zone == "bed_step" and support == "Hall_PersianRug"):
             raise ValueError(f"{zone} has no verified support on {expected}")
+        if cam.native_portrait:
+            point[2] = hit.z
     for a, b in edges:
         for label, bounds in obstacles.items():
             if label == "daybed" and a == "daybed":
@@ -672,6 +894,56 @@ def frame_triangles(triangle, size):
         yield part, True
 
 
+def painted_surface_maps(camera, objects):
+    width, height = camera.size
+    matrix = np.reshape(camera.matrices()["viewProjectionMatrix"], (4, 4)).T
+    depth = np.full((height, width), np.inf)
+    floor = np.zeros((height, width), dtype=bool)
+
+    def rasterize(triangle, is_floor):
+        z = triangle[:, 3]
+        xy = (triangle[:, :2] / z[:, None] * (0.5, -0.5) + 0.5) * (width, height)
+        x0, y0 = np.maximum(0, np.floor(xy.min(axis=0)).astype(int))
+        x1, y1 = np.minimum((width, height), np.ceil(xy.max(axis=0)).astype(int))
+        if x1 <= x0 or y1 <= y0:
+            return
+        origin, second, third = xy
+        basis = np.column_stack((second - origin, third - origin))
+        if abs(np.linalg.det(basis)) < 1e-8:
+            return
+        inverse = np.linalg.inv(basis)
+        dx = np.arange(x0, x1)[None, :] + 0.5 - origin[0]
+        for row in range(y0, y1, 48):
+            stop = min(y1, row + 48)
+            dy = np.arange(row, stop)[:, None] + 0.5 - origin[1]
+            b = inverse[0, 0] * dx + inverse[0, 1] * dy
+            c = inverse[1, 0] * dx + inverse[1, 1] * dy
+            a = 1 - b - c
+            inside = (a >= 0) & (b >= 0) & (c >= 0)
+            distance = np.divide(1, a / z[0] + b / z[1] + c / z[2], where=inside, out=np.full_like(a, np.inf))
+            region = np.s_[row:stop, x0:x1]
+            closer = (distance <= FAR) & (distance < depth[region])
+            depth[region][closer] = distance[closer]
+            floor[region][closer] = is_floor
+
+    for obj in objects:
+        mesh = obj.data
+        mesh.calc_loop_triangles()
+        positions = np.array([(*v.co, 1) for v in mesh.vertices])
+        clip = positions @ np.array(obj.matrix_world).T @ matrix.T
+        for face in mesh.loop_triangles:
+            triangle = clip[list(face.vertices)]
+            if triangle[:, 3].min() >= NEAR:
+                rasterize(triangle, obj.name == "Hall_OakFloor")
+            else:
+                polygon, _ = clip_polygon(triangle, triangle[:, 3] - NEAR)
+                for part in as_triangles(polygon):
+                    rasterize(part, obj.name == "Hall_OakFloor")
+    if not np.isfinite(depth).all():
+        raise ValueError("Painted geometry does not cover the portrait camera")
+    return depth, floor
+
+
 class PaintTile:
     def __init__(self, xy, depth):
         self.xy = xy
@@ -687,10 +959,10 @@ class PaintTile:
         self.origin = (0, 0)
         self.page = 0
 
-    def paint(self, atlas, plate):
+    def paint(self, atlas, plate, source_scale):
         a, b, c = self.local
         inverse = np.linalg.inv(np.column_stack((b - a, c - a)))
-        homogeneous = np.column_stack((self.xy * self.depth[:, None], self.depth))
+        homogeneous = np.column_stack((self.xy * self.depth[:, None] * source_scale, self.depth))
         dx, dy = inverse.T @ (homogeneous[1:] - homogeneous[0])
         start = homogeneous[0] + (0.5 - a[0]) * dx + (0.5 - a[1]) * dy
         x_axis = np.arange(self.width)[:, None] * dx
@@ -753,12 +1025,17 @@ def export_paint(scene, camera, surfaces, plate, hits, assets):
     path = assets / "HallPlate.png"
     write_png(path, plate)
     materials = [plate_material(path, "HallPlate", "CameraPlate")]
+    source_scale = 3 if camera.native_portrait else 1
+    if source_scale > 1:
+        width, height = camera.size
+        roi = oiio.ROI(0, width * source_scale, 0, height * source_scale, 0, 1, 0, 3)
+        plate = oiio.ImageBufAlgo.resize(oiio.ImageBuf(plate), "lanczos3", roi=roi).get_pixels(oiio.UINT8)
     pages = pack_tiles(tiles)
     for i, (width, height) in enumerate(pages):
         pixels = np.zeros((height, width, 3), dtype=np.uint8)
         for tile in tiles:
             if tile.page == i:
-                tile.paint(pixels, plate)
+                tile.paint(pixels, plate, source_scale)
         name = f"HallPaint{i + 1}"
         path = assets / f"{name}.png"
         write_png(path, pixels)
@@ -798,24 +1075,23 @@ def export_paint(scene, camera, surfaces, plate, hits, assets):
 
 def build(args, out):
     size = PORTRAIT if args.orientation == "portrait" else LANDSCAPE
-    plate = frame_plate(read_plate(args.clean_plate), size)
-    reference = frame_plate(read_plate(args.ref_plate), size) if args.ref_plate else plate
+    source = read_plate(args.clean_plate, (LANDSCAPE, PORTRAIT) if size == PORTRAIT else (LANDSCAPE,))
+    source_size = source.shape[1::-1]
+    plate = frame_plate(source, size)
+    reference = frame_plate(read_plate(args.ref_plate, (source_size,)), size) if args.ref_plate else plate
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     scene.unit_settings.system = "METRIC"
     scene.view_settings.view_transform = "Standard"
-    camera = Camera(scene, size)
-    builds, rug, opening = architecture(camera)
+    camera = Camera(scene, size, source_size == PORTRAIT)
+    builds, rug, passage = architecture(camera)
     builds.extend([*buffet_and_painting(camera), *dining(camera), daybed(camera), evergreen(camera)])
     objects = [mesh.build(scene) for mesh in builds]
     bpy.context.view_layer.update()
     surfaces = Surfaces(objects, scene, camera)
     print(f"Built {len(objects)} meshes with {len(surfaces.triangles)} triangles", flush=True)
-    nav = navigation(camera, builds, surfaces, rug, opening)
+    nav = navigation(camera, builds, surfaces, rug, passage)
     depth, hits = surfaces.passes(camera)
-    write_png(out / "winter_hall_depth16.png", np.rint((depth - NEAR) / (FAR - NEAR) * 65535).astype(np.uint16))
-    floor = objects.index(bpy.data.objects["Hall_OakFloor"])
-    write_png(out / "winter_hall_floor_mask.png", (surfaces.owners[hits] == floor).astype(np.uint8) * 255)
     write_png(out / "winter_hall_wireframe_overlay.png", surfaces.overlay(reference, depth))
     write_png(out / "winter_hall_lightmap.png", floor_lightmap())
     metadata = dict(**camera.matrices(), floorBounds=list(FLOOR_BOUNDS), walkableNavMesh=nav,
@@ -823,6 +1099,13 @@ def build(args, out):
     (out / "winter_hall_scene.json").write_text(json.dumps(metadata, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     with tempfile.TemporaryDirectory(dir=out) as assets:
         export_paint(scene, camera, surfaces, plate, hits, Path(assets))
+        if camera.native_portrait:
+            depth, floor_mask = painted_surface_maps(camera, objects)
+        else:
+            floor = objects.index(bpy.data.objects["Hall_OakFloor"])
+            floor_mask = surfaces.owners[hits] == floor
+        write_png(out / "winter_hall_depth16.png", np.rint((depth - NEAR) / (FAR - NEAR) * 65535).astype(np.uint16))
+        write_png(out / "winter_hall_floor_mask.png", floor_mask.astype(np.uint8) * 255)
         result = bpy.ops.export_scene.gltf(filepath=str(out / "winter_hall_3d.glb"), export_format="GLB",
                                            export_cameras=True, export_yup=True, export_animations=False,
                                            export_image_format="AUTO", export_normals=False)
@@ -832,11 +1115,11 @@ def build(args, out):
 
 def main():
     parser = argparse.ArgumentParser(description="Build the camera-matched painted winter hall in Blender 5.3")
-    parser.add_argument("--clean-plate", type=Path, required=True, help="2048 × 1536 landscape clean plate")
-    parser.add_argument("--ref-plate", type=Path, help="2048 × 1536 landscape alignment reference")
+    parser.add_argument("--clean-plate", type=Path, required=True, help="2048 × 1536 landscape or 1536 × 2048 native portrait clean plate")
+    parser.add_argument("--ref-plate", type=Path, help="Alignment reference matching the clean plate dimensions")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--orientation", choices=["landscape", "portrait"], default="landscape",
-                        help="Portrait uses a centered 3:4 crop of the landscape camera")
+                        help="Use the native camera for matching plates, or center-crop a landscape plate for portrait")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
     destination = args.out.resolve()
     destination.mkdir(parents=True, exist_ok=True)
