@@ -1,0 +1,682 @@
+import Foundation
+import Metal
+import MetalKit
+import PortraitCore
+import PortraitMotion
+import QuartzCore
+import UIKit
+
+struct MetalRoomUniforms {
+    var resolution: SIMD2<Float>
+    var fireAnchorUV: SIMD2<Float>
+    var candleLAnchorUV: SIMD2<Float>
+    var candleRAnchorUV: SIMD2<Float>
+    var owlAnchorUV: SIMD2<Float>
+    var windowCenterUV: SIMD2<Float>
+    var heroDogCenterUV: SIMD2<Float>
+    var heroDogSizeUV: SIMD2<Float>
+    var passPeaks: SIMD4<Float>
+    var timeSeconds: Float
+    var fireFlicker: Float
+    var windowSun: Float
+    var exteriorSky: Float
+    var hearthFire: Float
+    var candlelight: Float
+    var moonlight: Float
+    var weatherIntensity: Float
+    var weatherKind: Int32
+    var spectralIntensity: Float
+    var grainStrength: Float
+    var blackFloor: Float
+    var roomStyle: Int32
+    var owlVisibility: Float
+    var dogBreathPhase: Float
+    var dogAttention: Float
+    var dogBlinkAmount: Float
+    var hasHeroDogSprite: Int32
+    var pad0: Float
+    var pad1: Float
+}
+
+private struct RoomPassManifest: Decodable {
+    var style: String?
+    var orientation: String?
+    var peaks: [String: Float]?
+    var anchors: [String: [Float]]?
+}
+
+struct MetalStrokeCardInstance {
+    var center: SIMD2<Float>
+    var size: SIMD2<Float>
+    var angle: Float
+    var depth: Float
+    var fireResponse: Float
+    var windowResponse: Float
+    var baseColor: SIMD4<Float>
+}
+
+struct RendererTelemetry: Sendable {
+    var rollingFrameMs: Double = 0
+    var rollingGPUMs: Double = 0
+    var slowCacheRebuilds: Int = 0
+    var dogPoseRebuilds: Int = 0
+    var activeCardCount: Int = 0
+    var targetFPS: Int = 12
+    var drawableSize: CGSize = .zero
+    var astcSupported: Bool = false
+    var usingBakedRoomTextures: Bool = false
+    var activeRoomStyle: RoomStyleID = .enchantedStoneHearth
+}
+
+/// Thin Metal 2D/2.5D compositor targeting Apple GPU Family 5 (A12 Bionic, Display P3).
+/// Supports BOTH real baked 2048x1536 linear light-pass room textures (from Blender / .lppkg)
+/// and procedural fallback, plus 4x MSAA alpha-to-coverage dog layers, live fire flicker,
+/// extended Reinhard tonemapping with warm Ink Umber floor, and static paper grain.
+@MainActor
+final class MetalPortraitRenderer {
+    let device: any MTLDevice
+    private let commandQueue: any MTLCommandQueue
+    private let textureLoader: MTKTextureLoader
+    private let slowRoomPipeline: any MTLRenderPipelineState
+    private let bakedRoomPipeline: any MTLRenderPipelineState
+    private let dogCardPipeline: any MTLRenderPipelineState
+    private let compositePipeline: any MTLRenderPipelineState
+
+    private var slowRoomCache: (any MTLTexture)?
+    private var dogMSAATexture: (any MTLTexture)?
+    private var dogResolveTexture: (any MTLTexture)?
+    private var dogDepthMSAATexture: (any MTLTexture)?
+    private var cardBuffer: (any MTLBuffer)?
+
+    // Optional baked 2048x1536 room light passes loaded from app bundle or imported .lppkg
+    private var bakedSunTex: (any MTLTexture)?
+    private var bakedSkyTex: (any MTLTexture)?
+    private var bakedFireTex: (any MTLTexture)?
+    private var bakedCandleTex: (any MTLTexture)?
+    private var bakedWindowMaskTex: (any MTLTexture)?
+    private var heroDogLoafTex: (any MTLTexture)?
+    private var heroDogLoafBlinkTex: (any MTLTexture)?
+    private var heroDogSphinxTex: (any MTLTexture)?
+    private var heroDogAsleepTex: (any MTLTexture)?
+    private var fallbackBlackTex: (any MTLTexture)?
+    private var paperToothTex: (any MTLTexture)?
+
+    // Decoded from pass_manifest.json for the active room & orientation
+    private var activePassPeaks = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
+    private var fireAnchorUV = SIMD2<Float>(0.195, 0.365)
+    private var candleLAnchorUV = SIMD2<Float>(0.135, 0.78)
+    private var candleRAnchorUV = SIMD2<Float>(0.285, 0.78)
+    private var owlAnchorUV = SIMD2<Float>(0.643, 0.578)
+    private var windowCenterUV = SIMD2<Float>(0.73, 0.68)
+    private var chairSeatAnchorUV = SIMD2<Float>(0.45, 0.44)
+    private var hearthRugAnchorUV = SIMD2<Float>(0.37, 0.24)
+
+    private var lastSlowLightKey: String = ""
+    private var lastSlowBuildTime: CFTimeInterval = -1000
+    private var lastDogPoseBucket: Int64 = -1
+    private var lastDrawableSize: CGSize = .zero
+    private var loadedOrientationIsPortrait: Bool? = nil
+
+    var roomStyle: RoomStyleID = .enchantedStoneHearth {
+        didSet {
+            if roomStyle != oldValue {
+                telemetry.activeRoomStyle = roomStyle
+                loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: loadedOrientationIsPortrait ?? false)
+                lastSlowLightKey = ""
+            }
+        }
+    }
+
+    /// Placeholder dot-cloud stress test is OFF by default so the room painting reads cleanly
+    /// until the real sculpted spotted-dog mesh lands (toggleable in Phase 0A diagnostics).
+    var cardsPerDog: Int = 0 {
+        didSet { lastDogPoseBucket = -1 }
+    }
+
+    private(set) var telemetry = RendererTelemetry()
+
+    init?() {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue(),
+              let library = device.makeDefaultLibrary() else {
+            return nil
+        }
+        self.device = device
+        self.commandQueue = queue
+        self.textureLoader = MTKTextureLoader(device: device)
+        self.telemetry.astcSupported = device.supportsFamily(.apple5)
+
+        do {
+            let slowDesc = MTLRenderPipelineDescriptor()
+            slowDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
+            slowDesc.fragmentFunction = library.makeFunction(name: "roomSlowLightFragment")
+            slowDesc.colorAttachments[0].pixelFormat = .rg11b10Float
+            self.slowRoomPipeline = try device.makeRenderPipelineState(descriptor: slowDesc)
+
+            let bakedDesc = MTLRenderPipelineDescriptor()
+            bakedDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
+            bakedDesc.fragmentFunction = library.makeFunction(name: "roomBakedLightFragment")
+            bakedDesc.colorAttachments[0].pixelFormat = .rg11b10Float
+            self.bakedRoomPipeline = try device.makeRenderPipelineState(descriptor: bakedDesc)
+
+            let dogDesc = MTLRenderPipelineDescriptor()
+            dogDesc.vertexFunction = library.makeFunction(name: "dogGouacheCardVertex")
+            dogDesc.fragmentFunction = library.makeFunction(name: "dogGouacheCardFragment")
+            dogDesc.rasterSampleCount = 4
+            dogDesc.isAlphaToCoverageEnabled = true
+            dogDesc.colorAttachments[0].pixelFormat = .rgba16Float
+            dogDesc.depthAttachmentPixelFormat = .depth32Float
+            self.dogCardPipeline = try device.makeRenderPipelineState(descriptor: dogDesc)
+
+            let compDesc = MTLRenderPipelineDescriptor()
+            compDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
+            compDesc.fragmentFunction = library.makeFunction(name: "roomFinalCompositeFragment")
+            compDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            self.compositePipeline = try device.makeRenderPipelineState(descriptor: compDesc)
+        } catch {
+            return nil
+        }
+
+        self.fallbackBlackTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 255])
+        self.paperToothTex = Self.makeColdPressPaperTexture(device: device, size: 512)
+        loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: false)
+        loadHeroDogSpriteIfAvailable()
+    }
+
+    func configureLayer(_ layer: CAMetalLayer) {
+        layer.device = device
+        layer.pixelFormat = .bgra8Unorm
+        layer.framebufferOnly = true
+        layer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
+        layer.maximumDrawableCount = 2
+    }
+
+    func rebuildCaches() {
+        slowRoomCache = nil
+        dogMSAATexture = nil
+        dogResolveTexture = nil
+        dogDepthMSAATexture = nil
+        lastSlowLightKey = ""
+        lastDogPoseBucket = -1
+    }
+
+    func loadBakedRoomTexturesIfAvailable(for style: RoomStyleID, isPortrait: Bool) {
+        let baseFolder = (style == .enchantedStoneHearth) ? "Rooms/stone-hearth" : "Rooms/sunlit-cottage"
+        let orientSubdir = isPortrait ? "\(baseFolder)/portrait" : "\(baseFolder)/landscape"
+        loadedOrientationIsPortrait = isPortrait
+
+        let opts: [MTKTextureLoader.Option: Any] = [
+            .SRGB: true,
+            .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
+            .textureStorageMode: NSNumber(value: MTLStorageMode.private.rawValue)
+        ]
+
+        func loadTex(_ name: String, srgb: Bool = true) -> (any MTLTexture)? {
+            var localOpts = opts
+            localOpts[.SRGB] = srgb
+            // Try orientation-specific folder first, then fallback to base room folder
+            for dir in [orientSubdir, baseFolder] {
+                for ext in ["ktx", "png"] {
+                    if let url = Bundle.main.url(forResource: name, withExtension: ext, subdirectory: dir) {
+                        if let tex = try? textureLoader.newTexture(URL: url, options: localOpts) {
+                            return tex
+                        }
+                    }
+                }
+            }
+            return nil
+        }
+
+        bakedSunTex = loadTex("room_sun")
+        bakedSkyTex = loadTex("room_sky")
+        bakedFireTex = loadTex("room_fire")
+        bakedCandleTex = loadTex("room_candle")
+        bakedWindowMaskTex = loadTex("mask_window", srgb: false)
+
+        // Reset defaults, then override with exact camera-projected peaks & anchors from pass_manifest.json
+        activePassPeaks = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
+        fireAnchorUV = SIMD2<Float>(0.195, 0.365)
+        candleLAnchorUV = SIMD2<Float>(0.135, 0.78)
+        candleRAnchorUV = SIMD2<Float>(0.285, 0.78)
+        owlAnchorUV = SIMD2<Float>(0.643, 0.578)
+        windowCenterUV = SIMD2<Float>(0.73, 0.68)
+        chairSeatAnchorUV = SIMD2<Float>(0.45, 0.36)
+
+        for dir in [orientSubdir, baseFolder] {
+            if let url = Bundle.main.url(forResource: "pass_manifest", withExtension: "json", subdirectory: dir),
+               let data = try? Data(contentsOf: url),
+               let manifest = try? JSONDecoder().decode(RoomPassManifest.self, from: data) {
+                if let p = manifest.peaks {
+                    activePassPeaks = SIMD4<Float>(
+                        max(0.1, p["sun"] ?? 1.0),
+                        max(0.1, p["sky"] ?? 1.0),
+                        max(0.1, p["fire"] ?? 1.0),
+                        max(0.1, p["candle"] ?? 1.0)
+                    )
+                }
+                func anchor(_ key: String, fallback: SIMD2<Float>) -> SIMD2<Float> {
+                    if let arr = manifest.anchors?[key], arr.count >= 2 {
+                        return SIMD2<Float>(arr[0], arr[1])
+                    }
+                    return fallback
+                }
+                fireAnchorUV = anchor("fire_uv", fallback: fireAnchorUV)
+                candleLAnchorUV = anchor("candle_l_uv", fallback: candleLAnchorUV)
+                candleRAnchorUV = anchor("candle_r_uv", fallback: candleRAnchorUV)
+                owlAnchorUV = anchor("owl_uv", fallback: owlAnchorUV)
+                windowCenterUV = anchor("window_center_uv", fallback: windowCenterUV)
+                chairSeatAnchorUV = anchor("chair_seat_uv", fallback: chairSeatAnchorUV)
+                hearthRugAnchorUV = anchor("hearth_rug_uv", fallback: hearthRugAnchorUV)
+                break
+            }
+        }
+
+        telemetry.usingBakedRoomTextures = (bakedSkyTex != nil && bakedFireTex != nil)
+        lastSlowLightKey = ""
+    }
+
+    func loadHeroDogSpriteIfAvailable() {
+        func loadPremultiplied(_ names: [String]) -> (any MTLTexture)? {
+            for sub in ["Dogs/spotted", "Dogs"] {
+                for name in names {
+                    guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: sub),
+                          let img = UIImage(contentsOfFile: url.path)?.cgImage else { continue }
+                    let w = img.width
+                    let h = img.height
+                    guard w > 0, h > 0 else { continue }
+                    let bytesPerRow = w * 4
+                    var buf = [UInt8](repeating: 0, count: bytesPerRow * h)
+                    let cs = CGColorSpaceCreateDeviceRGB()
+                    let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                    guard let ctx = CGContext(
+                        data: &buf,
+                        width: w,
+                        height: h,
+                        bitsPerComponent: 8,
+                        bytesPerRow: bytesPerRow,
+                        space: cs,
+                        bitmapInfo: info
+                    ) else { continue }
+                    ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+                    let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: w, height: h, mipmapped: false)
+                    desc.usage = .shaderRead
+                    guard let tex = device.makeTexture(descriptor: desc) else { continue }
+                    tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: buf, bytesPerRow: bytesPerRow)
+                    return tex
+                }
+            }
+            return nil
+        }
+
+        heroDogLoafTex = loadPremultiplied(["spotted_loaf_chair_sprite", "loaf_chair_sprite"])
+        heroDogLoafBlinkTex = loadPremultiplied(["spotted_loaf_chair_blink_sprite", "loaf_chair_blink_sprite"])
+        heroDogSphinxTex = loadPremultiplied(["spotted_hearth_sphinx_sprite", "hearth_sphinx_sprite"])
+        heroDogAsleepTex = loadPremultiplied(["spotted_asleep_sprite", "asleep_sprite"])
+    }
+
+    func draw(
+        into layer: CAMetalLayer,
+        snapshot: RenderSnapshot,
+        elapsedSeconds: Double
+    ) {
+        let startTime = CACurrentMediaTime()
+        let size = layer.drawableSize
+        guard size.width >= 64, size.height >= 64 else { return }
+
+        let isPortrait = size.height > size.width
+        if loadedOrientationIsPortrait != isPortrait {
+            loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: isPortrait)
+        }
+
+        ensureRenderTargets(size: size)
+        guard let slowCache = slowRoomCache,
+              let dogMSAA = dogMSAATexture,
+              let dogResolve = dogResolveTexture,
+              let dogDepth = dogDepthMSAATexture,
+              let fallback = fallbackBlackTex,
+              let drawable = layer.nextDrawable(),
+              let cmdBuf = commandQueue.makeCommandBuffer() else {
+            return
+        }
+
+        let flicker = Float(
+            0.5
+            + 0.30 * MotionMath.sin(elapsedSeconds * 5.7)
+            + 0.20 * MotionMath.sin(elapsedSeconds * 13.1 + 1.4)
+        )
+
+        let wKindInt: Int32 = switch snapshot.weather.kind {
+        case .clear: 0
+        case .partlyCloudy, .overcast, .windy: 1
+        case .drizzle, .rain: 2
+        case .snow: 3
+        case .mist: 4
+        }
+
+        // Fable: defer snowy owl while focusing on the hero spotted dog so attention never splits
+        let owlVis: Float = 0.0
+
+        // Select active spotted-dog pose & room anchor from PortraitCore simulation
+        let aspect = Float(size.width / max(1.0, size.height))
+        let firstDog = snapshot.dogs.first
+        let firstDogPose = firstDog?.pose
+        let isSleeping = (firstDogPose == .sleeping)
+        let isOnHearthRug = (firstDog?.spotID.contains("hearth") == true || firstDog?.spotID.contains("rug") == true)
+
+        let activeDogTex: (any MTLTexture)?
+        let activeBlinkTex: (any MTLTexture)?
+        let baseAnchor: SIMD2<Float>
+        let dogHeightUV: Float
+        if isSleeping, let asleep = heroDogAsleepTex {
+            activeDogTex = asleep
+            activeBlinkTex = nil
+            baseAnchor = chairSeatAnchorUV
+            dogHeightUV = isPortrait ? 0.165 : 0.240
+        } else if isOnHearthRug, let sphinx = heroDogSphinxTex {
+            activeDogTex = sphinx
+            activeBlinkTex = nil
+            baseAnchor = hearthRugAnchorUV
+            dogHeightUV = isPortrait ? 0.195 : 0.285
+        } else {
+            activeDogTex = heroDogLoafTex ?? heroDogSphinxTex ?? heroDogAsleepTex
+            activeBlinkTex = heroDogLoafBlinkTex
+            baseAnchor = chairSeatAnchorUV
+            dogHeightUV = isPortrait ? 0.175 : 0.260
+        }
+
+        let dogWidthUV: Float = dogHeightUV / max(0.5, aspect)
+        let dogCenter = SIMD2<Float>(baseAnchor.x, baseAnchor.y + dogHeightUV * 0.22)
+        let firstDogAttention: Float = (firstDogPose == .watchingWindow || firstDogPose == .sniffing || firstDogPose == .sitting || firstDogPose == .playing) ? 1.0 : 0.0
+
+        // Fable: natural 4-9s irregular blink cadence with occasional double-blink (~120 ms crossfade)
+        let blinkCycle = elapsedSeconds.truncatingRemainder(dividingBy: 6.4)
+        let blink1 = max(0.0, 1.0 - abs(blinkCycle - 5.20) / 0.09)
+        let isDoubleCycle = Int(elapsedSeconds / 6.4) % 3 == 0
+        let blink2 = isDoubleCycle ? max(0.0, 1.0 - abs(blinkCycle - 5.52) / 0.09) : 0.0
+        let blinkAmt = Float(min(1.0, max(blink1, blink2)))
+        let breathRate: Double = isSleeping ? 1.57 : 2.51 // 0.25 Hz asleep, 0.40 Hz awake
+
+        var uniforms = MetalRoomUniforms(
+            resolution: SIMD2<Float>(Float(size.width), Float(size.height)),
+            fireAnchorUV: fireAnchorUV,
+            candleLAnchorUV: candleLAnchorUV,
+            candleRAnchorUV: candleRAnchorUV,
+            owlAnchorUV: owlAnchorUV,
+            windowCenterUV: windowCenterUV,
+            heroDogCenterUV: dogCenter,
+            heroDogSizeUV: SIMD2<Float>(dogWidthUV, dogHeightUV),
+            passPeaks: activePassPeaks,
+            timeSeconds: Float(elapsedSeconds.truncatingRemainder(dividingBy: 10_000.0)),
+            fireFlicker: flicker,
+            windowSun: Float(snapshot.lighting.windowSun),
+            exteriorSky: Float(snapshot.lighting.exteriorSky),
+            hearthFire: Float(snapshot.lighting.hearthFire),
+            candlelight: Float(snapshot.lighting.candlelight),
+            moonlight: Float(snapshot.lighting.moonlight),
+            weatherIntensity: Float(snapshot.weather.intensity),
+            weatherKind: wKindInt,
+            spectralIntensity: Float(snapshot.spectralIntensity),
+            grainStrength: 0.018,
+            blackFloor: 0.012,
+            roomStyle: roomStyle == .sunlitStorybookCottage ? 1 : 0,
+            owlVisibility: owlVis,
+            dogBreathPhase: Float(elapsedSeconds * breathRate),
+            dogAttention: firstDogAttention,
+            dogBlinkAmount: blinkAmt,
+            hasHeroDogSprite: activeDogTex != nil ? 1 : 0,
+            pad0: 0,
+            pad1: 0
+        )
+
+        let lightKey = String(
+            format: "%d-%.2f-%.2f-%.2f-%d-%d",
+            uniforms.roomStyle, uniforms.windowSun, uniforms.exteriorSky, uniforms.moonlight, wKindInt, telemetry.usingBakedRoomTextures ? 1 : 0
+        )
+        let nowMedia = CACurrentMediaTime()
+        if lightKey != lastSlowLightKey || (nowMedia - lastSlowBuildTime) >= 60.0 {
+            let passDesc = MTLRenderPassDescriptor()
+            passDesc.colorAttachments[0].texture = slowCache
+            passDesc.colorAttachments[0].loadAction = .dontCare
+            passDesc.colorAttachments[0].storeAction = .store
+            if let enc = cmdBuf.makeRenderCommandEncoder(descriptor: passDesc) {
+                if telemetry.usingBakedRoomTextures {
+                    enc.setRenderPipelineState(bakedRoomPipeline)
+                    enc.setFragmentTexture(bakedSunTex ?? fallback, index: 0)
+                    enc.setFragmentTexture(bakedSkyTex ?? fallback, index: 1)
+                    enc.setFragmentTexture(bakedCandleTex ?? fallback, index: 2)
+                    enc.setFragmentTexture(bakedWindowMaskTex ?? fallback, index: 3)
+                } else {
+                    enc.setRenderPipelineState(slowRoomPipeline)
+                }
+                enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+            }
+            lastSlowLightKey = lightKey
+            lastSlowBuildTime = nowMedia
+            telemetry.slowCacheRebuilds += 1
+        }
+
+        let poseHz = max(1, snapshot.poseUpdateHz)
+        let poseBucket = Int64((elapsedSeconds * Double(poseHz)).rounded(.down))
+        if poseBucket != lastDogPoseBucket {
+            let cardCount = updateDogCards(snapshot: snapshot, quantizedTime: Double(poseBucket) / Double(poseHz))
+            let dogPass = MTLRenderPassDescriptor()
+            dogPass.colorAttachments[0].texture = dogMSAA
+            dogPass.colorAttachments[0].resolveTexture = dogResolve
+            dogPass.colorAttachments[0].loadAction = .clear
+            dogPass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            dogPass.colorAttachments[0].storeAction = .multisampleResolve
+            dogPass.depthAttachment.texture = dogDepth
+            dogPass.depthAttachment.loadAction = .clear
+            dogPass.depthAttachment.clearDepth = 1.0
+            dogPass.depthAttachment.storeAction = .dontCare
+
+            if cardCount > 0, let buf = cardBuffer,
+               let enc = cmdBuf.makeRenderCommandEncoder(descriptor: dogPass) {
+                enc.setRenderPipelineState(dogCardPipeline)
+                enc.setVertexBuffer(buf, offset: 0, index: 0)
+                enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: cardCount)
+                enc.endEncoding()
+            }
+            lastDogPoseBucket = poseBucket
+            telemetry.dogPoseRebuilds += 1
+            telemetry.activeCardCount = cardCount
+        }
+
+        let finalPass = MTLRenderPassDescriptor()
+        finalPass.colorAttachments[0].texture = drawable.texture
+        finalPass.colorAttachments[0].loadAction = .dontCare
+        finalPass.colorAttachments[0].storeAction = .store
+
+        if let enc = cmdBuf.makeRenderCommandEncoder(descriptor: finalPass) {
+            enc.setRenderPipelineState(compositePipeline)
+            enc.setFragmentTexture(slowCache, index: 0)
+            enc.setFragmentTexture(dogResolve, index: 1)
+            enc.setFragmentTexture(bakedFireTex ?? fallback, index: 2)
+            enc.setFragmentTexture(bakedWindowMaskTex ?? fallback, index: 3)
+            enc.setFragmentTexture(paperToothTex ?? fallback, index: 4)
+            enc.setFragmentTexture(activeDogTex ?? fallback, index: 5)
+            enc.setFragmentTexture(activeBlinkTex ?? fallback, index: 6)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
+
+        cmdBuf.addCompletedHandler { [weak self] completed in
+            let gpuMs = (completed.gpuEndTime - completed.gpuStartTime) * 1000.0
+            guard gpuMs > 0 && gpuMs < 500 else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.telemetry.rollingGPUMs = self.telemetry.rollingGPUMs == 0
+                    ? gpuMs
+                    : (self.telemetry.rollingGPUMs * 0.9 + gpuMs * 0.1)
+            }
+        }
+
+        cmdBuf.present(drawable)
+        cmdBuf.commit()
+
+        let frameMs = (CACurrentMediaTime() - startTime) * 1000.0
+        telemetry.rollingFrameMs = telemetry.rollingFrameMs == 0
+            ? frameMs
+            : (telemetry.rollingFrameMs * 0.9 + frameMs * 0.1)
+        telemetry.targetFPS = snapshot.targetFPS
+        telemetry.drawableSize = size
+    }
+
+    private func ensureRenderTargets(size: CGSize) {
+        guard size != lastDrawableSize || slowRoomCache == nil else { return }
+        lastDrawableSize = size
+        let w = Int(size.width)
+        let h = Int(size.height)
+
+        let slowDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg11b10Float, width: w, height: h, mipmapped: false)
+        slowDesc.usage = [.renderTarget, .shaderRead]
+        slowDesc.storageMode = .private
+        slowRoomCache = device.makeTexture(descriptor: slowDesc)
+
+        let dogResolveDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
+        dogResolveDesc.usage = [.renderTarget, .shaderRead]
+        dogResolveDesc.storageMode = .private
+        dogResolveTexture = device.makeTexture(descriptor: dogResolveDesc)
+
+        let msaaDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
+        msaaDesc.textureType = .type2DMultisample
+        msaaDesc.sampleCount = 4
+        msaaDesc.usage = .renderTarget
+        msaaDesc.storageMode = .memoryless
+        dogMSAATexture = device.makeTexture(descriptor: msaaDesc)
+
+        let depthDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: w, height: h, mipmapped: false)
+        depthDesc.textureType = .type2DMultisample
+        depthDesc.sampleCount = 4
+        depthDesc.usage = .renderTarget
+        depthDesc.storageMode = .memoryless
+        dogDepthMSAATexture = device.makeTexture(descriptor: depthDesc)
+
+        lastSlowLightKey = ""
+        lastDogPoseBucket = -1
+    }
+
+    private static func make1x1Texture(device: any MTLDevice, rgba: [UInt8]) -> (any MTLTexture)? {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
+        desc.usage = .shaderRead
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        tex.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: rgba, bytesPerRow: 4)
+        return tex
+    }
+
+    /// Generates a deterministic 512x512 seamless cold-pressed cotton paper height texture (Fable §0 & §4).
+    private static func makeColdPressPaperTexture(device: any MTLDevice, size: Int) -> (any MTLTexture)? {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: size, height: size, mipmapped: false)
+        desc.usage = .shaderRead
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+
+        var rng = SplitMix64(seed: 0x5041_5045_5235_3132)
+        // Base coarse grid (64x64) + fine tooth (512x512) for organic cold-press cotton grain
+        let coarseN = 64
+        var coarse = [Double](repeating: 0.5, count: coarseN * coarseN)
+        for i in 0..<coarse.count {
+            coarse[i] = rng.nextUnitDouble()
+        }
+
+        var pixels = [UInt8](repeating: 128, count: size * size)
+        let scale = Double(coarseN) / Double(size)
+        for y in 0..<size {
+            let cy = Double(y) * scale
+            let y0 = Int(cy) % coarseN
+            let y1 = (y0 + 1) % coarseN
+            let fy = cy - Double(Int(cy))
+            for x in 0..<size {
+                let cx = Double(x) * scale
+                let x0 = Int(cx) % coarseN
+                let x1 = (x0 + 1) % coarseN
+                let fx = cx - Double(Int(cx))
+                let a = coarse[y0 * coarseN + x0]
+                let b = coarse[y0 * coarseN + x1]
+                let c = coarse[y1 * coarseN + x0]
+                let d = coarse[y1 * coarseN + x1]
+                let smooth = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
+                let fiber = rng.nextUnitDouble() * 0.28
+                let val = max(0.0, min(1.0, smooth * 0.72 + fiber))
+                pixels[y * size + x] = UInt8((val * 255.0).rounded())
+            }
+        }
+        tex.replace(region: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0, withBytes: pixels, bytesPerRow: size)
+        return tex
+    }
+
+    private func updateDogCards(snapshot: RenderSnapshot, quantizedTime: Double) -> Int {
+        var instances: [MetalStrokeCardInstance] = []
+        let visibleDogs = snapshot.dogs.filter(\.isVisible)
+        instances.reserveCapacity(visibleDogs.count * cardsPerDog)
+
+        let demoPalettes: [SIMD3<Float>] = [
+            SIMD3<Float>(0.025, 0.022, 0.020), // Archetype A: Jet Gloss warm black
+            SIMD3<Float>(0.68, 0.65, 0.59),    // Archetype B: Piebald Ticked warm ivory
+            SIMD3<Float>(0.36, 0.22, 0.12)     // Neutral Fawn demo
+        ]
+
+        for (idx, dog) in visibleDogs.enumerated() {
+            let baseRGB = demoPalettes[idx % demoPalettes.count]
+            let breath = Float(MotionMath.sin(quantizedTime * 1.5 + Double(idx) * 2.1) * 0.004)
+            let scale = Float(dog.depthScale)
+            let center = SIMD2<Float>(Float(dog.position.x), Float(dog.position.y))
+            let bodyW: Float = (dog.pose == .sleeping || dog.pose == .lyingAwake ? 0.095 : 0.075) * scale
+            let bodyH: Float = (dog.pose == .sleeping || dog.pose == .lyingAwake ? 0.050 : 0.088) * scale
+            let depth = Float(max(0.05, min(0.95, 1.0 - Double(dog.zOrder) / 40.0)))
+
+            var rng = SplitMix64(seed: UInt64(idx + 1) &* 0x9E37_79B9_7F4A_7C15)
+            for _ in 0..<cardsPerDog {
+                let rx = Float(rng.nextUnitDouble() * 2.0 - 1.0)
+                let ry = Float(rng.nextUnitDouble() * 2.0 - 1.0)
+                let inTorso = (rx * rx + ry * ry) <= 1.0
+                let headOffsetX: Float = (dog.facing == .left ? -0.68 : 0.68)
+                let hx = (rx - headOffsetX) / 0.42
+                let hy = (ry - 0.58) / 0.46
+                let inHead = (hx * hx + hy * hy) <= 1.0
+                let offsetX = (inTorso || inHead) ? rx : rx * 0.55
+                let offsetY = (inTorso || inHead) ? ry : ry * 0.55
+
+                let pos = SIMD2<Float>(
+                    center.x + offsetX * bodyW,
+                    center.y + offsetY * (bodyH + breath)
+                )
+                let cardW = (0.0045 + Float(rng.nextUnitDouble()) * 0.0065) * scale
+                let cardH = cardW * (0.45 + Float(rng.nextUnitDouble()) * 0.45)
+                let angle = Float(rng.nextUnitDouble() * MotionMath.pi)
+                let shade = 0.85 + Float(rng.nextUnitDouble()) * 0.30
+
+                let fireResp = max(0.15, min(1.0, 0.75 - offsetX * 0.45))
+                let winResp = max(0.15, min(1.0, 0.55 + offsetX * 0.45))
+
+                instances.append(MetalStrokeCardInstance(
+                    center: pos,
+                    size: SIMD2<Float>(cardW, cardH),
+                    angle: angle,
+                    depth: depth,
+                    fireResponse: fireResp,
+                    windowResponse: winResp,
+                    baseColor: SIMD4<Float>(baseRGB * shade, 1.0)
+                ))
+            }
+        }
+
+        let byteCount = instances.count * MemoryLayout<MetalStrokeCardInstance>.stride
+        if byteCount > 0 {
+            if cardBuffer == nil || (cardBuffer?.length ?? 0) < byteCount {
+                cardBuffer = device.makeBuffer(length: max(byteCount, 64 * 1024), options: .storageModeShared)
+            }
+            if let ptr = cardBuffer?.contents() {
+                instances.withUnsafeBytes { raw in
+                    if let src = raw.baseAddress {
+                        ptr.copyMemory(from: src, byteCount: byteCount)
+                    }
+                }
+            }
+        }
+        return instances.count
+    }
+}

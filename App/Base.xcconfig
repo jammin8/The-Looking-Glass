@@ -1,0 +1,3 @@
+// Shared public Xcode build config.
+// Optional untracked Local.xcconfig supplies DEVELOPMENT_TEAM for real-device signing.
+#include? "Local.xcconfig"

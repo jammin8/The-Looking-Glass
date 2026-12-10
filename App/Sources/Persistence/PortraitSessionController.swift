@@ -1,0 +1,315 @@
+import Darwin
+import Foundation
+import PortraitCore
+import UIKit
+
+struct ProbeDiagnosticsSnapshot: Sendable {
+    var thermalState: ThermalLevel
+    var residentMemoryMiB: Double
+    var renderer: RendererTelemetry
+    var sensor: SensorTelemetry
+    var worldSnapshot: RenderSnapshot
+    var clockTrusted: Bool
+    var timeOffsetHours: Double
+    var weatherStatus: String
+}
+
+/// Serialized main-actor session owner connecting `WorldEngine`, atomic persistence,
+/// sensor observations, coarse location/weather, multi-room preferences, and Phase 0A diagnostics.
+@MainActor
+final class PortraitSessionController {
+    private var engine: WorldEngine
+    private let store: WorldStateStore
+    let sensors: SensorManager
+    let weatherService: LocalWeatherService
+
+    private let bootMonotonic = ProcessInfo.processInfo.systemUptime
+    private var lastSaveUptime: TimeInterval = 0
+    private var lastTickUptime: TimeInterval = 0
+
+    var previewHourOffset: Double = 0.0
+    var selectedRoomStyle: RoomStyleID {
+        didSet {
+            UserDefaults.standard.set(selectedRoomStyle.rawValue, forKey: Self.roomStyleKey)
+        }
+    }
+    var orientationMode: FrameOrientationMode {
+        didSet {
+            UserDefaults.standard.set(orientationMode.rawValue, forKey: Self.orientationModeKey)
+        }
+    }
+    var nightDimEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(nightDimEnabled, forKey: Self.nightDimKey)
+            rebuildEngineWithCurrentSettings()
+        }
+    }
+    var hasCompletedOnboarding: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.onboardingDoneKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.onboardingDoneKey) }
+    }
+    var giftModeArmed: Bool = false
+
+    private let memoryWatermarkMiB: Double = 360.0
+    var onSoftRebuildRequested: (() -> Void)?
+
+    private static let roomStyleKey = "lg_selected_room_style"
+    private static let orientationModeKey = "lg_orientation_mode"
+    private static let nightDimKey = "lg_night_dim_enabled"
+    private static let onboardingDoneKey = "lg_onboarding_done"
+    private static let sensorTierKey = "lg_sensor_tier"
+
+    private var savedSensorTier: SensorPrivacyTier
+    private var wasInNightDim = false
+
+    init() {
+        let defaults = UserDefaults.standard
+        let savedStyle = defaults.string(forKey: Self.roomStyleKey).flatMap(RoomStyleID.init(rawValue:))
+        self.selectedRoomStyle = savedStyle ?? .enchantedStoneHearth
+        let savedOrient = defaults.string(forKey: Self.orientationModeKey).flatMap(FrameOrientationMode.init(rawValue:))
+        self.orientationMode = savedOrient ?? .autoFollowDevice
+        self.nightDimEnabled = defaults.object(forKey: Self.nightDimKey) as? Bool ?? true
+        let rawTier = defaults.object(forKey: Self.sensorTierKey) as? Int
+        self.savedSensorTier = rawTier.flatMap(SensorPrivacyTier.init(rawValue:)) ?? .tier1AmbientAndKnock
+
+        self.weatherService = LocalWeatherService()
+        self.sensors = SensorManager()
+
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let stateDir = appSupport.appendingPathComponent("LivingPortraitState", isDirectory: true)
+        self.store = WorldStateStore(directoryURL: stateDir)
+
+        let nowSec = Int64(Date().timeIntervalSince1970)
+        let loc = weatherService.lastKnownLocation
+        let dimSched = NightDimSchedule(
+            enabled: defaults.object(forKey: Self.nightDimKey) as? Bool ?? true,
+            startMinute: 0,
+            endMinute: 360,
+            nightBrightnessFloor: 0.08,
+            dayBrightnessTarget: 0.72
+        )
+
+        var newEngine = WorldEngine(
+            location: loc,
+            nightDim: dimSched,
+            initialWallClock: PortraitTimestamp(unixSeconds: nowSec),
+            initialMonotonicSeconds: 0,
+            maxEnabledTier: savedSensorTier
+        )
+
+        switch store.load() {
+        case .loadedPrimary(let persisted), .recoveredFromBackup(let persisted):
+            newEngine = WorldEngine(
+                worldSeed: persisted.worldSeed,
+                location: loc,
+                nightDim: dimSched,
+                initialWallClock: persisted.savedAt,
+                initialMonotonicSeconds: 0,
+                maxEnabledTier: savedSensorTier
+            )
+            newEngine.reconcileAfterResume(
+                wallClock: PortraitTimestamp(unixSeconds: nowSec),
+                monotonicSeconds: 0
+            )
+        case .missingOrCorrupt:
+            break
+        }
+
+        self.engine = newEngine
+
+        self.sensors.onObservation = { [weak self] obs in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let now = self.effectiveWallClock()
+                self.engine.ingest(observation: obs, wallClock: now)
+            }
+        }
+    }
+
+    func start(screen: UIScreen?) {
+        sensors.updateDeviceMetrics(screen: screen)
+        sensors.setTier(savedSensorTier)
+        saveCheckpoint()
+        refreshLiveWeatherAsync()
+    }
+
+    func updateLocation(_ loc: CoarseLocation) {
+        rebuildEngineWithCurrentSettings()
+        refreshLiveWeatherAsync()
+    }
+
+    func setSensorTier(_ tier: SensorPrivacyTier) {
+        savedSensorTier = tier
+        UserDefaults.standard.set(tier.rawValue, forKey: Self.sensorTierKey)
+        engine.setMaxSensorTier(tier)
+        sensors.setTier(tier)
+    }
+
+    func armGiftModeFirstMeeting() {
+        giftModeArmed = true
+        // Wake dogs to foreground-ready attentive state on first touch/presence
+        let obs = WorldObservation(
+            kind: .personApproach,
+            tier: .tier0Touch,
+            monotonicSeconds: monotonicSecondsNow(),
+            confidence: 1.0,
+            intensity: 0.9
+        )
+        engine.ingest(observation: obs, wallClock: effectiveWallClock())
+    }
+
+    func handleWillResignOrBackground() {
+        saveCheckpoint()
+    }
+
+    func handleDidBecomeActive(screen: UIScreen?) {
+        let now = effectiveWallClock()
+        engine.reconcileAfterResume(wallClock: now, monotonicSeconds: monotonicSecondsNow())
+        sensors.updateDeviceMetrics(screen: screen)
+        refreshLiveWeatherAsync()
+    }
+
+    func handleTouchTap(normalizedX: Double) {
+        let obs = WorldObservation(
+            kind: .touchTap,
+            tier: .tier0Touch,
+            monotonicSeconds: monotonicSecondsNow(),
+            confidence: 1.0,
+            intensity: 0.7,
+            coarseHorizontalZone: normalizedX * 2.0 - 1.0
+        )
+        engine.ingest(observation: obs, wallClock: effectiveWallClock())
+    }
+
+    func triggerRarePreview() {
+        engine.triggerRareEventPreview(at: effectiveWallClock(), monotonicSeconds: monotonicSecondsNow())
+    }
+
+    func stepIfNeeded(screen: UIScreen?) -> RenderSnapshot {
+        let uptime = ProcessInfo.processInfo.systemUptime
+        if uptime - lastTickUptime >= 0.5 {
+            lastTickUptime = uptime
+            engine.advance(wallClock: effectiveWallClock(), monotonicSeconds: monotonicSecondsNow())
+            sensors.updateDeviceMetrics(screen: screen)
+
+            let mem = Self.residentMemoryMiB()
+            if mem > memoryWatermarkMiB {
+                onSoftRebuildRequested?()
+            }
+        }
+
+        if uptime - lastSaveUptime >= 120.0 {
+            saveCheckpoint()
+            refreshLiveWeatherAsync()
+        }
+
+        let thermal = currentThermalLevel()
+        let onPower = sensors.telemetry.isOnExternalPower
+        let snap = engine.renderSnapshot(thermalLevel: thermal, isOnExternalPower: onPower)
+
+        if let screen {
+            if snap.lighting.isNightDimWindow {
+                wasInNightDim = true
+                let desired = CGFloat(snap.lighting.displayBrightness)
+                if abs(screen.brightness - desired) > 0.04 {
+                    screen.brightness = desired
+                }
+            } else if wasInNightDim {
+                // Smoothly restore daytime brightness at 06:00 AM when leaving the night-dim window
+                wasInNightDim = false
+                screen.brightness = CGFloat(snap.lighting.displayBrightness)
+            }
+        }
+
+        return snap
+    }
+
+    func makeDiagnostics(rendererTelemetry: RendererTelemetry) -> ProbeDiagnosticsSnapshot {
+        let thermal = currentThermalLevel()
+        let snap = engine.renderSnapshot(thermalLevel: thermal, isOnExternalPower: sensors.telemetry.isOnExternalPower)
+        return ProbeDiagnosticsSnapshot(
+            thermalState: thermal,
+            residentMemoryMiB: Self.residentMemoryMiB(),
+            renderer: rendererTelemetry,
+            sensor: sensors.telemetry,
+            worldSnapshot: snap,
+            clockTrusted: snap.mantelClockTrusted,
+            timeOffsetHours: previewHourOffset,
+            weatherStatus: weatherService.lastStatusSummary
+        )
+    }
+
+    func saveCheckpoint() {
+        lastSaveUptime = ProcessInfo.processInfo.systemUptime
+        let state = PersistedWorldState(
+            packageID: selectedRoomStyle.rawValue,
+            packageVersion: "0.1.0",
+            engine: engine
+        )
+        try? store.save(state)
+    }
+
+    private func rebuildEngineWithCurrentSettings() {
+        let dimSched = NightDimSchedule(
+            enabled: nightDimEnabled,
+            startMinute: 0,
+            endMinute: 360,
+            nightBrightnessFloor: 0.08,
+            dayBrightnessTarget: 0.72
+        )
+        let currentLive = engine.liveWeather
+        var rebuilt = WorldEngine(
+            worldSeed: engine.worldSeed,
+            room: RoomDefinition.room(for: selectedRoomStyle).graph,
+            location: weatherService.lastKnownLocation,
+            nightDim: dimSched,
+            initialWallClock: effectiveWallClock(),
+            initialMonotonicSeconds: monotonicSecondsNow(),
+            maxEnabledTier: sensors.telemetry.activeTier
+        )
+        rebuilt.setLiveWeather(currentLive)
+        self.engine = rebuilt
+    }
+
+    private func refreshLiveWeatherAsync() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let live = await self.weatherService.fetchWeatherIfDue() {
+                self.engine.setLiveWeather(live)
+            }
+        }
+    }
+
+    private func effectiveWallClock() -> PortraitTimestamp {
+        let base = Int64(Date().timeIntervalSince1970)
+        let offset = Int64((previewHourOffset * 3600.0).rounded())
+        return PortraitTimestamp(unixSeconds: base + offset)
+    }
+
+    private func monotonicSecondsNow() -> Int64 {
+        Int64(max(0, ProcessInfo.processInfo.systemUptime - bootMonotonic))
+    }
+
+    private func currentThermalLevel() -> ThermalLevel {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: return .nominal
+        case .fair: return .fair
+        case .serious: return .serious
+        case .critical: return .critical
+        @unknown default: return .fair
+        }
+    }
+
+    static func residentMemoryMiB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size) / 4
+        let kerr = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), intPtr, &count)
+            }
+        }
+        guard kerr == KERN_SUCCESS else { return 0 }
+        return Double(info.phys_footprint) / (1024.0 * 1024.0)
+    }
+}
