@@ -1,0 +1,54 @@
+name: LivingPortrait
+options:
+  bundleIdPrefix: com.lookingglass.portrait
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "27.0"
+  generateEmptyDirectories: false
+
+packages:
+  PortraitCore:
+    path: ../Packages/PortraitCore
+  PortraitMotion:
+    path: ../Packages/PortraitMotion
+
+configs:
+  Debug: debug
+  Release: release
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "2"
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    INFOPLIST_FILE: Info.plist
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    PRODUCT_BUNDLE_IDENTIFIER: com.lookingglass.portrait.app
+    CODE_SIGN_STYLE: Automatic
+    CLANG_ENABLE_MODULES: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    # Optional untracked Local.xcconfig supplies DEVELOPMENT_TEAM for real-device signing.
+  configFiles:
+    Debug: Base.xcconfig
+    Release: Base.xcconfig
+
+targets:
+  LivingPortrait:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: Sources
+    dependencies:
+      - package: PortraitCore
+        product: PortraitCore
+      - package: PortraitMotion
+        product: PortraitMotion
+    settings:
+      base:
+        PRODUCT_NAME: LivingPortrait
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
+        MTL_FAST_MATH: YES
+        MTL_LANGUAGE_REVISION: Metal24

@@ -61,3 +61,28 @@ jobs:
       - name: Test PortraitMotion on macOS
         working-directory: Packages/PortraitMotion
         run: swift test
+
+  app-sim-build:
+    name: app-sim-build
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        working-directory: App
+        run: xcodegen generate
+      - name: Build unsigned iPadOS Simulator target
+        working-directory: App
+        run: |
+          xcodebuild \
+            -project LivingPortrait.xcodeproj \
+            -scheme LivingPortrait \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build

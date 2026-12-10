@@ -23,6 +23,7 @@ Local.xcconfig
 DerivedData/
 xcuserdata/
 *.xcuserstate
+App/LivingPortrait.xcodeproj/
 *.xcscmblueprint
 *.xccheckout
 *.moved-aside

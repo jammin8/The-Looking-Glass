@@ -1,0 +1,236 @@
+import PortraitCore
+import QuartzCore
+import UIKit
+
+final class MetalCanvasView: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+    var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+}
+
+/// Fullscreen, bezel-to-bezel living painting view controller.
+/// Default state shows zero UI chrome. Owner maintenance & Phase 0A diagnostics open
+/// intentionally via a documented 3-finger double-tap (never triggered by casual viewing).
+@MainActor
+final class PortraitViewController: UIViewController {
+    private let canvasView = MetalCanvasView()
+    private let session = PortraitSessionController()
+    private var renderer: MetalPortraitRenderer?
+    private var displayLink: CADisplayLink?
+    private let launchMediaTime = CACurrentMediaTime()
+
+    private var maintenancePanel: UIVisualEffectView?
+    private var diagnosticsLabel: UILabel?
+    private var tierControl: UISegmentedControl?
+    private var cardsControl: UISegmentedControl?
+    private var timeSlider: UISlider?
+    private var isMaintenanceVisible = false
+
+    override var prefersStatusBarHidden: Bool { true }
+    override var prefersHomeIndicatorAutoHidden: Bool { true }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+
+        canvasView.frame = view.bounds
+        canvasView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        canvasView.contentScaleFactor = UIScreen.main.nativeScale
+        view.addSubview(canvasView)
+
+        if let renderer = MetalPortraitRenderer() {
+            renderer.configureLayer(canvasView.metalLayer)
+            self.renderer = renderer
+            session.onSoftRebuildRequested = { [weak renderer] in
+                renderer?.rebuildCaches()
+            }
+        }
+
+        setupGestures()
+        buildMaintenanceOverlay()
+
+        session.start()
+        startDisplayLoop()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let scale = view.window?.screen.nativeScale ?? UIScreen.main.nativeScale
+        canvasView.metalLayer.contentsScale = scale
+        canvasView.metalLayer.drawableSize = CGSize(
+            width: view.bounds.width * scale,
+            height: view.bounds.height * scale
+        )
+    }
+
+    func handleSceneDidBecomeActive() {
+        session.handleDidBecomeActive()
+        displayLink?.isPaused = false
+    }
+
+    func handleSceneWillResignActive() {
+        session.handleWillResignOrBackground()
+    }
+
+    func handleSceneDidEnterBackground() {
+        displayLink?.isPaused = true
+        session.handleWillResignOrBackground()
+    }
+
+    // MARK: - Demand-Driven Display Loop
+
+    private func startDisplayLoop() {
+        let link = CADisplayLink(target: self, selector: #selector(onDisplayLink(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 15)
+        link.add(to: .main, forMode: .common)
+        self.displayLink = link
+    }
+
+    @objc private func onDisplayLink(_ link: CADisplayLink) {
+        let snapshot = session.stepIfNeeded()
+        let target = Float(max(6, min(30, snapshot.targetFPS)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: max(6, target - 2), maximum: target, preferred: target)
+
+        let elapsed = CACurrentMediaTime() - launchMediaTime
+        renderer?.draw(into: canvasView.metalLayer, snapshot: snapshot, elapsedSeconds: elapsed)
+
+        if isMaintenanceVisible {
+            refreshDiagnosticsText()
+        }
+    }
+
+    // MARK: - Gestures (Tier 0 Touch + Documented Owner Maintenance Gesture)
+
+    private func setupGestures() {
+        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handlePaintingTap(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.numberOfTouchesRequired = 1
+        canvasView.addGestureRecognizer(singleTap)
+
+        let maintenanceTap = UITapGestureRecognizer(target: self, action: #selector(toggleMaintenanceOverlay))
+        maintenanceTap.numberOfTapsRequired = 2
+        maintenanceTap.numberOfTouchesRequired = 3
+        view.addGestureRecognizer(maintenanceTap)
+    }
+
+    @objc private func handlePaintingTap(_ gesture: UITapGestureRecognizer) {
+        guard !isMaintenanceVisible else { return }
+        let pt = gesture.location(in: canvasView)
+        let normX = max(0.0, min(1.0, Double(pt.x / max(1, canvasView.bounds.width))))
+        session.handleTouchTap(normalizedX: normX)
+    }
+
+    @objc private func toggleMaintenanceOverlay() {
+        isMaintenanceVisible.toggle()
+        maintenancePanel?.isHidden = !isMaintenanceVisible
+        if isMaintenanceVisible {
+            refreshDiagnosticsText()
+        }
+    }
+
+    // MARK: - Owner Maintenance & Phase 0A Diagnostics Overlay
+
+    private func buildMaintenanceOverlay() {
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterialDark))
+        blur.layer.cornerRadius = 16
+        blur.clipsToBounds = true
+        blur.translatesAutoresizingMaskIntoConstraints = false
+        blur.isHidden = true
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let header = UILabel()
+        header.text = "Living Portrait — Owner Maintenance & Phase 0A Probe"
+        header.font = .boldSystemFont(ofSize: 16)
+        header.textColor = .white
+
+        let info = UILabel()
+        info.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        info.textColor = UIColor(white: 0.92, alpha: 1.0)
+        info.numberOfLines = 0
+        self.diagnosticsLabel = info
+
+        let tierSeg = UISegmentedControl(items: ["T0 Touch", "T1 Knock", "T2 Mic", "T3 Camera"])
+        tierSeg.selectedSegmentIndex = 1
+        tierSeg.addTarget(self, action: #selector(onTierChanged(_:)), for: .valueChanged)
+        self.tierControl = tierSeg
+
+        let cardsSeg = UISegmentedControl(items: ["1.8k/dog", "3.0k/dog", "6.0k/dog"])
+        cardsSeg.selectedSegmentIndex = 0
+        cardsSeg.addTarget(self, action: #selector(onCardsChanged(_:)), for: .valueChanged)
+        self.cardsControl = cardsSeg
+
+        let slider = UISlider()
+        slider.minimumValue = -12
+        slider.maximumValue = 12
+        slider.value = 0
+        slider.addTarget(self, action: #selector(onTimeOffsetChanged(_:)), for: .valueChanged)
+        self.timeSlider = slider
+
+        let previewBtn = UIButton(type: .system)
+        previewBtn.setTitle("Preview Luminous Apparition (Non-Mutating)", for: .normal)
+        previewBtn.addTarget(self, action: #selector(onPreviewRare), for: .touchUpInside)
+
+        let closeBtn = UIButton(type: .system)
+        closeBtn.setTitle("Return to Fullscreen Painting", for: .normal)
+        closeBtn.addTarget(self, action: #selector(toggleMaintenanceOverlay), for: .touchUpInside)
+
+        for v: UIView in [header, info, tierSeg, cardsSeg, slider, previewBtn, closeBtn] {
+            stack.addArrangedSubview(v)
+        }
+
+        blur.contentView.addSubview(stack)
+        view.addSubview(blur)
+
+        NSLayoutConstraint.activate([
+            blur.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            blur.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 24),
+            blur.widthAnchor.constraint(equalToConstant: 440),
+            stack.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -16)
+        ])
+
+        self.maintenancePanel = blur
+    }
+
+    @objc private func onTierChanged(_ sender: UISegmentedControl) {
+        let tier = SensorPrivacyTier(rawValue: sender.selectedSegmentIndex) ?? .tier1AmbientAndKnock
+        session.sensors.setTier(tier)
+        refreshDiagnosticsText()
+    }
+
+    @objc private func onCardsChanged(_ sender: UISegmentedControl) {
+        let counts = [1800, 3000, 6000]
+        renderer?.cardsPerDog = counts[min(sender.selectedSegmentIndex, counts.count - 1)]
+        refreshDiagnosticsText()
+    }
+
+    @objc private func onTimeOffsetChanged(_ sender: UISlider) {
+        session.previewHourOffset = Double(sender.value)
+        refreshDiagnosticsText()
+    }
+
+    @objc private func onPreviewRare() {
+        session.triggerRarePreview()
+        refreshDiagnosticsText()
+    }
+
+    private func refreshDiagnosticsText() {
+        guard let renderer else { return }
+        let diag = session.makeDiagnostics(rendererTelemetry: renderer.telemetry)
+        let evText = diag.sensor.lastBrightnessValueEV.map { String(format: "%.2f EV", $0) } ?? "n/a"
+        diagnosticsLabel?.text = """
+        Canvas: \(Int(diag.renderer.drawableSize.width))x\(Int(diag.renderer.drawableSize.height)) (P3) | ASTC: \(diag.renderer.astcSupported)
+        Frame: \(String(format: "%.2f", diag.renderer.rollingFrameMs)) ms | Target: \(diag.renderer.targetFPS) FPS | Cards: \(diag.renderer.activeCardCount)
+        RAM: \(String(format: "%.1f", diag.residentMemoryMiB)) MiB | Thermal: \(diag.thermalState) | Power: \(diag.sensor.isOnExternalPower ? "AC" : "Battery")
+        Phase: \(diag.worldSnapshot.sky.dayPhase.rawValue) | Weather: \(diag.worldSnapshot.weather.kind.rawValue) | NightDim: \(diag.worldSnapshot.lighting.isNightDimWindow)
+        ScreenBright: \(String(format: "%.2f", diag.sensor.lastScreenBrightness)) | Cam: \(diag.sensor.cameraFormatSummary) | EXIF: \(evText)
+        CacheRebuilds: room=\(diag.renderer.slowCacheRebuilds), dogs=\(diag.renderer.dogPoseRebuilds) | ClockOK: \(diag.clockTrusted)
+        """
+    }
+}
