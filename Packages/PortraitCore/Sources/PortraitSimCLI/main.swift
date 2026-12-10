@@ -118,8 +118,11 @@ for seedIdx in 0..<opts.seeds {
             allPassed = false
         }
         if opts.days >= 365 {
-            if engine.diagnostics.rareEventsFired < 4 || engine.diagnostics.rareEventsFired > 8 {
-                logError("FAIL: expected 4...8 rare events per 365 days, got \(engine.diagnostics.rareEventsFired)")
+            let years = Double(opts.days) / 365.0
+            let minExpected = max(4, Int((4.0 * years).rounded(.down)))
+            let maxExpected = Int((8.0 * years).rounded(.up))
+            if engine.diagnostics.rareEventsFired < minExpected || engine.diagnostics.rareEventsFired > maxExpected {
+                logError("FAIL: expected \(minExpected)...\(maxExpected) rare events over \(opts.days)d, got \(engine.diagnostics.rareEventsFired)")
                 allPassed = false
             }
             if minGap < 24 {
