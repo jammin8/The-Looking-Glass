@@ -20,8 +20,8 @@ struct MetalRoomUniforms {
     var spectralIntensity: Float
     var grainStrength: Float
     var blackFloor: Float
-    var pad0: Float = 0
-    var pad1: Float = 0
+    var roomStyle: Int32
+    var owlVisibility: Float
 }
 
 struct MetalStrokeCardInstance {
@@ -42,16 +42,21 @@ struct RendererTelemetry: Sendable {
     var targetFPS: Int = 12
     var drawableSize: CGSize = .zero
     var astcSupported: Bool = false
+    var usingBakedRoomTextures: Bool = false
+    var activeRoomStyle: RoomStyleID = .enchantedStoneHearth
 }
 
 /// Thin Metal 2D/2.5D compositor targeting Apple GPU Family 5 (A12 Bionic, Display P3).
-/// Implements ADR-001: once-a-minute RGBA16F slow-light room cache, 4x MSAA alpha-to-coverage
-/// opaque gouache dog cards, live hearth flicker, single filmic tonemap, and static paper grain.
+/// Supports BOTH real baked 2048x1536 linear light-pass room textures (from Blender / .lppkg)
+/// and procedural fallback, plus 4x MSAA alpha-to-coverage dog layers, live fire flicker,
+/// extended Reinhard tonemapping with warm Ink Umber floor, and static paper grain.
 @MainActor
 final class MetalPortraitRenderer {
     let device: any MTLDevice
     private let commandQueue: any MTLCommandQueue
+    private let textureLoader: MTKTextureLoader
     private let slowRoomPipeline: any MTLRenderPipelineState
+    private let bakedRoomPipeline: any MTLRenderPipelineState
     private let dogCardPipeline: any MTLRenderPipelineState
     private let compositePipeline: any MTLRenderPipelineState
 
@@ -61,12 +66,29 @@ final class MetalPortraitRenderer {
     private var dogDepthMSAATexture: (any MTLTexture)?
     private var cardBuffer: (any MTLBuffer)?
 
+    // Optional baked 2048x1536 room light passes loaded from app bundle or imported .lppkg
+    private var bakedSunTex: (any MTLTexture)?
+    private var bakedSkyTex: (any MTLTexture)?
+    private var bakedFireTex: (any MTLTexture)?
+    private var bakedCandleTex: (any MTLTexture)?
+    private var bakedWindowMaskTex: (any MTLTexture)?
+    private var fallbackBlackTex: (any MTLTexture)?
+
     private var lastSlowLightKey: String = ""
     private var lastSlowBuildTime: CFTimeInterval = -1000
     private var lastDogPoseBucket: Int64 = -1
     private var lastDrawableSize: CGSize = .zero
 
-    /// Configurable stroke cards per dog for Phase 0A A12 thermal/frame-time benchmarking.
+    var roomStyle: RoomStyleID = .enchantedStoneHearth {
+        didSet {
+            if roomStyle != oldValue {
+                telemetry.activeRoomStyle = roomStyle
+                loadBakedRoomTexturesIfAvailable(for: roomStyle)
+                lastSlowLightKey = ""
+            }
+        }
+    }
+
     var cardsPerDog: Int = 1800 {
         didSet { lastDogPoseBucket = -1 }
     }
@@ -81,17 +103,22 @@ final class MetalPortraitRenderer {
         }
         self.device = device
         self.commandQueue = queue
+        self.textureLoader = MTKTextureLoader(device: device)
         self.telemetry.astcSupported = device.supportsFamily(.apple5)
 
         do {
-            // 1. Slow-light linear room cache pipeline (RGBA16Float)
             let slowDesc = MTLRenderPipelineDescriptor()
             slowDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
             slowDesc.fragmentFunction = library.makeFunction(name: "roomSlowLightFragment")
             slowDesc.colorAttachments[0].pixelFormat = .rgba16Float
             self.slowRoomPipeline = try device.makeRenderPipelineState(descriptor: slowDesc)
 
-            // 2. Live gouache dog stroke cards (4x MSAA + alpha-to-coverage, opaque depth-write)
+            let bakedDesc = MTLRenderPipelineDescriptor()
+            bakedDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
+            bakedDesc.fragmentFunction = library.makeFunction(name: "roomBakedLightFragment")
+            bakedDesc.colorAttachments[0].pixelFormat = .rgba16Float
+            self.bakedRoomPipeline = try device.makeRenderPipelineState(descriptor: bakedDesc)
+
             let dogDesc = MTLRenderPipelineDescriptor()
             dogDesc.vertexFunction = library.makeFunction(name: "dogGouacheCardVertex")
             dogDesc.fragmentFunction = library.makeFunction(name: "dogGouacheCardFragment")
@@ -101,7 +128,6 @@ final class MetalPortraitRenderer {
             dogDesc.depthAttachmentPixelFormat = .depth32Float
             self.dogCardPipeline = try device.makeRenderPipelineState(descriptor: dogDesc)
 
-            // 3. Final composite to Display P3 drawable
             let compDesc = MTLRenderPipelineDescriptor()
             compDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
             compDesc.fragmentFunction = library.makeFunction(name: "roomFinalCompositeFragment")
@@ -110,6 +136,9 @@ final class MetalPortraitRenderer {
         } catch {
             return nil
         }
+
+        self.fallbackBlackTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 255])
+        loadBakedRoomTexturesIfAvailable(for: roomStyle)
     }
 
     func configureLayer(_ layer: CAMetalLayer) {
@@ -129,6 +158,37 @@ final class MetalPortraitRenderer {
         lastDogPoseBucket = -1
     }
 
+    func loadBakedRoomTexturesIfAvailable(for style: RoomStyleID) {
+        let folder = (style == .enchantedStoneHearth) ? "Rooms/stone-hearth" : "Rooms/sunlit-cottage"
+        let opts: [MTKTextureLoader.Option: Any] = [
+            .SRGB: true,
+            .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
+            .textureStorageMode: NSNumber(value: MTLStorageMode.private.rawValue)
+        ]
+
+        func loadTex(_ name: String, srgb: Bool = true) -> (any MTLTexture)? {
+            var localOpts = opts
+            localOpts[.SRGB] = srgb
+            for ext in ["ktx", "png"] {
+                if let url = Bundle.main.url(forResource: name, withExtension: ext, subdirectory: folder) {
+                    if let tex = try? textureLoader.newTexture(URL: url, options: localOpts) {
+                        return tex
+                    }
+                }
+            }
+            return nil
+        }
+
+        bakedSunTex = loadTex("room_sun")
+        bakedSkyTex = loadTex("room_sky")
+        bakedFireTex = loadTex("room_fire")
+        bakedCandleTex = loadTex("room_candle")
+        bakedWindowMaskTex = loadTex("mask_window", srgb: false)
+
+        telemetry.usingBakedRoomTextures = (bakedSkyTex != nil && bakedFireTex != nil)
+        lastSlowLightKey = ""
+    }
+
     func draw(
         into layer: CAMetalLayer,
         snapshot: RenderSnapshot,
@@ -143,6 +203,7 @@ final class MetalPortraitRenderer {
               let dogMSAA = dogMSAATexture,
               let dogResolve = dogResolveTexture,
               let dogDepth = dogDepthMSAATexture,
+              let fallback = fallbackBlackTex,
               let drawable = layer.nextDrawable(),
               let cmdBuf = commandQueue.makeCommandBuffer() else {
             return
@@ -162,6 +223,9 @@ final class MetalPortraitRenderer {
         case .mist: 4
         }
 
+        let isEveningOrNight = (snapshot.sky.dayPhase == .dusk || snapshot.sky.dayPhase == .evening || snapshot.sky.dayPhase == .night)
+        let owlVis: Float = isEveningOrNight ? 0.95 : 0.0
+
         var uniforms = MetalRoomUniforms(
             resolution: SIMD2<Float>(Float(size.width), Float(size.height)),
             timeSeconds: Float(elapsedSeconds.truncatingRemainder(dividingBy: 10_000.0)),
@@ -174,14 +238,15 @@ final class MetalPortraitRenderer {
             weatherIntensity: Float(snapshot.weather.intensity),
             weatherKind: wKindInt,
             spectralIntensity: Float(snapshot.spectralIntensity),
-            grainStrength: 0.022,
-            blackFloor: 0.014
+            grainStrength: 0.018,
+            blackFloor: 0.012,
+            roomStyle: roomStyle == .sunlitStorybookCottage ? 1 : 0,
+            owlVisibility: owlVis
         )
 
-        // Pass 1: Recompose slow-light RGBA16F room cache at most once per minute (or on meaningful light shift)
         let lightKey = String(
-            format: "%.2f-%.2f-%.2f-%d",
-            uniforms.windowSun, uniforms.exteriorSky, uniforms.moonlight, wKindInt
+            format: "%d-%.2f-%.2f-%.2f-%d-%d",
+            uniforms.roomStyle, uniforms.windowSun, uniforms.exteriorSky, uniforms.moonlight, wKindInt, telemetry.usingBakedRoomTextures ? 1 : 0
         )
         let nowMedia = CACurrentMediaTime()
         if lightKey != lastSlowLightKey || (nowMedia - lastSlowBuildTime) >= 60.0 {
@@ -190,7 +255,15 @@ final class MetalPortraitRenderer {
             passDesc.colorAttachments[0].loadAction = .dontCare
             passDesc.colorAttachments[0].storeAction = .store
             if let enc = cmdBuf.makeRenderCommandEncoder(descriptor: passDesc) {
-                enc.setRenderPipelineState(slowRoomPipeline)
+                if telemetry.usingBakedRoomTextures {
+                    enc.setRenderPipelineState(bakedRoomPipeline)
+                    enc.setFragmentTexture(bakedSunTex ?? fallback, index: 0)
+                    enc.setFragmentTexture(bakedSkyTex ?? fallback, index: 1)
+                    enc.setFragmentTexture(bakedCandleTex ?? fallback, index: 2)
+                    enc.setFragmentTexture(bakedWindowMaskTex ?? fallback, index: 3)
+                } else {
+                    enc.setRenderPipelineState(slowRoomPipeline)
+                }
                 enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 enc.endEncoding()
@@ -200,7 +273,6 @@ final class MetalPortraitRenderer {
             telemetry.slowCacheRebuilds += 1
         }
 
-        // Pass 2: Render per-dog cached gouache stroke cards only when quantized "on twos" pose bucket changes
         let poseHz = max(1, snapshot.poseUpdateHz)
         let poseBucket = Int64((elapsedSeconds * Double(poseHz)).rounded(.down))
         if poseBucket != lastDogPoseBucket {
@@ -229,7 +301,6 @@ final class MetalPortraitRenderer {
             telemetry.activeCardCount = cardCount
         }
 
-        // Pass 3: Final composite (slow cache + live hearth fire + window weather + dogs + tonemap + paper grain)
         let finalPass = MTLRenderPassDescriptor()
         finalPass.colorAttachments[0].texture = drawable.texture
         finalPass.colorAttachments[0].loadAction = .dontCare
@@ -239,6 +310,8 @@ final class MetalPortraitRenderer {
             enc.setRenderPipelineState(compositePipeline)
             enc.setFragmentTexture(slowCache, index: 0)
             enc.setFragmentTexture(dogResolve, index: 1)
+            enc.setFragmentTexture(bakedFireTex ?? fallback, index: 2)
+            enc.setFragmentTexture(bakedWindowMaskTex ?? fallback, index: 3)
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
@@ -261,44 +334,24 @@ final class MetalPortraitRenderer {
         let w = Int(size.width)
         let h = Int(size.height)
 
-        let slowDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba16Float,
-            width: w,
-            height: h,
-            mipmapped: false
-        )
+        let slowDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
         slowDesc.usage = [.renderTarget, .shaderRead]
         slowDesc.storageMode = .private
         slowRoomCache = device.makeTexture(descriptor: slowDesc)
 
-        let dogResolveDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba16Float,
-            width: w,
-            height: h,
-            mipmapped: false
-        )
+        let dogResolveDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
         dogResolveDesc.usage = [.renderTarget, .shaderRead]
         dogResolveDesc.storageMode = .private
         dogResolveTexture = device.makeTexture(descriptor: dogResolveDesc)
 
-        let msaaDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba16Float,
-            width: w,
-            height: h,
-            mipmapped: false
-        )
+        let msaaDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
         msaaDesc.textureType = .type2DMultisample
         msaaDesc.sampleCount = 4
         msaaDesc.usage = .renderTarget
         msaaDesc.storageMode = .memoryless
         dogMSAATexture = device.makeTexture(descriptor: msaaDesc)
 
-        let depthDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .depth32Float,
-            width: w,
-            height: h,
-            mipmapped: false
-        )
+        let depthDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: w, height: h, mipmapped: false)
         depthDesc.textureType = .type2DMultisample
         depthDesc.sampleCount = 4
         depthDesc.usage = .renderTarget
@@ -309,17 +362,23 @@ final class MetalPortraitRenderer {
         lastDogPoseBucket = -1
     }
 
-    /// Generates surface-anchored placeholder gouache stroke cards per visible dog,
-    /// exercising the exact 4x MSAA alpha-to-coverage GPU workload we measure in Phase 0A.
+    private static func make1x1Texture(device: any MTLDevice, rgba: [UInt8]) -> (any MTLTexture)? {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
+        desc.usage = .shaderRead
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        tex.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: rgba, bytesPerRow: 4)
+        return tex
+    }
+
     private func updateDogCards(snapshot: RenderSnapshot, quantizedTime: Double) -> Int {
         var instances: [MetalStrokeCardInstance] = []
         let visibleDogs = snapshot.dogs.filter(\.isVisible)
         instances.reserveCapacity(visibleDogs.count * cardsPerDog)
 
         let demoPalettes: [SIMD3<Float>] = [
-            SIMD3<Float>(0.055, 0.052, 0.058), // Glossy warm-obsidian stand-in
-            SIMD3<Float>(0.78, 0.76, 0.72),    // Parchment-white speckled stand-in
-            SIMD3<Float>(0.36, 0.22, 0.13)     // Warm chestnut storybook stand-in
+            SIMD3<Float>(0.025, 0.022, 0.020), // Archetype A: Jet Gloss warm black
+            SIMD3<Float>(0.68, 0.65, 0.59),    // Archetype B: Piebald Ticked warm ivory
+            SIMD3<Float>(0.36, 0.22, 0.12)     // Neutral Fawn demo
         ]
 
         for (idx, dog) in visibleDogs.enumerated() {
@@ -335,7 +394,6 @@ final class MetalPortraitRenderer {
             for _ in 0..<cardsPerDog {
                 let rx = Float(rng.nextUnitDouble() * 2.0 - 1.0)
                 let ry = Float(rng.nextUnitDouble() * 2.0 - 1.0)
-                // Concentrate strokes inside an organic canine silhouette (torso + raised head/ears)
                 let inTorso = (rx * rx + ry * ry) <= 1.0
                 let headOffsetX: Float = (dog.facing == .left ? -0.68 : 0.68)
                 let hx = (rx - headOffsetX) / 0.42
@@ -353,7 +411,6 @@ final class MetalPortraitRenderer {
                 let angle = Float(rng.nextUnitDouble() * MotionMath.pi)
                 let shade = 0.85 + Float(rng.nextUnitDouble()) * 0.30
 
-                // Fire comes from the left hearth; cool sky comes from the right arched window
                 let fireResp = max(0.15, min(1.0, 0.75 - offsetX * 0.45))
                 let winResp = max(0.15, min(1.0, 0.55 + offsetX * 0.45))
 

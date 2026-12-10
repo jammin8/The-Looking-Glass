@@ -215,27 +215,45 @@ public struct Almanac: Sendable {
         let skyRaw = max(0.06, min(1.0, (sky.solarElevationDegrees + 12.0) / 30.0))
         let exteriorSky = skyRaw * (1.0 - 0.3 * weather.cloudCover)
 
+        let mins = date.secondsOfDay / 60
+        let inNightDim = nightDim.isInNightWindow(minutesFromMidnight: mins)
+        let season = date.season(northernHemisphere: location.latitudeDegrees >= 0)
+
         // Warm cozy hearth & candlelight come alive during evening, dusk, dawn, or gloomy days.
+        // Per docs/art-bible.md §2.6: banked embers overnight (0.27) with candles out (0.04 lamp glow only),
+        // and a cold hearth on bright summer afternoons.
         let cozyFactor = max(0.15, min(1.0, 1.0 - windowSun * 0.85 + weather.cloudCover * 0.25))
         let powerScale = isOnExternalPower ? 1.0 : 0.45 // Diegetic low-fire signal when unplugged
-        let hearthFire = cozyFactor * 0.90 * powerScale
+        let isWarmSummerDay = (season == .summer && sky.solarElevationDegrees > 22.0 && weather.cloudCover < 0.5)
+
+        let hearthFire: Double
+        if inNightDim {
+            hearthFire = 0.27 * powerScale
+        } else if isWarmSummerDay {
+            hearthFire = 0.0
+        } else {
+            hearthFire = cozyFactor * 0.90 * powerScale
+        }
+
         let candlelight: Double
-        switch sky.dayPhase {
-        case .dusk, .evening, .night:
-            candlelight = 0.85 * powerScale
-        case .deepNight:
-            candlelight = 0.30 * powerScale
-        case .dawn, .goldenHour:
-            candlelight = 0.45 * powerScale
-        default:
-            candlelight = weather.cloudCover > 0.7 ? 0.25 * powerScale : 0.05
+        if inNightDim {
+            candlelight = 0.04 * powerScale
+        } else {
+            switch sky.dayPhase {
+            case .dusk, .evening, .night:
+                candlelight = 0.85 * powerScale
+            case .deepNight:
+                candlelight = 0.04 * powerScale
+            case .dawn, .goldenHour:
+                candlelight = 0.45 * powerScale
+            default:
+                candlelight = weather.cloudCover > 0.7 ? 0.25 * powerScale : 0.05
+            }
         }
 
         let isDarkSky = sky.solarElevationDegrees < -2.0
         let moonlight = isDarkSky ? (0.18 + 0.62 * sky.moonIllumination) * (1.0 - 0.55 * weather.cloudCover) : 0.0
 
-        let mins = date.secondsOfDay / 60
-        let inNightDim = nightDim.isInNightWindow(minutesFromMidnight: mins)
         let targetBrightness: Double
         if inNightDim {
             targetBrightness = nightDim.nightBrightnessFloor

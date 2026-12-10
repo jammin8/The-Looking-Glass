@@ -26,6 +26,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Optional on-device motion and room-light sensing so the portrait can react subtly when someone walks past or lights change. No photos or video are ever recorded, stored, or transmitted.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Optional one-time approximate location so sunrise, sunset, moon phase, and local weather match the sky outside your home. Your coordinates are rounded locally and never tracked.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Optional on-device transient sound sensing (such as a knock or clap) so the companions can glance up. No audio is ever recorded, stored, or transmitted.</string>
 	<key>UIApplicationSceneManifest</key>

@@ -16,9 +16,9 @@ struct RoomUniforms {
     int weatherKind;      // 0 clear, 1 clouds, 2 rain/drizzle, 3 snow, 4 mist
     float spectralIntensity;
     float grainStrength;
-    float blackFloor;     // Clamped shadow floor so dark coats never crush to #000000
-    float pad0;
-    float pad1;
+    float blackFloor;     // Clamped warm Ink Umber shadow floor (docs/art-bible.md §2.8)
+    int roomStyle;        // 0 = Enchanted Stone Hearth, 1 = Sunlit Storybook Cottage
+    float owlVisibility;  // 0.0...1.0 occasional snowy owl perched on exterior sill
 };
 
 struct StrokeCardInstance {
@@ -26,9 +26,9 @@ struct StrokeCardInstance {
     float2 size;          // Normalized card half-extents
     float angle;
     float depth;          // 0.0 foreground ... 1.0 background
-    float fireResponse;   // Warm rim-light weight toward hearth
-    float windowResponse; // Cool rim-light weight toward arched window
-    float4 baseColor;     // Linear RGB + opacity
+    float fireResponse;   // Warm rim-light weight toward diagonal corner hearth
+    float windowResponse; // Cool rim-light weight toward two-light lancet window
+    float4 baseColor;     // Linear Display-P3 RGB + opacity
 };
 
 struct FullscreenVertexOut {
@@ -74,30 +74,28 @@ inline float fbm(float2 p) {
     return v;
 }
 
-// Pointed Gothic/Tudor arch window SDF mask in normalized canvas UV (0...1, y up = 0 bottom -> 1 top)
+// Two-light pointed lancet window matching docs/art-bible.md §1.3 (x: 0.601...0.799, y: 0.528...0.914)
 inline float windowArchMask(float2 uv) {
-    // Window sits on right side of the corner nook: x in [0.58, 0.87], y in [0.38, 0.88]
-    float2 p = float2((uv.x - 0.725) / 0.145, (uv.y - 0.38) / 0.50);
+    float2 p = float2((uv.x - 0.700) / 0.099, (uv.y - 0.528) / 0.386);
     if (p.y < 0.0 || abs(p.x) > 1.0) return 0.0;
-    if (p.y < 0.65) return 1.0;
-    // Pointed arch crown
-    float archY = (p.y - 0.65) / 0.35;
+    if (p.y < 0.72) return 1.0;
+    float archY = (p.y - 0.72) / 0.28;
     float halfWidth = sqrt(max(0.0, 1.0 - archY * archY));
     return (abs(p.x) <= halfWidth) ? 1.0 : 0.0;
 }
 
-// Diamond leaded-pane lattice inside the arched window
+// Diamond quarries above iron transom (y > 0.689), clear crown-glass owl casement below!
 inline float leadedMullionMask(float2 uv) {
-    float2 w = (uv - float2(0.58, 0.38)) * float2(26.0, 20.0);
-    float d1 = abs(fract((w.x + w.y) * 0.5) - 0.5);
-    float d2 = abs(fract((w.x - w.y) * 0.5) - 0.5);
-    float lead = smoothstep(0.055, 0.03, min(d1, d2));
-    // Vertical stone mullions dividing into 3 lancets
-    float m1 = smoothstep(0.011, 0.005, abs(uv.x - 0.676));
-    float m2 = smoothstep(0.011, 0.005, abs(uv.x - 0.774));
-    // Horizontal stone transom
-    float t1 = smoothstep(0.012, 0.006, abs(uv.y - 0.62));
-    return clamp(max(lead * 0.85, max(max(m1, m2), t1)), 0.0, 1.0);
+    float centerMullion = smoothstep(0.009, 0.004, abs(uv.x - 0.700));
+    float transom = smoothstep(0.009, 0.004, abs(uv.y - 0.689));
+    float lead = 0.0;
+    if (uv.y > 0.689) {
+        float2 w = (uv - float2(0.601, 0.689)) * float2(34.0, 26.0);
+        float d1 = abs(fract((w.x + w.y) * 0.5) - 0.5);
+        float d2 = abs(fract((w.x - w.y) * 0.5) - 0.5);
+        lead = smoothstep(0.06, 0.032, min(d1, d2)) * 0.85;
+    }
+    return clamp(max(lead, max(centerMullion, transom)), 0.0, 1.0);
 }
 
 // MARK: - Fullscreen Triangle Vertex
@@ -110,7 +108,6 @@ vertex FullscreenVertexOut fullscreenVertex(uint vid [[vertex_id]]) {
     };
     FullscreenVertexOut out;
     out.position = float4(positions[vid], 0.0, 1.0);
-    // Flip Y so uv.y = 0 at bottom (floor) and uv.y = 1 at top (arch/ceiling)
     out.uv = positions[vid] * 0.5 + 0.5;
     return out;
 }
@@ -122,65 +119,148 @@ fragment float4 roomSlowLightFragment(
     constant RoomUniforms& u [[buffer(0)]]
 ) {
     float2 uv = in.uv;
+    bool isCottage = (u.roomStyle == 1);
     float stoneTex = fbm(uv * float2(18.0, 14.0));
     float brushTex = fbm(uv * float2(64.0, 48.0));
 
-    // Base warm antique stone wall + floorboard plane (linear values)
-    float3 wallAlbedo = mix(float3(0.095, 0.082, 0.070), float3(0.145, 0.125, 0.102), stoneTex);
-    float floorMask = smoothstep(0.36, 0.34, uv.y);
-    float plankGrain = fbm(float2(uv.x * 8.0, uv.y * 55.0));
-    float3 floorAlbedo = mix(float3(0.065, 0.042, 0.028), float3(0.115, 0.075, 0.046), plankGrain);
+    // Room style palette:
+    // 0 = Enchanted Stone Hearth (warm honey limestone + oak + crimson rug + cream sheepskin)
+    // 1 = Sunlit Storybook Cottage (warm parchment plaster + honey oak + airy Velveteen warmth)
+    float3 wallLo = isCottage ? float3(0.36, 0.31, 0.24) : float3(0.115, 0.098, 0.082);
+    float3 wallHi = isCottage ? float3(0.56, 0.49, 0.39) : float3(0.210, 0.175, 0.138);
+    float3 wallAlbedo = mix(wallLo, wallHi, stoneTex);
 
-    // Heirloom faded crimson & parchment woven hearth rug in foreground/mid-room
-    float2 rugP = (uv - float2(0.45, 0.20)) / float2(0.34, 0.13);
+    float floorMask = smoothstep(0.375, 0.355, uv.y);
+    float plankGrain = fbm(float2(uv.x * 9.0, uv.y * 52.0));
+    float3 floorLo = isCottage ? float3(0.20, 0.13, 0.075) : float3(0.095, 0.058, 0.032);
+    float3 floorHi = isCottage ? float3(0.34, 0.23, 0.135) : float3(0.175, 0.105, 0.055);
+    float3 floorAlbedo = mix(floorLo, floorHi, plankGrain);
+
+    // Heirloom crimson rug in mid/foreground
+    float2 rugP = (uv - float2(0.38, 0.19)) / float2(0.28, 0.11);
     float rugMask = (abs(rugP.x) < 1.0 && abs(rugP.y) < 1.0) ? floorMask : 0.0;
-    float rugPattern = valueNoise(uv * float2(42.0, 32.0));
-    float3 rugAlbedo = mix(float3(0.24, 0.052, 0.048), float3(0.36, 0.24, 0.14), smoothstep(0.68, 0.85, rugPattern));
+    float rugPat = valueNoise(uv * float2(42.0, 32.0));
+    float3 rugBase = isCottage ? float3(0.32, 0.14, 0.11) : float3(0.23, 0.045, 0.045);
+    float3 rugAlbedo = mix(rugBase, float3(0.45, 0.34, 0.22), smoothstep(0.68, 0.85, rugPat));
 
-    // Carved stone hearth surround on the left (x < 0.31)
-    float hearthSurround = step(uv.x, 0.30) * step(0.26, uv.y) * step(uv.y, 0.86);
-    float hearthOpening = step(0.06, uv.x) * step(uv.x, 0.24) * step(0.28, uv.y) * step(uv.y, 0.56);
-    float3 stoneHearth = mix(float3(0.10, 0.09, 0.078), float3(0.17, 0.15, 0.125), stoneTex);
+    // High-contrast Cream Sheepskin hearth pelt (Fable catch: light ground so the glossy black dog pops!)
+    float2 sheepP = (uv - float2(0.23, 0.24)) / float2(0.14, 0.075);
+    float sheepNoise = (fbm(uv * 28.0) - 0.5) * 0.22;
+    float sheepMask = smoothstep(1.02, 0.82, length(sheepP) + sheepNoise) * floorMask;
+    float3 sheepAlbedo = mix(float3(0.62, 0.56, 0.46), float3(0.76, 0.71, 0.60), brushTex);
 
-    // Dark walnut bookshelf bay between hearth & arched window (x in [0.33, 0.54], y in [0.37, 0.88])
-    float shelfMask = step(0.33, uv.x) * step(uv.x, 0.54) * step(0.37, uv.y) * step(uv.y, 0.88);
-    float shelfRow = fract((uv.y - 0.37) * 11.0);
-    float bookCol = hash21(float2(floor(uv.x * 70.0), floor(uv.y * 11.0)));
-    float3 bookColor = mix(float3(0.16, 0.055, 0.045), float3(0.055, 0.11, 0.075), bookCol);
-    float3 shelfAlbedo = (shelfRow < 0.12) ? float3(0.045, 0.028, 0.018) : bookColor * (0.65 + 0.35 * brushTex);
+    // Diagonal corner chimney breast (left, x < 0.35) & firebox opening (x: 0.106...0.297, y: 0.36...0.59)
+    float hearthSurround = step(uv.x, 0.35) * step(0.29, uv.y) * step(uv.y, 0.96);
+    float hearthOpening = step(0.106, uv.x) * step(uv.x, 0.297) * step(0.35, uv.y) * step(uv.y, 0.59);
+    float mantelShelf = step(uv.x, 0.36) * step(0.735, uv.y) * step(uv.y, 0.775);
+    float3 hearthStone = isCottage
+        ? mix(float3(0.32, 0.28, 0.22), float3(0.44, 0.38, 0.30), stoneTex)
+        : mix(float3(0.16, 0.135, 0.105), float3(0.26, 0.215, 0.165), stoneTex);
+
+    // Burgundy velvet wingback (x: 0.35...0.55, y: 0.28...0.64) — contrast perch for the spotted dog!
+    float2 chairBack = (uv - float2(0.454, 0.50)) / float2(0.095, 0.145);
+    float chairMask = smoothstep(1.02, 0.88, length(float2(chairBack.x, chairBack.y * 0.9)));
+    float3 chairAlbedo = isCottage ? float3(0.22, 0.28, 0.19) : float3(0.24, 0.032, 0.048);
+
+    // Decluttered walnut bookshelf bay behind wingback (x: 0.38...0.55, y: 0.62...0.95)
+    float shelfMask = step(0.38, uv.x) * step(uv.x, 0.55) * step(0.62, uv.y) * step(uv.y, 0.95) * (1.0 - chairMask);
+    float shelfRow = fract((uv.y - 0.62) * 5.0);
+    float bookCol = hash21(float2(floor(uv.x * 36.0), floor(uv.y * 5.0)));
+    float3 bookColor = mix(float3(0.22, 0.075, 0.055), float3(0.085, 0.14, 0.10), bookCol);
+    float3 shelfAlbedo = (shelfRow < 0.14) ? float3(0.075, 0.045, 0.025) : bookColor * (0.72 + 0.28 * brushTex);
+
+    // Pale sage window-seat bench cushion (x: 0.595...0.845, y: 0.37...0.515)
+    float benchBase = step(0.595, uv.x) * step(uv.x, 0.845) * step(0.37, uv.y) * step(uv.y, 0.475);
+    float benchCushion = step(0.595, uv.x) * step(uv.x, 0.845) * step(0.475, uv.y) * step(uv.y, 0.518);
+    float3 cushionAlbedo = float3(0.34, 0.39, 0.27); // Pale sage ground for dark coats
+
+    // Arched oak doorway exit on right edge (x > 0.895)
+    float doorwayMask = step(0.895, uv.x) * step(0.35, uv.y) * step(uv.y, 0.94);
+    float3 doorwayAlbedo = float3(0.085, 0.055, 0.036);
 
     float3 albedo = mix(wallAlbedo, floorAlbedo, floorMask);
     albedo = mix(albedo, rugAlbedo, rugMask);
+    albedo = mix(albedo, sheepAlbedo, sheepMask);
     albedo = mix(albedo, shelfAlbedo, shelfMask);
-    albedo = mix(albedo, stoneHearth, hearthSurround);
-    albedo = mix(albedo, float3(0.022, 0.016, 0.014), hearthOpening);
+    albedo = mix(albedo, chairAlbedo, chairMask);
+    albedo = mix(albedo, float3(0.14, 0.09, 0.05), benchBase);
+    albedo = mix(albedo, cushionAlbedo, benchCushion);
+    albedo = mix(albedo, doorwayAlbedo, doorwayMask);
+    albedo = mix(albedo, hearthStone, hearthSurround);
+    albedo = mix(albedo, hearthStone * 1.18, mantelShelf);
+    albedo = mix(albedo, float3(0.024, 0.018, 0.016), hearthOpening);
 
-    // Linear slow-light accumulation: exterior sky + sun shaft + moonlight
-    float3 skyColor = mix(float3(0.06, 0.10, 0.19), float3(0.38, 0.48, 0.62), u.exteriorSky);
-    float3 sunColor = float3(1.15, 0.88, 0.58) * u.windowSun;
-    float3 moonColor = float3(0.18, 0.26, 0.44) * u.moonlight;
+    // Linear slow-light accumulation (mid-high daytime key; dramatic dusk/night chiaroscuro)
+    float dayLift = isCottage ? 0.52 : 0.34;
+    float3 skyColor = mix(float3(0.08, 0.13, 0.25), float3(0.55, 0.66, 0.80), u.exteriorSky);
+    float3 sunColor = float3(1.22, 0.94, 0.64) * u.windowSun;
+    float3 moonColor = float3(0.20, 0.29, 0.48) * u.moonlight;
 
-    // Directional cool rim from arched window across right half of room
-    float windowFalloff = exp(-length((uv - float2(0.72, 0.56)) * float2(1.4, 1.1)) * 1.8);
-    float3 slowLit = albedo * (float3(0.16, 0.15, 0.16) + skyColor * (0.28 + 0.55 * windowFalloff) + moonColor * (0.40 + 0.75 * windowFalloff));
+    float windowFalloff = exp(-length((uv - float2(0.70, 0.64)) * float2(1.3, 1.05)) * 1.5);
+    float3 slowLit = albedo * (float3(dayLift) * (0.35 + 0.65 * u.exteriorSky) + skyColor * (0.32 + 0.58 * windowFalloff) + moonColor * (0.40 + 0.72 * windowFalloff));
 
-    // Diagonal sunbeam pool on the floorboards & window seat
-    float sunBeam = smoothstep(0.35, 0.0, abs((uv.x - 0.68) + (uv.y - 0.35) * 0.45)) * step(uv.y, 0.72);
-    slowLit += albedo * sunColor * (0.45 * sunBeam + 0.22 * windowFalloff);
+    // Slanting golden sunbeam across window bench and oak floorboards
+    float sunBeam = smoothstep(0.34, 0.0, abs((uv.x - 0.69) + (uv.y - 0.34) * 0.42)) * step(uv.y, 0.76);
+    slowLit += albedo * sunColor * (0.55 * sunBeam + 0.25 * windowFalloff);
 
-    // Arched diamond-pane window exterior sky & distant misty hills
+    // Two-light pointed lancet window: twilight valley + dark yew hedge behind owl pane
     float wMask = windowArchMask(uv);
     if (wMask > 0.5) {
-        float hillH = 0.48 + 0.06 * sin(uv.x * 16.0) + 0.03 * fbm(float2(uv.x * 10.0, 2.0));
+        float hillH = 0.66 + 0.04 * sin(uv.x * 22.0) + 0.02 * fbm(float2(uv.x * 12.0, 2.0));
+        float yewH = 0.63 + 0.015 * fbm(float2(uv.x * 34.0, 5.0));
         float3 twilightSky = mix(
-            float3(0.035, 0.055, 0.115),
-            mix(float3(0.42, 0.54, 0.68), float3(0.92, 0.56, 0.34), clamp(u.windowSun * 1.4 * (1.0 - uv.y), 0.0, 1.0)),
+            float3(0.045, 0.070, 0.145),
+            mix(float3(0.46, 0.58, 0.74), float3(0.95, 0.58, 0.36), clamp(u.windowSun * 1.3 * (1.0 - uv.y), 0.0, 1.0)),
             clamp(u.exteriorSky + 0.22 * u.moonlight, 0.0, 1.0)
         );
-        float3 hillColor = mix(float3(0.028, 0.042, 0.055), float3(0.09, 0.12, 0.11), u.exteriorSky);
-        float3 ext = (uv.y < hillH) ? hillColor : twilightSky;
+        float3 hillColor = mix(float3(0.045, 0.062, 0.088), float3(0.14, 0.18, 0.16), u.exteriorSky);
+        float3 yewColor = mix(float3(0.022, 0.036, 0.028), float3(0.055, 0.082, 0.052), u.exteriorSky);
+        float3 ext = (uv.y < yewH) ? yewColor : ((uv.y < hillH) ? hillColor : twilightSky);
         float mullions = leadedMullionMask(uv);
-        slowLit = mix(ext, float3(0.025, 0.022, 0.024), mullions);
+        slowLit = mix(ext, float3(0.026, 0.024, 0.026), mullions);
+    }
+
+    return float4(max(slowLit, float3(0.0)), 1.0);
+}
+
+// MARK: - Pass 1B: Baked 2048x1536 Linear Light-Pass Room Compositor (Blender / .lppkg)
+
+fragment float4 roomBakedLightFragment(
+    FullscreenVertexOut in [[stage_in]],
+    texture2d<float> sunPass [[texture(0)]],
+    texture2d<float> skyPass [[texture(1)]],
+    texture2d<float> candlePass [[texture(2)]],
+    texture2d<float> windowMaskTex [[texture(3)]],
+    constant RoomUniforms& u [[buffer(0)]]
+) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float2 uv = in.uv;
+    float2 texUV = float2(uv.x, 1.0 - uv.y);
+
+    float3 sunTex = sunPass.sample(s, texUV).rgb;
+    float3 skyTex = skyPass.sample(s, texUV).rgb;
+    float3 candleTex = candlePass.sample(s, texUV).rgb;
+    float glassMask = windowMaskTex.sample(s, texUV).r;
+
+    // Linear P3 light colors from docs/art-bible.md §2.3
+    float3 sunColor = mix(float3(1.594, 0.879, 0.338), float3(1.102, 0.979, 0.891), clamp(u.windowSun, 0.0, 1.0));
+    float3 skyColor = mix(float3(0.696, 0.956, 2.260), float3(0.858, 0.988, 1.512), clamp(u.exteriorSky, 0.0, 1.0));
+    float3 moonColor = float3(0.769, 1.015, 1.538);
+    float3 candleColor = float3(2.05, 0.74, 0.14);
+
+    float3 slowLit = sunTex * sunColor * (u.windowSun * 1.15)
+                   + skyTex * skyColor * (max(0.18, u.exteriorSky) * 0.95)
+                   + skyTex * moonColor * (u.moonlight * 0.45)
+                   + candleTex * candleColor * (u.candlelight * 0.85);
+
+    // Exterior twilight/day sky behind baked glass alpha mask
+    if (glassMask > 0.5) {
+        float3 extSky = mix(
+            float3(0.05, 0.08, 0.16),
+            mix(float3(0.48, 0.60, 0.76), float3(0.95, 0.60, 0.36), clamp(u.windowSun * 1.2 * (1.0 - uv.y), 0.0, 1.0)),
+            clamp(u.exteriorSky + 0.25 * u.moonlight, 0.0, 1.0)
+        );
+        slowLit = mix(slowLit, extSky, glassMask);
     }
 
     return float4(max(slowLit, float3(0.0)), 1.0);
@@ -217,103 +297,122 @@ fragment float4 dogGouacheCardFragment(
     CardVertexOut in [[stage_in]],
     constant RoomUniforms& u [[buffer(0)]]
 ) {
-    // Organic gouache bristle shape for 4x MSAA alpha-to-coverage (soft opaque edges, zero sorting!)
     float2 p = in.localUV * 2.0 - 1.0;
     float edgeNoise = (valueNoise(in.localUV * 9.0) - 0.5) * 0.28;
     float ellipse = length(float2(p.x * 0.85, p.y * 1.15)) + edgeNoise;
     float alpha = smoothstep(1.02, 0.68, ellipse) * in.baseColor.a;
     if (alpha < 0.08) discard_fragment();
 
-    // Chiaroscuro rim lighting: warm hearth fire from left, cool window sky/moon from right
-    float3 fireLight = float3(1.18, 0.56, 0.18) * (u.hearthFire * (0.85 + 0.15 * u.fireFlicker));
-    float3 coolLight = float3(0.32, 0.48, 0.72) * (u.exteriorSky * 0.65 + u.moonlight * 0.80);
-    float3 ambient = float3(0.24, 0.22, 0.21);
+    float3 fireLight = float3(1.25, 0.58, 0.18) * (u.hearthFire * (0.86 + 0.14 * u.fireFlicker));
+    float3 coolLight = float3(0.36, 0.52, 0.76) * (u.exteriorSky * 0.72 + u.moonlight * 0.85);
+    float3 ambient = float3(0.28, 0.26, 0.24) * (0.45 + 0.55 * u.exteriorSky);
 
     float3 lit = in.baseColor.rgb * (ambient + fireLight * in.fireResponse + coolLight * in.windowResponse);
-    // Specular sheen hint so glossy dark coats catch warm fire & cool sky rims
-    float sheen = pow(max(0.0, 1.0 - ellipse), 2.5) * 0.16;
+    // Warm amber & cool slate rim sheen so glossy jet-black coats gleam instead of reading flat
+    float sheen = pow(max(0.0, 1.0 - ellipse), 2.4) * 0.22;
     lit += (fireLight * in.fireResponse + coolLight * in.windowResponse) * sheen;
 
     return float4(lit, alpha);
 }
 
-// MARK: - Pass 3: Final Composite (Slow Cache + Dynamic Hearth Fire + Exterior Weather + Tonemap + Grain/Dither)
-
-inline float3 acesFilmic(float3 x) {
-    float a = 2.51;
-    float b = 0.03;
-    float c = 2.43;
-    float d = 0.59;
-    float e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-}
+// MARK: - Pass 3: Final Composite (Slow Cache + Live Fire + Snowy Owl + Weather + Tonemap + Grain)
 
 fragment float4 roomFinalCompositeFragment(
     FullscreenVertexOut in [[stage_in]],
     texture2d<float> slowRoomCache [[texture(0)]],
     texture2d<float> dogLayer [[texture(1)]],
+    texture2d<float> bakedFirePass [[texture(2)]],
+    texture2d<float> bakedWindowMask [[texture(3)]],
     constant RoomUniforms& u [[buffer(0)]]
 ) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float2 uv = in.uv;
-    // Flip V when sampling texture rendered with bottom-left UV vs Metal top-left texture space
     float2 texUV = float2(uv.x, 1.0 - uv.y);
 
     float3 col = slowRoomCache.sample(s, texUV).rgb;
 
-    // 1. Live per-frame hearth fire & warm flicker wash
-    float2 fireCenter = float2(0.15, 0.37);
-    float fireDist = length((uv - fireCenter) * float2(1.15, 1.45));
+    // 1. Live per-frame hearth fire (uses real baked fire light pass when loaded, plus subtle glow)
     float flicker = 0.86 + 0.14 * u.fireFlicker;
-    float warmWash = exp(-fireDist * 2.4) * u.hearthFire * flicker;
-    col += float3(0.42, 0.17, 0.045) * warmWash * (1.0 - windowArchMask(uv));
+    float3 bakedFire = bakedFirePass.sample(s, texUV).rgb;
+    bool hasBakedFire = (bakedFirePass.get_width() > 4);
+    if (hasBakedFire) {
+        float3 fireColor = float3(2.243, 0.693, 0.088);
+        col += bakedFire * fireColor * (u.hearthFire * flicker * 1.15);
+    } else {
+        float2 fireCenter = float2(0.193, 0.428);
+        float fireDist = length((uv - fireCenter) * float2(1.15, 1.40));
+        float warmWash = exp(-fireDist * 2.2) * u.hearthFire * flicker;
+        col += float3(0.46, 0.185, 0.048) * warmWash * (1.0 - windowArchMask(uv));
 
-    // Flickering flames inside stone hearth opening
-    float inHearth = step(0.075, uv.x) * step(uv.x, 0.225) * step(0.285, uv.y) * step(uv.y, 0.53);
-    if (inHearth > 0.5 && u.hearthFire > 0.05) {
-        float2 fUV = float2((uv.x - 0.15) / 0.075, (uv.y - 0.285) / 0.245);
-        float flameNoise = fbm(float2(fUV.x * 3.5, fUV.y * 4.0 - u.timeSeconds * 3.2));
-        float flameShape = smoothstep(0.85, 0.1, length(float2(fUV.x * 1.15, fUV.y * 0.95)) - flameNoise * 0.32);
-        float3 flameCol = mix(float3(1.2, 0.25, 0.03), float3(2.0, 1.35, 0.45), flameShape);
-        col += flameCol * flameShape * u.hearthFire * flicker;
+        float inHearth = step(0.115, uv.x) * step(uv.x, 0.285) * step(0.355, uv.y) * step(uv.y, 0.575);
+        if (inHearth > 0.5 && u.hearthFire > 0.04) {
+            float2 fUV = float2((uv.x - 0.195) / 0.085, (uv.y - 0.355) / 0.22);
+            float flameNoise = fbm(float2(fUV.x * 3.5, fUV.y * 4.0 - u.timeSeconds * 3.0));
+            float flameShape = smoothstep(0.85, 0.08, length(float2(fUV.x * 1.15, fUV.y * 0.95)) - flameNoise * 0.32);
+            float3 flameCol = mix(float3(1.25, 0.26, 0.03), float3(2.1, 1.40, 0.48), flameShape);
+            col += flameCol * flameShape * u.hearthFire * flicker;
+        }
+        float2 c1 = float2(0.135, 0.81);
+        float2 c2 = float2(0.285, 0.81);
+        float candleHalo = (exp(-length((uv - c1) * 10.0)) + exp(-length((uv - c2) * 10.0)))
+            * u.candlelight * (0.92 + 0.08 * sin(u.timeSeconds * 5.8));
+        col += float3(1.18, 0.70, 0.24) * candleHalo;
     }
 
-    // Mantel candlelight halos
-    float2 c1 = float2(0.11, 0.62);
-    float2 c2 = float2(0.24, 0.62);
-    float candleHalo = (exp(-length((uv - c1) * 9.0)) + exp(-length((uv - c2) * 9.0))) * u.candlelight * (0.9 + 0.1 * sin(u.timeSeconds * 6.5));
-    col += float3(1.15, 0.68, 0.22) * candleHalo;
+    float wMask = (bakedWindowMask.get_width() > 4) ? bakedWindowMask.sample(s, texUV).r : windowArchMask(uv);
+    if (wMask > 0.5 && u.owlVisibility > 0.01) {
+        float2 owlBody = (uv - float2(0.643, 0.578)) / float2(0.024, 0.046);
+        float headTurn = sin(u.timeSeconds * 0.45) * 0.004;
+        float2 owlHead = (uv - float2(0.643 + headTurn, 0.630)) / float2(0.017, 0.019);
+        float owlMask = max(smoothstep(1.05, 0.78, length(owlBody)), smoothstep(1.05, 0.76, length(owlHead)));
+        if (owlMask > 0.05) {
+            float feather = 0.86 + 0.14 * valueNoise(uv * 160.0);
+            float3 owlWhite = float3(0.84, 0.82, 0.76) * feather * (0.35 + 0.65 * max(u.exteriorSky, u.moonlight));
+            // Periodic gentle owl blink + amber eyes
+            float blink = step(0.04, fract(u.timeSeconds * 0.14));
+            float eL = smoothstep(0.0038, 0.0018, length(uv - float2(0.638 + headTurn, 0.633)));
+            float eR = smoothstep(0.0038, 0.0018, length(uv - float2(0.648 + headTurn, 0.633)));
+            float3 owlCol = mix(owlWhite, float3(0.90, 0.52, 0.06), max(eL, eR) * blink);
+            col = mix(col, owlCol, owlMask * u.owlVisibility * (1.0 - leadedMullionMask(uv)));
+        }
+    }
 
-    // 2. Exterior snow / rain strictly clipped inside the arched leaded window
-    float wMask = windowArchMask(uv);
+    // 3. Single-layer exterior snow/rain clipped strictly inside the lancet window
     if (wMask > 0.5 && u.weatherIntensity > 0.05 && (u.weatherKind == 2 || u.weatherKind == 3)) {
         float mullions = leadedMullionMask(uv);
-        float fallSpeed = (u.weatherKind == 3) ? 0.16 : 0.85;
-        float2 pGrid = uv * float2(42.0, 32.0) + float2(sin(u.timeSeconds * 0.7) * 0.6, u.timeSeconds * fallSpeed * 12.0);
+        float fallSpeed = (u.weatherKind == 3) ? 0.15 : 0.82;
+        float2 pGrid = uv * float2(46.0, 34.0) + float2(sin(u.timeSeconds * 0.6) * 0.5, u.timeSeconds * fallSpeed * 12.0);
         float speck = smoothstep(0.92 - 0.08 * u.weatherIntensity, 0.99, valueNoise(pGrid));
-        float3 precipCol = (u.weatherKind == 3) ? float3(0.85, 0.92, 1.0) : float3(0.55, 0.68, 0.82);
+        float3 precipCol = (u.weatherKind == 3) ? float3(0.88, 0.93, 1.0) : float3(0.56, 0.68, 0.82);
         col += precipCol * speck * (1.0 - mullions) * 0.65;
     }
 
-    // 3. Composite live dog layer over room
+    // 4. Composite live dog layer over room
     float4 dogSample = dogLayer.sample(s, texUV);
     col = mix(col, dogSample.rgb, dogSample.a);
 
-    // 4. Rare Luminous Apparition spectral veil (soft ethereal silver-blue glow)
+    // 5. Rare Luminous Apparition (original warm gold-leaf + verdigris brushstroke ribbons)
     if (u.spectralIntensity > 0.001) {
-        float2 wispCenter = float2(0.68 + 0.05 * sin(u.timeSeconds * 0.4), 0.56 + 0.03 * cos(u.timeSeconds * 0.5));
+        float2 wispCenter = float2(0.66 + 0.05 * sin(u.timeSeconds * 0.4), 0.58 + 0.03 * cos(u.timeSeconds * 0.5));
         float wisp = exp(-length((uv - wispCenter) * float2(3.5, 2.8))) * u.spectralIntensity;
-        float shimmer = 0.75 + 0.25 * fbm(uv * 14.0 + float2(u.timeSeconds * 0.4, -u.timeSeconds * 0.3));
-        col += float3(0.45, 0.78, 1.15) * wisp * shimmer * 0.95;
+        float shimmer = 0.72 + 0.28 * fbm(uv * 16.0 + float2(u.timeSeconds * 0.4, -u.timeSeconds * 0.3));
+        float3 goldLeaf = float3(1.00, 0.745, 0.254);
+        float3 verdigris = float3(0.212, 0.651, 0.462);
+        float3 apparitionCol = mix(verdigris, goldLeaf, smoothstep(0.2, 0.85, wisp * shimmer));
+        col += apparitionCol * wisp * shimmer * 0.90;
     }
 
-    // 5. Soft antique vignette + Filmic tonemap + clamped black floor (preserves dark coat detail)
-    float vig = smoothstep(1.18, 0.42, length((uv - 0.5) * float2(1.25, 1.05)));
-    col *= mix(0.62, 1.0, vig);
-    col = acesFilmic(col);
-    col = max(col, float3(u.blackFloor));
+    // 6. Soft vignette + extended Reinhard tonemap + warm Ink Umber black floor (docs/art-bible.md §2.8)
+    float vig = smoothstep(1.20, 0.44, length((uv - 0.5) * float2(1.22, 1.04)));
+    col *= mix(0.68, 1.0, vig);
+    float lumP3 = dot(col, float3(0.2290, 0.6917, 0.0793));
+    float lumT = (lumP3 * (1.0 + lumP3 / 16.0)) / (1.0 + lumP3);
+    col = col * (lumT / max(lumP3, 1e-5));
+    col = mix(col, float3(lumT), 0.45 * smoothstep(0.80, 1.40, lumP3));
+    float3 inkFloor = float3(u.blackFloor, u.blackFloor * 0.85, u.blackFloor * 0.78);
+    col = inkFloor + (1.0 - inkFloor) * clamp(col, 0.0, 1.0);
 
-    // 6. Mandatory static cold-pressed paper grain + 8-bit gradient dither (hides ASTC/night banding)
+    // 7. Static cold-pressed paper grain + 8-bit gradient dither
     float2 pixelCoord = uv * u.resolution;
     float paper = (valueNoise(pixelCoord * 0.18) - 0.5) * u.grainStrength;
     float dither = (hash21(pixelCoord) - 0.5) * (1.0 / 255.0);

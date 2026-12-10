@@ -16,6 +16,65 @@ public struct ScenePoint: Sendable, Codable, Equatable {
     }
 }
 
+/// 3D world point in metres (Z-up, +Y into the room, +X screen-right), matching the Blender scene model.
+public struct WorldPoint: Sendable, Codable, Equatable {
+    public let x: Double
+    public let y: Double
+    public let z: Double
+
+    public init(x: Double, y: Double, z: Double) {
+        self.x = x
+        self.y = y
+        self.z = z
+    }
+}
+
+/// Single-source-of-truth fixed perspective camera matching `docs/art-bible.md` §1.1.
+public struct SceneCamera: Sendable, Codable, Equatable {
+    public let heightM: Double
+    public let focalMM: Double
+    public let sensorWidthMM: Double
+    public let sensorHeightMM: Double
+    public let horizonY: Double
+    public let referenceDepthM: Double
+
+    public static let cottage = SceneCamera(
+        heightM: 0.95,
+        focalMM: 32.0,
+        sensorWidthMM: 36.0,
+        sensorHeightMM: 27.0,
+        horizonY: 0.62305,
+        referenceDepthM: 2.60
+    )
+
+    public init(
+        heightM: Double,
+        focalMM: Double,
+        sensorWidthMM: Double,
+        sensorHeightMM: Double,
+        horizonY: Double,
+        referenceDepthM: Double
+    ) {
+        self.heightM = heightM
+        self.focalMM = focalMM
+        self.sensorWidthMM = sensorWidthMM
+        self.sensorHeightMM = sensorHeightMM
+        self.horizonY = horizonY
+        self.referenceDepthM = referenceDepthM
+    }
+
+    public func project(_ w: WorldPoint) -> ScenePoint {
+        let safeY = max(0.25, w.y)
+        let sx = 0.5 + (w.x / safeY) * (focalMM / sensorWidthMM)
+        let sy = horizonY + ((w.z - heightM) / safeY) * (focalMM / sensorHeightMM)
+        return ScenePoint(x: sx, y: sy)
+    }
+
+    public func depthScale(depthM: Double) -> Double {
+        referenceDepthM / max(0.25, depthM)
+    }
+}
+
 public enum FacingDirection: String, Sendable, Codable, Equatable {
     case left
     case right
@@ -38,8 +97,9 @@ public enum SpotActivityTag: String, Sendable, Codable, Equatable, Hashable {
 public struct RoomSpot: Sendable, Codable, Equatable, Identifiable {
     public let id: String
     public let label: String
+    public let world: WorldPoint
     public let position: ScenePoint
-    /// Depth scale factor (foreground ~1.0, mid-room ~0.82, window seat ~0.76).
+    /// Depth scale factor (`referenceDepthM / world.y`; foreground = 1.0, window seat = 0.605).
     public let depthScale: Double
     public let zOrder: Int
     public let defaultFacing: FacingDirection
@@ -51,6 +111,7 @@ public struct RoomSpot: Sendable, Codable, Equatable, Identifiable {
     public init(
         id: String,
         label: String,
+        world: WorldPoint,
         position: ScenePoint,
         depthScale: Double,
         zOrder: Int,
@@ -62,6 +123,7 @@ public struct RoomSpot: Sendable, Codable, Equatable, Identifiable {
     ) {
         self.id = id
         self.label = label
+        self.world = world
         self.position = position
         self.depthScale = depthScale
         self.zOrder = zOrder
@@ -113,13 +175,15 @@ public struct RoomGraph: Sendable, Codable, Equatable {
         return nil
     }
 
-    /// Default intimate corner nook layout respecting 10–15% mat-safe margins on a 6.3×4.7" display.
+    /// Camera-verified intimate corner nook layout (`docs/art-bible.md` §1.6).
+    /// Every `(position, depthScale)` projects from `world` via `SceneCamera.cottage`.
     public static let cottageCornerNook = RoomGraph(spots: [
         RoomSpot(
             id: "hearth_rug_left",
             label: "Hearth Rug (Fireside)",
-            position: ScenePoint(x: 0.28, y: 0.30),
-            depthScale: 0.94,
+            world: WorldPoint(x: -1.15, y: 3.05, z: 0.0),
+            position: ScenePoint(x: 0.165, y: 0.254),
+            depthScale: 0.852,
             zOrder: 20,
             defaultFacing: .towardHearth,
             capacity: 2,
@@ -129,8 +193,9 @@ public struct RoomGraph: Sendable, Codable, Equatable {
         RoomSpot(
             id: "hearth_rug_center",
             label: "Woven Rug Center",
-            position: ScenePoint(x: 0.46, y: 0.27),
-            depthScale: 0.96,
+            world: WorldPoint(x: -0.58, y: 2.80, z: 0.0),
+            position: ScenePoint(x: 0.316, y: 0.221),
+            depthScale: 0.929,
             zOrder: 22,
             defaultFacing: .towardViewer,
             capacity: 2,
@@ -139,11 +204,12 @@ public struct RoomGraph: Sendable, Codable, Equatable {
         ),
         RoomSpot(
             id: "armchair_cushion",
-            label: "Fireside Cushion",
-            position: ScenePoint(x: 0.20, y: 0.44),
-            depthScale: 0.84,
-            zOrder: 14,
-            defaultFacing: .right,
+            label: "Burgundy Wingback",
+            world: WorldPoint(x: -0.183, y: 3.50, z: 0.48),
+            position: ScenePoint(x: 0.454, y: 0.464),
+            depthScale: 0.743,
+            zOrder: 17,
+            defaultFacing: .towardViewer,
             capacity: 1,
             allowedActivities: [.sleep, .rest, .warmByFire],
             neighborIDs: ["hearth_rug_left", "window_seat"]
@@ -151,8 +217,9 @@ public struct RoomGraph: Sendable, Codable, Equatable {
         RoomSpot(
             id: "window_seat",
             label: "Arched Window Seat",
-            position: ScenePoint(x: 0.72, y: 0.46),
-            depthScale: 0.80,
+            world: WorldPoint(x: 1.09, y: 4.30, z: 0.52),
+            position: ScenePoint(x: 0.725, y: 0.505),
+            depthScale: 0.605,
             zOrder: 12,
             defaultFacing: .towardWindow,
             capacity: 2,
@@ -162,9 +229,10 @@ public struct RoomGraph: Sendable, Codable, Equatable {
         RoomSpot(
             id: "sunlit_floor",
             label: "Sunlit Floorboards",
-            position: ScenePoint(x: 0.66, y: 0.29),
-            depthScale: 0.92,
-            zOrder: 21,
+            world: WorldPoint(x: 0.80, y: 3.25, z: 0.0),
+            position: ScenePoint(x: 0.719, y: 0.277),
+            depthScale: 0.800,
+            zOrder: 19,
             defaultFacing: .left,
             capacity: 2,
             allowedActivities: [.rest, .play, .sniff, .watchWindow],
@@ -173,8 +241,9 @@ public struct RoomGraph: Sendable, Codable, Equatable {
         RoomSpot(
             id: "foreground_welcome",
             label: "Foreground Hearth Edge",
-            position: ScenePoint(x: 0.50, y: 0.19),
-            depthScale: 1.0,
+            world: WorldPoint(x: 0.0, y: 2.60, z: 0.0),
+            position: ScenePoint(x: 0.500, y: 0.190),
+            depthScale: 1.000,
             zOrder: 26,
             defaultFacing: .towardViewer,
             capacity: 2,
@@ -184,8 +253,9 @@ public struct RoomGraph: Sendable, Codable, Equatable {
         RoomSpot(
             id: "doorway_threshold",
             label: "Cottage Archway",
-            position: ScenePoint(x: 0.86, y: 0.36),
-            depthScale: 0.85,
+            world: WorldPoint(x: 1.45, y: 3.70, z: 0.0),
+            position: ScenePoint(x: 0.848, y: 0.319),
+            depthScale: 0.703,
             zOrder: 16,
             defaultFacing: .left,
             capacity: 1,
@@ -195,8 +265,9 @@ public struct RoomGraph: Sendable, Codable, Equatable {
         RoomSpot(
             id: "garden_offscreen",
             label: "Beyond the Archway",
-            position: ScenePoint(x: 1.08, y: 0.38),
-            depthScale: 0.82,
+            world: WorldPoint(x: 2.45, y: 3.70, z: 0.0),
+            position: ScenePoint(x: 1.089, y: 0.319),
+            depthScale: 0.703,
             zOrder: 10,
             defaultFacing: .left,
             capacity: 2,

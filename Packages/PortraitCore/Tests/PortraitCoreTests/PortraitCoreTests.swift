@@ -78,8 +78,27 @@ struct PortraitCoreTests {
 
         #expect(nightLight.isNightDimWindow == true)
         #expect(nightLight.displayBrightness <= 0.10)
+        #expect(nightLight.hearthFire <= 0.30)
+        #expect(nightLight.candlelight <= 0.05)
         #expect(noonLight.isNightDimWindow == false)
         #expect(noonLight.displayBrightness > nightLight.displayBrightness)
+    }
+
+    @Test("RoomGraph.cottageCornerNook spots project from SceneCamera.cottage within 0.002 and maintain monotonic zOrder")
+    func roomGraphCameraProjectionInvariant() {
+        let cam = SceneCamera.cottage
+        let onScreen = RoomGraph.cottageCornerNook.spots.filter { !$0.isOffscreen }
+        for spot in RoomGraph.cottageCornerNook.spots {
+            let projected = cam.project(spot.world)
+            #expect(abs(spot.position.x - projected.x) <= 0.002)
+            #expect(abs(spot.position.y - projected.y) <= 0.002)
+            let expectedScale = cam.depthScale(depthM: spot.world.y)
+            #expect(abs(spot.depthScale - expectedScale) <= 0.002)
+        }
+        let sortedByDepth = onScreen.sorted { $0.depthScale < $1.depthScale }
+        for i in 1..<sortedByDepth.count {
+            #expect(sortedByDepth[i].zOrder >= sortedByDepth[i - 1].zOrder)
+        }
     }
 
     @Test("Rare event opportunity windows enforce gaps, privacy-safe ledger, presence gating, and non-mutating preview")

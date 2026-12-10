@@ -41,6 +41,10 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: Sources
+      - path: Resources
+        optional: true
+        buildPhase: resources
+        type: folder
     dependencies:
       - package: PortraitCore
         product: PortraitCore
