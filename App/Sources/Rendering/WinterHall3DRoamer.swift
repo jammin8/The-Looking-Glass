@@ -78,6 +78,8 @@ struct RoamingDogRenderState: Sendable {
     var poseCrossfade: Float = 0.0
     /// True when sprite should mirror horizontally (walk sprites natively face right).
     var flipX: Bool = false
+    /// True during daybed hop-off/hop-on so daybed front bolster never clips the leaping dog in half.
+    var skipDepthOcclusion: Bool = false
     /// Current named zone for diagnostics.
     var currentZone: String = "daybed"
 }
@@ -117,8 +119,8 @@ final class WinterHall3DRoamer {
 
     // Canonical roaming zones in pleasing visual order for natural variety
     private let preferredZones: [String] = [
-        "persian_rug",
         "window_seat",
+        "persian_rug",
         "tree_base",
         "corridor_arch",
         "daybed"
@@ -223,7 +225,7 @@ final class WinterHall3DRoamer {
             pathQueue = tail
         } else {
             pathQueue = tail
-            advanceToNextSegmentIfQueued()
+            _ = advanceToNextSegmentIfQueued()
         }
         dwellRemainingSeconds = 0
     }
@@ -289,15 +291,18 @@ final class WinterHall3DRoamer {
             }
         }
 
-        // Smooth crossfade between pixel-locked daybed oil patch and 3D roaming sprite
+        // Sequential non-overlapping transition between curled daybed oil patch and 3D roaming sprite
+        // (eliminates double-dog ghosting: daybed patch fades cleanly out BEFORE walk sprite fades in!)
         let settledOnDaybed = (!isMoving && currentNode == "daybed")
         let targetDaybed: Float = settledOnDaybed ? 1.0 : 0.0
-        let fadeSpeed = Float(dt) * 2.4
+        let fadeSpeed = Float(dt) * 4.5
         if daybedBlend < targetDaybed {
             daybedBlend = min(targetDaybed, daybedBlend + fadeSpeed)
         } else {
             daybedBlend = max(targetDaybed, daybedBlend - fadeSpeed)
         }
+        let patchAlpha = max(0.0, min(1.0, (daybedBlend - 0.5) * 2.0))
+        let spriteAlpha = max(0.0, min(1.0, (0.5 - daybedBlend) * 2.0))
 
         let targetRest: Float = isMoving ? 0.0 : 1.0
         if restPoseBlend < targetRest {
@@ -342,16 +347,14 @@ final class WinterHall3DRoamer {
         // Project exact 3D feet & head height through Blender's camera matrix!
         let footPos = SIMD3<Float>(worldPos.x, worldPos.y, worldPos.z)
         let footUV = projectWorldToUV(footPos)
-        // Standing herding dog = ~0.72m tall occupying ~61% of square canvas -> 1.18m sprite quad height
-        // Sitting at window = ~0.78m tall occupying ~78% of square canvas -> 1.05m sprite quad height
-        // Lying sphinx/asleep = ~0.46m tall occupying ~48% of square canvas -> 0.96m sprite quad height
+        // Standing herding dog scaled cleanly to match the daybed & furniture proportions at every depth
         let spriteWorldHeightM: Float
         if !isMoving && settledPose == .sitWindow {
-            spriteWorldHeightM = 1.04
+            spriteWorldHeightM = 0.94
         } else if !isMoving && (settledPose == .restSphinx || settledPose == .restAsleep) {
-            spriteWorldHeightM = 0.98
+            spriteWorldHeightM = 0.90
         } else {
-            spriteWorldHeightM = 1.18
+            spriteWorldHeightM = 1.02
         }
         let topUV = projectWorldToUV(SIMD3<Float>(worldPos.x, worldPos.y, worldPos.z + spriteWorldHeightM))
         let heightUV = max(0.035, min(0.85, topUV.y - footUV.y))
@@ -366,10 +369,12 @@ final class WinterHall3DRoamer {
         let lmU = max(0.0, min(1.0, (worldPos.x - fb.x) / max(0.01, fb.y - fb.x)))
         let lmV = max(0.0, min(1.0, (fb.w - worldPos.y) / max(0.01, fb.w - fb.z)))
 
+        let isHoppingDaybed = segmentIsJump && (segmentProgress < 1.0)
+
         return RoamingDogRenderState(
             isActive: true,
-            daybedPatchWeight: daybedBlend,
-            spriteWeight: 1.0 - daybedBlend,
+            daybedPatchWeight: patchAlpha,
+            spriteWeight: spriteAlpha,
             footUV: footUV,
             spriteSizeUV: SIMD2<Float>(widthUV, heightUV),
             axialDepthM: axialDepth,
@@ -379,6 +384,7 @@ final class WinterHall3DRoamer {
             nextPose: nextPose,
             poseCrossfade: poseCrossfade,
             flipX: poseFlipX,
+            skipDepthOcclusion: isHoppingDaybed,
             currentZone: currentNode
         )
     }
