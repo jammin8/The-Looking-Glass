@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    name: hygiene
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run repository hygiene & privacy checks
+        run: python3 tools/hygiene/check_repo.py --mode tracked
+
+  core-linux:
+    name: core-linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Swift
+        uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a # v2.4.0
+        with:
+          swift-version: "6.0"
+      - name: Test PortraitCore
+        working-directory: Packages/PortraitCore
+        run: swift test
+      - name: Run 365-day multi-seed simulation gate
+        working-directory: Packages/PortraitCore
+        run: swift run -c release PortraitSimCLI --days 365 --seeds 5 --verify
+      - name: Test PortraitMotion
+        working-directory: Packages/PortraitMotion
+        run: swift test
+
+  core-macos:
+    name: core-macos
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test PortraitCore on macOS
+        working-directory: Packages/PortraitCore
+        run: swift test
+      - name: Run 365-day multi-seed simulation gate on macOS
+        working-directory: Packages/PortraitCore
+        run: swift run -c release PortraitSimCLI --days 365 --seeds 5 --verify
+      - name: Test PortraitMotion on macOS
+        working-directory: Packages/PortraitMotion
+        run: swift test

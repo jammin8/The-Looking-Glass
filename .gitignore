@@ -1,0 +1,49 @@
+# Local / private personal assets — keep private workspaces OUTSIDE this repo,
+# and also block accidental staging of private packages, photos, or secrets.
+*.lppkg
+*.p12
+*.mobileprovision
+*.cer
+*.key
+*.pem
+*.jks
+*.keystore
+Local.xcconfig
+*.secrets*
+*pii-denylist*
+
+# Raw Blender sources (embed local absolute paths; regenerate from scripts)
+*.blend
+*.blend1
+*.blend2
+
+# Swift Package Manager & Xcode build/user artifacts
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.ipa
+*.xcarchive
+*.dSYM.zip
+*.dSYM
+
+# Python / tooling caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# OS & editor / agent sandbox dotfiles
+.DS_Store
+Thumbs.db
+.claude/
+.vscode/
+.idea/
+.mcp.json
+.env
+.env.*
