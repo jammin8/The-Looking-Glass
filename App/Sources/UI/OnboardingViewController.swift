@@ -12,6 +12,7 @@ final class OnboardingViewController: UIViewController {
     var onTierChanged: ((SensorPrivacyTier) -> Void)?
     var onLocationUpdated: ((CoarseLocation) -> Void)?
     var onNightDimChanged: ((Bool) -> Void)?
+    var onOpenDiagnostics: (() -> Void)?
     var onComplete: ((_ armGiftMode: Bool) -> Void)?
 
     private let weatherService: LocalWeatherService
@@ -117,8 +118,9 @@ final class OnboardingViewController: UIViewController {
         NSLayoutConstraint.activate([
             cardView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             cardView.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            cardView.widthAnchor.constraint(equalToConstant: 560),
-            cardView.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.84),
+            cardView.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -48),
+            cardView.widthAnchor.constraint(equalToConstant: 560).withPriority(.defaultHigh),
+            cardView.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.86),
 
             pageIndicator.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 22),
             pageIndicator.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 28),
@@ -169,7 +171,7 @@ final class OnboardingViewController: UIViewController {
             buildSensorsPage()
         default:
             titleLabel.text = "Ready to Frame"
-            subtitleLabel.text = "Import a custom portrait package (.lppkg) or enjoy the built-in companions. Reopen settings anytime with a 3-finger double-tap."
+            subtitleLabel.text = "Import a custom portrait package (.lppkg) or enjoy the built-in companions. Reopen settings anytime with five 2-finger taps in a row."
             nextButton.setTitle("Enter the Painting", for: .normal)
             buildFinishPage()
         }
@@ -373,6 +375,17 @@ final class OnboardingViewController: UIViewController {
             }
         }, for: .touchUpInside)
         bodyStack.addArrangedSubview(giftBtn)
+
+        let diagBtn = UIButton(type: .system)
+        diagBtn.setTitle("Live Time Preview & Hardware Diagnostics", for: .normal)
+        diagBtn.tintColor = mutedInk
+        diagBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        diagBtn.addAction(UIAction { [weak self] _ in
+            self?.dismiss(animated: true) {
+                self?.onOpenDiagnostics?()
+            }
+        }, for: .touchUpInside)
+        bodyStack.addArrangedSubview(diagBtn)
     }
 
     private func presentPackagePicker() {
@@ -411,5 +424,12 @@ extension OnboardingViewController: UIDocumentPickerDelegate {
         } catch {
             packageStatusLabel.text = "Package rejected by safety validator: \(error)"
         }
+    }
+}
+
+private extension NSLayoutConstraint {
+    func withPriority(_ priority: UILayoutPriority) -> NSLayoutConstraint {
+        self.priority = priority
+        return self
     }
 }

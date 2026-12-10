@@ -27,6 +27,7 @@ final class PortraitViewController: UIViewController {
     private var timeSlider: UISlider?
     private var isMaintenanceVisible = false
     private var hasPresentedInitialOnboarding = false
+    private var twoFingerTapTimes: [CFTimeInterval] = []
 
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
@@ -130,10 +131,29 @@ final class PortraitViewController: UIViewController {
         singleTap.numberOfTouchesRequired = 1
         canvasView.addGestureRecognizer(singleTap)
 
+        // Primary settings re-entry gesture: 5 consecutive 2-finger taps within 3.5s
+        // (far more reliable on iPadOS than UITapGestureRecognizer.numberOfTapsRequired = 5).
+        let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerSettingsTap))
+        twoFingerTap.numberOfTapsRequired = 1
+        twoFingerTap.numberOfTouchesRequired = 2
+        view.addGestureRecognizer(twoFingerTap)
+
+        // Quick developer/owner diagnostics shortcut: 3-finger double-tap
         let maintenanceTap = UITapGestureRecognizer(target: self, action: #selector(toggleMaintenanceOverlay))
         maintenanceTap.numberOfTapsRequired = 2
         maintenanceTap.numberOfTouchesRequired = 3
         view.addGestureRecognizer(maintenanceTap)
+    }
+
+    @objc private func handleTwoFingerSettingsTap() {
+        guard presentedViewController == nil else { return }
+        let now = CACurrentMediaTime()
+        twoFingerTapTimes.append(now)
+        twoFingerTapTimes.removeAll { now - $0 > 3.5 }
+        if twoFingerTapTimes.count >= 5 {
+            twoFingerTapTimes.removeAll()
+            presentOnboarding()
+        }
     }
 
     @objc private func handlePaintingTap(_ gesture: UITapGestureRecognizer) {
@@ -182,6 +202,12 @@ final class PortraitViewController: UIViewController {
         }
         onboarding.onNightDimChanged = { [weak self] enabled in
             self?.session.nightDimEnabled = enabled
+        }
+        onboarding.onOpenDiagnostics = { [weak self] in
+            guard let self else { return }
+            if !self.isMaintenanceVisible {
+                self.toggleMaintenanceOverlay()
+            }
         }
         onboarding.onComplete = { [weak self] armGift in
             guard let self else { return }

@@ -8,6 +8,14 @@ import UIKit
 
 struct MetalRoomUniforms {
     var resolution: SIMD2<Float>
+    var fireAnchorUV: SIMD2<Float>
+    var candleLAnchorUV: SIMD2<Float>
+    var candleRAnchorUV: SIMD2<Float>
+    var owlAnchorUV: SIMD2<Float>
+    var windowCenterUV: SIMD2<Float>
+    var heroDogCenterUV: SIMD2<Float>
+    var heroDogSizeUV: SIMD2<Float>
+    var passPeaks: SIMD4<Float>
     var timeSeconds: Float
     var fireFlicker: Float
     var windowSun: Float
@@ -22,6 +30,19 @@ struct MetalRoomUniforms {
     var blackFloor: Float
     var roomStyle: Int32
     var owlVisibility: Float
+    var dogBreathPhase: Float
+    var dogAttention: Float
+    var dogBlinkAmount: Float
+    var hasHeroDogSprite: Int32
+    var pad0: Float
+    var pad1: Float
+}
+
+private struct RoomPassManifest: Decodable {
+    var style: String?
+    var orientation: String?
+    var peaks: [String: Float]?
+    var anchors: [String: [Float]]?
 }
 
 struct MetalStrokeCardInstance {
@@ -73,8 +94,18 @@ final class MetalPortraitRenderer {
     private var bakedFireTex: (any MTLTexture)?
     private var bakedCandleTex: (any MTLTexture)?
     private var bakedWindowMaskTex: (any MTLTexture)?
+    private var heroDogSpriteTex: (any MTLTexture)?
     private var fallbackBlackTex: (any MTLTexture)?
     private var paperToothTex: (any MTLTexture)?
+
+    // Decoded from pass_manifest.json for the active room & orientation
+    private var activePassPeaks = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
+    private var fireAnchorUV = SIMD2<Float>(0.195, 0.365)
+    private var candleLAnchorUV = SIMD2<Float>(0.135, 0.78)
+    private var candleRAnchorUV = SIMD2<Float>(0.285, 0.78)
+    private var owlAnchorUV = SIMD2<Float>(0.643, 0.578)
+    private var windowCenterUV = SIMD2<Float>(0.73, 0.68)
+    private var chairSeatAnchorUV = SIMD2<Float>(0.45, 0.36)
 
     private var lastSlowLightKey: String = ""
     private var lastSlowBuildTime: CFTimeInterval = -1000
@@ -145,6 +176,7 @@ final class MetalPortraitRenderer {
         self.fallbackBlackTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 255])
         self.paperToothTex = Self.makeColdPressPaperTexture(device: device, size: 512)
         loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: false)
+        loadHeroDogSpriteIfAvailable()
     }
 
     func configureLayer(_ layer: CAMetalLayer) {
@@ -197,8 +229,62 @@ final class MetalPortraitRenderer {
         bakedCandleTex = loadTex("room_candle")
         bakedWindowMaskTex = loadTex("mask_window", srgb: false)
 
+        // Reset defaults, then override with exact camera-projected peaks & anchors from pass_manifest.json
+        activePassPeaks = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
+        fireAnchorUV = SIMD2<Float>(0.195, 0.365)
+        candleLAnchorUV = SIMD2<Float>(0.135, 0.78)
+        candleRAnchorUV = SIMD2<Float>(0.285, 0.78)
+        owlAnchorUV = SIMD2<Float>(0.643, 0.578)
+        windowCenterUV = SIMD2<Float>(0.73, 0.68)
+        chairSeatAnchorUV = SIMD2<Float>(0.45, 0.36)
+
+        for dir in [orientSubdir, baseFolder] {
+            if let url = Bundle.main.url(forResource: "pass_manifest", withExtension: "json", subdirectory: dir),
+               let data = try? Data(contentsOf: url),
+               let manifest = try? JSONDecoder().decode(RoomPassManifest.self, from: data) {
+                if let p = manifest.peaks {
+                    activePassPeaks = SIMD4<Float>(
+                        max(0.1, p["sun"] ?? 1.0),
+                        max(0.1, p["sky"] ?? 1.0),
+                        max(0.1, p["fire"] ?? 1.0),
+                        max(0.1, p["candle"] ?? 1.0)
+                    )
+                }
+                func anchor(_ key: String, fallback: SIMD2<Float>) -> SIMD2<Float> {
+                    if let arr = manifest.anchors?[key], arr.count >= 2 {
+                        return SIMD2<Float>(arr[0], arr[1])
+                    }
+                    return fallback
+                }
+                fireAnchorUV = anchor("fire_uv", fallback: fireAnchorUV)
+                candleLAnchorUV = anchor("candle_l_uv", fallback: candleLAnchorUV)
+                candleRAnchorUV = anchor("candle_r_uv", fallback: candleRAnchorUV)
+                owlAnchorUV = anchor("owl_uv", fallback: owlAnchorUV)
+                windowCenterUV = anchor("window_center_uv", fallback: windowCenterUV)
+                chairSeatAnchorUV = anchor("chair_seat_uv", fallback: chairSeatAnchorUV)
+                break
+            }
+        }
+
         telemetry.usingBakedRoomTextures = (bakedSkyTex != nil && bakedFireTex != nil)
         lastSlowLightKey = ""
+    }
+
+    func loadHeroDogSpriteIfAvailable() {
+        let opts: [MTKTextureLoader.Option: Any] = [
+            .SRGB: true,
+            .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
+            .textureStorageMode: NSNumber(value: MTLStorageMode.private.rawValue)
+        ]
+        for sub in ["Dogs/spotted", "Dogs"] {
+            for name in ["spotted_loaf_chair_sprite", "loaf_chair_sprite", "spotted-herder_loaf_chair_still"] {
+                if let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: sub),
+                   let tex = try? textureLoader.newTexture(URL: url, options: opts) {
+                    heroDogSpriteTex = tex
+                    return
+                }
+            }
+        }
     }
 
     func draw(
@@ -243,8 +329,25 @@ final class MetalPortraitRenderer {
         let isEveningOrNight = (snapshot.sky.dayPhase == .dusk || snapshot.sky.dayPhase == .evening || snapshot.sky.dayPhase == .night)
         let owlVis: Float = isEveningOrNight ? 0.95 : 0.0
 
+        // Hero dog sprite size calibrated to preserve exact 1:1 square sprite proportion in Landscape vs Portrait
+        let aspect = Float(size.width / max(1.0, size.height))
+        let dogHeightUV: Float = isPortrait ? 0.165 : 0.245
+        let dogWidthUV: Float = dogHeightUV / max(0.5, aspect)
+        let dogCenter = SIMD2<Float>(chairSeatAnchorUV.x, chairSeatAnchorUV.y + dogHeightUV * 0.26)
+        let firstDogAttention: Float = snapshot.dogs.first?.pose == .curious ? 1.0 : 0.0
+        let blinkCycle = (elapsedSeconds * 0.21).truncatingRemainder(dividingBy: 1.0)
+        let blinkAmt: Float = (blinkCycle > 0.96) ? 1.0 : 0.0
+
         var uniforms = MetalRoomUniforms(
             resolution: SIMD2<Float>(Float(size.width), Float(size.height)),
+            fireAnchorUV: fireAnchorUV,
+            candleLAnchorUV: candleLAnchorUV,
+            candleRAnchorUV: candleRAnchorUV,
+            owlAnchorUV: owlAnchorUV,
+            windowCenterUV: windowCenterUV,
+            heroDogCenterUV: dogCenter,
+            heroDogSizeUV: SIMD2<Float>(dogWidthUV, dogHeightUV),
+            passPeaks: activePassPeaks,
             timeSeconds: Float(elapsedSeconds.truncatingRemainder(dividingBy: 10_000.0)),
             fireFlicker: flicker,
             windowSun: Float(snapshot.lighting.windowSun),
@@ -258,7 +361,13 @@ final class MetalPortraitRenderer {
             grainStrength: 0.018,
             blackFloor: 0.012,
             roomStyle: roomStyle == .sunlitStorybookCottage ? 1 : 0,
-            owlVisibility: owlVis
+            owlVisibility: owlVis,
+            dogBreathPhase: Float(elapsedSeconds * 2.2),
+            dogAttention: firstDogAttention,
+            dogBlinkAmount: blinkAmt,
+            hasHeroDogSprite: heroDogSpriteTex != nil ? 1 : 0,
+            pad0: 0,
+            pad1: 0
         )
 
         let lightKey = String(
@@ -330,6 +439,7 @@ final class MetalPortraitRenderer {
             enc.setFragmentTexture(bakedFireTex ?? fallback, index: 2)
             enc.setFragmentTexture(bakedWindowMaskTex ?? fallback, index: 3)
             enc.setFragmentTexture(paperToothTex ?? fallback, index: 4)
+            enc.setFragmentTexture(heroDogSpriteTex ?? fallback, index: 5)
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()

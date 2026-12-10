@@ -41,7 +41,11 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: Sources
-      - path: Resources
+      - path: Resources/Rooms
+        optional: true
+        buildPhase: resources
+        type: folder
+      - path: Resources/Dogs
         optional: true
         buildPhase: resources
         type: folder

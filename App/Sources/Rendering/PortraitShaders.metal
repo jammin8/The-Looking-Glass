@@ -5,6 +5,14 @@ using namespace metal;
 
 struct RoomUniforms {
     float2 resolution;
+    float2 fireAnchorUV;
+    float2 candleLAnchorUV;
+    float2 candleRAnchorUV;
+    float2 owlAnchorUV;
+    float2 windowCenterUV;
+    float2 heroDogCenterUV;
+    float2 heroDogSizeUV;
+    float4 passPeaks;     // (sun, sky, fire, candle) physical Cycles EXR peaks from pass_manifest.json
     float timeSeconds;
     float fireFlicker;
     float windowSun;
@@ -19,6 +27,12 @@ struct RoomUniforms {
     float blackFloor;     // Clamped warm Ink Umber shadow floor (docs/art-bible.md §2.8)
     int roomStyle;        // 0 = Enchanted Stone Hearth, 1 = Sunlit Storybook Cottage
     float owlVisibility;  // 0.0...1.0 occasional snowy owl perched on exterior sill
+    float dogBreathPhase; // Continuous radians for 0.35 Hz flank breathing
+    float dogAttention;   // 0.0...1.0 reactive ear-perk/curiosity from touch/knock/presence
+    float dogBlinkAmount; // 0.0 open ... 1.0 closed ("on twos" blink)
+    int hasHeroDogSprite; // 1 when sculpted Cycles spotted-dog sprite is bundled
+    float pad0;
+    float pad1;
 };
 
 struct StrokeCardInstance {
@@ -183,16 +197,21 @@ fragment float4 roomBakedLightFragment(
     float3 candleTex = candlePass.sample(s, texUV).rgb;
     float glassMask = windowMaskTex.sample(s, texUV).r;
 
+    // Reconstruct true scene-linear Cycles energy using pass_manifest.json peaks!
+    float3 sunLin = sunTex * u.passPeaks.x;
+    float3 skyLin = skyTex * u.passPeaks.y;
+    float3 candleLin = candleTex * u.passPeaks.w;
+
     // Linear P3 light colors from docs/art-bible.md §2.3
     float3 sunColor = mix(float3(1.594, 0.879, 0.338), float3(1.102, 0.979, 0.891), clamp(u.windowSun, 0.0, 1.0));
     float3 skyColor = mix(float3(0.696, 0.956, 2.260), float3(0.858, 0.988, 1.512), clamp(u.exteriorSky, 0.0, 1.0));
     float3 moonColor = float3(0.769, 1.015, 1.538);
     float3 candleColor = float3(2.05, 0.74, 0.14);
 
-    float3 slowLit = sunTex * sunColor * (u.windowSun * 1.25)
-                   + skyTex * skyColor * (max(0.22, u.exteriorSky) * 1.05)
-                   + skyTex * moonColor * (u.moonlight * 0.48)
-                   + candleTex * candleColor * (u.candlelight * 0.95);
+    float3 slowLit = sunLin * sunColor * (u.windowSun * 1.15)
+                   + skyLin * skyColor * (max(0.18, u.exteriorSky) * 0.95)
+                   + skyLin * moonColor * (u.moonlight * 0.48)
+                   + candleLin * candleColor * (u.candlelight * 0.92);
 
     // Painted exterior valley + twilight sky behind exact baked glass mask
     if (glassMask > 0.35) {
@@ -271,6 +290,7 @@ fragment float4 roomFinalCompositeFragment(
     texture2d<float> bakedFirePass [[texture(2)]],
     texture2d<float> bakedWindowMask [[texture(3)]],
     texture2d<float> paperTexture [[texture(4)]],
+    texture2d<float> heroDogTex [[texture(5)]],
     constant RoomUniforms& u [[buffer(0)]]
 ) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
@@ -281,28 +301,27 @@ fragment float4 roomFinalCompositeFragment(
     float3 col = slowRoomCache.sample(s, texUV).rgb;
     float flicker = 0.86 + 0.14 * u.fireFlicker;
 
-    // 1. Live hearth fire pass (baked pass when loaded, otherwise warm hearth wash)
+    // 1. Live hearth fire pass (reconstructed with exact Cycles fire peak!)
     bool hasBakedFire = (bakedFirePass.get_width() > 4);
     if (hasBakedFire) {
-        float3 bakedFire = bakedFirePass.sample(s, texUV).rgb;
+        float3 bakedFire = bakedFirePass.sample(s, texUV).rgb * u.passPeaks.z;
         float3 fireColor = float3(2.243, 0.693, 0.088);
-        col += bakedFire * fireColor * (u.hearthFire * flicker * 1.25);
+        col += bakedFire * fireColor * (u.hearthFire * flicker * 1.05);
     } else {
-        float2 fireCenter = float2(0.193, 0.428);
+        float2 fireCenter = u.fireAnchorUV;
         float warmWash = exp(-length((uv - fireCenter) * float2(1.15, 1.40)) * 2.2) * u.hearthFire * flicker;
         col += float3(0.46, 0.185, 0.048) * warmWash * (1.0 - windowArchMask(uv));
     }
 
-    // 1B. Always render 4-tone posterized storybook flame licks + rising embers in the firebox (Fable §0 & §4)
+    // 1B. Always render 4-tone posterized storybook flame licks + rising embers at exact projected firebox UV
     if (u.hearthFire > 0.04) {
-        float2 fireOrigin = float2(0.195, 0.365);
+        float2 fireOrigin = u.fireAnchorUV;
         float2 fUV = (uv - fireOrigin) / float2(0.068, 0.145);
         if (abs(fUV.x) < 1.25 && fUV.y > -0.15 && fUV.y < 1.35) {
             float sway = sin(u.timeSeconds * 3.4 + fUV.y * 4.0) * 0.18 * max(0.0, fUV.y);
             float n = valueNoise(float2((fUV.x + sway) * 3.2, fUV.y * 3.8 - u.timeSeconds * 4.5));
             float teardrop = 1.0 - length(float2((fUV.x + sway) * (1.1 + fUV.y * 0.85), (fUV.y - 0.35) * 1.05));
             float flameVal = clamp(teardrop + (n - 0.45) * 0.45, 0.0, 1.0);
-            // Posterize to 4 painterly gouache flame tones
             float qFlame = floor(flameVal * 4.0) / 3.0;
             if (qFlame > 0.05) {
                 float3 flameCol = mix(float3(1.4, 0.24, 0.03), float3(2.4, 1.65, 0.55), qFlame);
@@ -313,35 +332,59 @@ fragment float4 roomFinalCompositeFragment(
         for (int e = 0; e < 6; ++e) {
             float ef = float(e);
             float phase = fract(u.timeSeconds * (0.18 + ef * 0.03) + ef * 0.37);
-            float ex = 0.16 + 0.07 * fract(sin(ef * 78.233) * 43758.545) + sin(phase * 6.28 + ef) * 0.015;
-            float ey = 0.37 + phase * 0.20;
+            float ex = fireOrigin.x - 0.035 + 0.07 * fract(sin(ef * 78.233) * 43758.545) + sin(phase * 6.28 + ef) * 0.014;
+            float ey = fireOrigin.y + phase * 0.20;
             float d = length((uv - float2(ex, ey)) * float2(1.0, 0.75));
             float ember = smoothstep(0.0038, 0.0012, d) * (1.0 - phase) * u.hearthFire;
             col += float3(2.2, 0.85, 0.18) * ember;
         }
     }
 
-    // 2. Two soft candle halos on mantel
+    // 2. Soft candle halos locked to exact projected mantel candlestick UVs
     if (u.candlelight > 0.05) {
-        float2 c1 = float2(0.135, 0.80);
-        float2 c2 = float2(0.285, 0.80);
         float cFlick = 0.93 + 0.07 * sin(u.timeSeconds * 5.2);
-        float halo = (exp(-length((uv - c1) * 16.0)) + exp(-length((uv - c2) * 16.0))) * u.candlelight * cFlick;
-        col += float3(1.15, 0.68, 0.22) * halo * 0.55;
+        float halo = (exp(-length((uv - u.candleLAnchorUV) * 18.0)) + exp(-length((uv - u.candleRAnchorUV) * 18.0))) * u.candlelight * cFlick;
+        col += float3(1.15, 0.68, 0.22) * halo * 0.52;
+    }
+
+    // 2B. Real-time volumetric sunbeam shafts + floating golden dust motes from gothic window
+    if (u.windowSun > 0.10) {
+        float2 toWin = uv - u.windowCenterUV;
+        // Diagonal sunbeam axis radiating down-left across the armchair and flagstones
+        float along = dot(toWin, float2(-0.62, -0.78));
+        float across = dot(toWin, float2(0.78, -0.62));
+        if (along > -0.08 && along < 0.75) {
+            float beamWidth = 0.16 + max(0.0, along) * 0.22;
+            float shafts = 0.55 + 0.45 * sin(across * 46.0 + 0.6);
+            float beamMask = smoothstep(beamWidth, 0.02, abs(across)) * smoothstep(-0.06, 0.08, along) * smoothstep(0.75, 0.15, along);
+            float3 beamCol = mix(float3(1.35, 0.84, 0.40), float3(1.08, 0.98, 0.84), clamp(u.windowSun, 0.0, 1.0));
+            col += beamCol * beamMask * shafts * u.windowSun * 0.14;
+
+            // Gentle drifting golden dust motes strictly inside the sunbeam
+            for (int m = 0; m < 10; ++m) {
+                float mf = float(m);
+                float mx = u.windowCenterUV.x - 0.06 - 0.34 * fract(sin(mf * 91.7) * 43758.5) + sin(u.timeSeconds * 0.28 + mf * 2.1) * 0.018;
+                float my = u.windowCenterUV.y - 0.04 - 0.42 * fract(cos(mf * 47.3) * 28461.2) + cos(u.timeSeconds * 0.22 + mf * 1.7) * 0.016;
+                float md = length((uv - float2(mx, my)) * float2(1.0, u.resolution.y / max(1.0, u.resolution.x)));
+                float mote = smoothstep(0.0032, 0.0008, md) * (0.45 + 0.55 * sin(u.timeSeconds * 1.1 + mf * 3.1));
+                col += beamCol * mote * beamMask * u.windowSun * 0.55;
+            }
+        }
     }
 
     // 3. Exterior snowy owl & precipitation clipped cleanly to window mask
     float wMask = (bakedWindowMask.get_width() > 4) ? bakedWindowMask.sample(s, texUV).r : windowArchMask(uv);
     if (wMask > 0.35 && u.owlVisibility > 0.01) {
-        float2 owlBody = (uv - float2(0.643, 0.578)) / float2(0.022, 0.044);
+        float2 owlP = u.owlAnchorUV;
+        float2 owlBody = (uv - owlP) / float2(0.022, 0.044);
         float headTurn = sin(u.timeSeconds * 0.45) * 0.0035;
-        float2 owlHead = (uv - float2(0.643 + headTurn, 0.628)) / float2(0.016, 0.018);
+        float2 owlHead = (uv - float2(owlP.x + headTurn, owlP.y + 0.050)) / float2(0.016, 0.018);
         float owlMask = max(smoothstep(1.05, 0.78, length(owlBody)), smoothstep(1.05, 0.76, length(owlHead)));
         if (owlMask > 0.05) {
             float3 owlWhite = float3(0.84, 0.82, 0.76) * (0.38 + 0.62 * max(u.exteriorSky, u.moonlight));
             float blink = step(0.04, fract(u.timeSeconds * 0.14));
-            float eL = smoothstep(0.0035, 0.0016, length(uv - float2(0.638 + headTurn, 0.631)));
-            float eR = smoothstep(0.0035, 0.0016, length(uv - float2(0.648 + headTurn, 0.631)));
+            float eL = smoothstep(0.0035, 0.0016, length(uv - float2(owlP.x - 0.005 + headTurn, owlP.y + 0.053)));
+            float eR = smoothstep(0.0035, 0.0016, length(uv - float2(owlP.x + 0.005 + headTurn, owlP.y + 0.053)));
             float3 owlCol = mix(owlWhite, float3(0.92, 0.54, 0.06), max(eL, eR) * blink);
             col = mix(col, owlCol, owlMask * u.owlVisibility * wMask);
         }
@@ -355,7 +398,39 @@ fragment float4 roomFinalCompositeFragment(
         col += precipCol * speck * wMask * 0.65;
     }
 
-    // 4. Premultiplied composite of live dog layer (zero dark edge fringing!)
+    // 4A. Sculpted Cycles Hero Spotted Dog Layer (5-layer grounding + live relighting + breathing!)
+    if (u.hasHeroDogSprite == 1 && heroDogTex.get_width() > 4) {
+        float2 localD = (uv - u.heroDogCenterUV) / max(u.heroDogSizeUV, float2(0.001)) + 0.5;
+        // Layer 1 & 2: Soft velvet cushion / rug contact shadow + belly AO directly beneath the dog
+        float2 shP = (localD - float2(0.50, 0.22)) / float2(0.42, 0.16);
+        float contactShadow = exp(-dot(shP, shP) * 1.45);
+        col *= (1.0 - 0.62 * contactShadow);
+
+        if (localD.x > 0.0 && localD.x < 1.0 && localD.y > 0.0 && localD.y < 1.0) {
+            // Subtle 0.35 Hz ribcage breathing expansion (>= 3 px on iPad!) + reactive ear perk
+            float breathWave = sin(u.dogBreathPhase) * 0.014 * smoothstep(0.18, 0.55, localD.y) * smoothstep(0.88, 0.45, localD.y);
+            float earPerk = u.dogAttention * 0.012 * smoothstep(0.60, 0.95, localD.y);
+            float2 animUV = float2(localD.x, clamp(1.0 - (localD.y - breathWave - earPerk), 0.0, 1.0));
+            float4 dogRGBA = heroDogTex.sample(s, animUV);
+            if (dogRGBA.a > 0.01) {
+                float3 dogAlbedo = dogRGBA.rgb / max(dogRGBA.a, 0.001);
+                // Live relighting: warm hearth firelight on left flank + cool window sky/moonlight on right flank + ambient
+                float fireSide = smoothstep(0.85, 0.15, localD.x);
+                float winSide = smoothstep(0.15, 0.85, localD.x);
+                float seatAO = smoothstep(0.08, 0.34, localD.y);
+                float3 ambientL = float3(0.24, 0.22, 0.20) * (0.45 + 0.55 * u.exteriorSky);
+                float3 fireL = float3(1.55, 0.62, 0.14) * (u.hearthFire * flicker) * (0.42 + 0.82 * fireSide);
+                float3 skyL = float3(0.58, 0.72, 1.05) * (u.exteriorSky * 0.68 + u.moonlight * 0.72) * (0.35 + 0.75 * winSide);
+                float3 sunL = float3(1.20, 0.94, 0.68) * (u.windowSun * 0.55) * winSide;
+                float3 relitDog = dogAlbedo * (ambientL + fireL + skyL + sunL) * mix(0.62, 1.0, seatAO);
+                // Warm velvet floor/cushion bounce glow on lower underside
+                relitDog += float3(0.16, 0.035, 0.025) * (1.0 - seatAO) * u.hearthFire * 0.45;
+                col = mix(col, relitDog, dogRGBA.a);
+            }
+        }
+    }
+
+    // 4B. Optional procedural gouache card layer (when enabled in Phase 0A diagnostics)
     float4 dogSample = dogLayer.sample(s, texUV);
     col = col * (1.0 - dogSample.a) + dogSample.rgb;
 

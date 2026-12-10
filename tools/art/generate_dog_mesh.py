@@ -72,6 +72,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--out", required=True)
     p.add_argument("--pose", choices=["standing", "loaf_chair", "sphinx"], default="standing")
     p.add_argument("--render-still", action="store_true")
+    p.add_argument("--sprite-out", default="", help="Optional path for neutral-lit RGBA hero sprite PNG")
     p.add_argument("--samples", type=int, default=48)
     return p.parse_args(argv)
 
@@ -336,6 +337,14 @@ def build_dog_geometry(spec: dict, pose: str, coat_png: Path) -> list[bpy.types.
     sub = body_obj.modifiers.new("Subsurf", "SUBSURF")
     sub.levels = 1
     sub.render_levels = 2
+    # Organic fur-fluff micro-displacement so silhouette breaks cleanly like real fur tufts (not plastic!)
+    fur_tex = bpy.data.textures.new("FurFluffTex", type="CLOUDS")
+    fur_tex.noise_scale = 0.045
+    fur_tex.noise_depth = 3
+    disp = body_obj.modifiers.new("FurFluff", "DISPLACE")
+    disp.texture = fur_tex
+    disp.strength = 0.011
+    disp.mid_level = 0.5
     body_obj.data.materials.append(coat_mat)
     created = [body_obj]
 
@@ -357,14 +366,32 @@ def build_dog_geometry(spec: dict, pose: str, coat_png: Path) -> list[bpy.types.
         ear_obj.data.materials.append(ear_mat)
         created.append(ear_obj)
 
-    # 3. Expressive Oversized Glossy Eyes (Fable §3: catchlight reads inside black mask!)
+    # 3. Expressive Oversized Glossy Eyes + Crisp Dark Nose Leather Pad
     for side, sgn in [("L", -1.0), ("R", 1.0)]:
         eye_pos = Vector((sgn * chest_w * 0.26, L * 0.565, base_z + head_lift + 0.012))
-        bpy.ops.mesh.primitive_uv_sphere_add(segments=20, ring_count=12, radius=0.0155, location=eye_pos)
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=20, ring_count=12, radius=0.0165, location=eye_pos)
         eye = bpy.context.active_object
         eye.name = f"Dog_Eye_{side}"
         eye.data.materials.append(eye_mat)
         created.append(eye)
+
+    # Distinct sculpted nose pad at tip of snout
+    nose_mat = bpy.data.materials.new("DogNoseMat")
+    nose_mat.use_nodes = True
+    nbsdf = nose_mat.node_tree.nodes.get("Principled BSDF")
+    nbsdf.inputs["Base Color"].default_value = (*spec["coat"]["noseColor"], 1.0)
+    nbsdf.inputs["Roughness"].default_value = 0.22
+    bpy.ops.mesh.primitive_uv_sphere_add(
+        segments=16,
+        ring_count=10,
+        radius=0.019,
+        location=Vector((0.0, L * 0.58 + muzzle_l * 1.02, base_z + head_lift - 0.028)),
+    )
+    nose_obj = bpy.context.active_object
+    nose_obj.name = "Dog_NosePad"
+    nose_obj.scale = (1.15, 0.85, 0.88)
+    nose_obj.data.materials.append(nose_mat)
+    created.append(nose_obj)
 
     # 4. Curled Plumed Tail with White Tip (Signature #5 likeness cue!)
     tail_base = Vector((0.0, -L * 0.50, base_z + 0.02))
@@ -434,46 +461,74 @@ def main() -> None:
     bpy.ops.export_scene.gltf(filepath=str(gltf_out), export_format="GLTF_SEPARATE")
     print(f"Exported fixed-topology canine mesh: {gltf_out} ({len(objs)} parts)")
 
-    if args.render_still:
+    if args.render_still or args.sprite_out:
         scene = bpy.context.scene
         scene.render.engine = "CYCLES"
         scene.render.resolution_x = 1024
         scene.render.resolution_y = 1024
         scene.cycles.samples = args.samples
         scene.cycles.use_denoising = True
+        try:
+            prefs = bpy.context.preferences.addons["cycles"].preferences
+            prefs.compute_device_type = "METAL"
+            prefs.get_devices()
+            gpu_ok = False
+            for d in prefs.devices:
+                if d.type == "METAL":
+                    d.use = True
+                    gpu_ok = True
+            scene.cycles.device = "GPU" if gpu_ok else "CPU"
+        except Exception:
+            scene.cycles.device = "CPU"
+
         scene.render.film_transparent = True
         scene.render.image_settings.file_format = "PNG"
         scene.render.image_settings.color_mode = "RGBA"
 
-        # 3/4 portrait studio camera + warm hearth key (left) & cool twilight rim (right)
+        # 3/4 portrait studio camera matching room armchair angle (-28 deg toward hearth/viewer)
         cam_d = bpy.data.cameras.new("DogStillCam")
-        cam_d.lens = 50.0
+        cam_d.lens = 48.0
         cam = bpy.data.objects.new("DogStillCam", cam_d)
         scene.collection.objects.link(cam)
-        cam.location = Vector((0.42, 0.92, 0.34))
+        cam.location = Vector((0.36, 0.88, 0.36))
         direction = Vector((0.0, 0.08, 0.16)) - cam.location
         cam.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
         scene.camera = cam
 
-        def add_key(name, loc, rgb, energy):
+        def add_key(name, loc, rgb, energy, size=0.8):
             ld = bpy.data.lights.new(name, type="AREA")
             ld.energy = energy
             ld.color = rgb
-            ld.size = 0.8
+            ld.size = size
             lo = bpy.data.objects.new(name, ld)
             scene.collection.objects.link(lo)
             lo.location = Vector(loc)
             lo.rotation_euler = (Vector((0, 0.08, 0.18)) - lo.location).to_track_quat("-Z", "Y").to_euler()
+            return lo
 
-        add_key("WarmHearthKey", (-0.85, 0.55, 0.65), (1.0, 0.62, 0.28), 45.0)
-        add_key("CoolWindowRim", (0.95, 0.40, 0.80), (0.45, 0.65, 1.0), 32.0)
-        add_key("EyeCatchlight", (0.20, 0.95, 0.55), (1.0, 0.92, 0.82), 14.0)
+        if args.render_still:
+            l1 = add_key("WarmHearthKey", (-0.85, 0.55, 0.65), (1.0, 0.62, 0.28), 45.0)
+            l2 = add_key("CoolWindowRim", (0.95, 0.40, 0.80), (0.45, 0.65, 1.0), 32.0)
+            l3 = add_key("EyeCatchlight", (0.20, 0.95, 0.55), (1.0, 0.92, 0.82), 14.0, size=0.25)
+            still_path = out_dir / f"{spec['id']}_{args.pose}_still.png"
+            scene.render.filepath = str(still_path)
+            bpy.ops.render.render(write_still=True)
+            strip_png_metadata(still_path)
+            print(f"Rendered canine likeness still: {still_path}")
+            for lo in (l1, l2, l3):
+                bpy.data.objects.remove(lo, do_unlink=True)
 
-        still_path = out_dir / f"{spec['id']}_{args.pose}_still.png"
-        scene.render.filepath = str(still_path)
-        bpy.ops.render.render(write_still=True)
-        strip_png_metadata(still_path)
-        print(f"Rendered canine likeness still: {still_path}")
+        if args.sprite_out:
+            # Neutral balanced soft studio lighting for live Metal hearth/sky relighting (zero double-tinting!)
+            add_key("NeutralSoftKey", (-0.65, 0.80, 0.85), (1.0, 0.99, 0.97), 42.0, size=1.4)
+            add_key("NeutralSoftFill", (0.85, 0.60, 0.75), (0.95, 0.97, 1.0), 32.0, size=1.4)
+            add_key("EyeSpecularDot", (0.18, 0.92, 0.54), (1.0, 0.98, 0.94), 18.0, size=0.14)
+            sprite_path = Path(args.sprite_out).resolve()
+            sprite_path.parent.mkdir(parents=True, exist_ok=True)
+            scene.render.filepath = str(sprite_path)
+            bpy.ops.render.render(write_still=True)
+            strip_png_metadata(sprite_path)
+            print(f"Rendered neutral relightable canine sprite: {sprite_path}")
 
 
 if __name__ == "__main__":

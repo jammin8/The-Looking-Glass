@@ -135,11 +135,11 @@ final class LocalWeatherService: NSObject {
 
 extension LocalWeatherService: CLLocationManagerDelegate {
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let status = manager.authorizationStatus
             if (status == .authorizedWhenInUse || status == .authorizedAlways), self.locationContinuation != nil {
-                manager.requestLocation()
+                self.locationManager.requestLocation()
             } else if status == .denied || status == .restricted {
                 self.locationContinuation?.resume(returning: nil)
                 self.locationContinuation = nil
