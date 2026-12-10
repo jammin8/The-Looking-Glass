@@ -35,7 +35,7 @@ final class PortraitViewController: UIViewController {
 
         canvasView.frame = view.bounds
         canvasView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        canvasView.contentScaleFactor = UIScreen.main.nativeScale
+        canvasView.contentScaleFactor = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2.0
         view.addSubview(canvasView)
 
         if let renderer = MetalPortraitRenderer() {
@@ -49,13 +49,18 @@ final class PortraitViewController: UIViewController {
         setupGestures()
         buildMaintenanceOverlay()
 
-        session.start()
+        session.start(screen: activeScreen)
         startDisplayLoop()
+    }
+
+    private var activeScreen: UIScreen? {
+        view.window?.windowScene?.screen
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let scale = view.window?.screen.nativeScale ?? UIScreen.main.nativeScale
+        let scale = activeScreen?.nativeScale ?? (traitCollection.displayScale > 0 ? traitCollection.displayScale : 2.0)
+        canvasView.contentScaleFactor = scale
         canvasView.metalLayer.contentsScale = scale
         canvasView.metalLayer.drawableSize = CGSize(
             width: view.bounds.width * scale,
@@ -64,7 +69,7 @@ final class PortraitViewController: UIViewController {
     }
 
     func handleSceneDidBecomeActive() {
-        session.handleDidBecomeActive()
+        session.handleDidBecomeActive(screen: activeScreen)
         displayLink?.isPaused = false
     }
 
@@ -87,7 +92,7 @@ final class PortraitViewController: UIViewController {
     }
 
     @objc private func onDisplayLink(_ link: CADisplayLink) {
-        let snapshot = session.stepIfNeeded()
+        let snapshot = session.stepIfNeeded(screen: activeScreen)
         let target = Float(max(6, min(30, snapshot.targetFPS)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: max(6, target - 2), maximum: target, preferred: target)
 

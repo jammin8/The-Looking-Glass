@@ -16,6 +16,10 @@ configs:
   Debug: debug
   Release: release
 
+configFiles:
+  Debug: Base.xcconfig
+  Release: Base.xcconfig
+
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -29,10 +33,6 @@ settings:
     CODE_SIGN_STYLE: Automatic
     CLANG_ENABLE_MODULES: YES
     ENABLE_USER_SCRIPT_SANDBOXING: YES
-    # Optional untracked Local.xcconfig supplies DEVELOPMENT_TEAM for real-device signing.
-  configFiles:
-    Debug: Base.xcconfig
-    Release: Base.xcconfig
 
 targets:
   LivingPortrait:

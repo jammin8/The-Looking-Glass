@@ -59,12 +59,12 @@ final class SensorManager: NSObject, @unchecked Sendable {
     }
 
     @MainActor
-    func updateDeviceMetrics() {
+    func updateDeviceMetrics(screen: UIScreen?) {
         let device = UIDevice.current
         device.isBatteryMonitoringEnabled = true
         let pluggedIn = (device.batteryState == .charging || device.batteryState == .full)
         let level = device.batteryLevel
-        let screenBright = Double(UIScreen.main.brightness)
+        let screenBright = Double(screen?.brightness ?? 0.5)
 
         stateLock.lock()
         _telemetry.isOnExternalPower = pluggedIn || device.batteryState == .unknown

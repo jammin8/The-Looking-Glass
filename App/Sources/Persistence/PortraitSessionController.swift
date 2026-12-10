@@ -85,8 +85,8 @@ final class PortraitSessionController {
         }
     }
 
-    func start() {
-        sensors.updateDeviceMetrics()
+    func start(screen: UIScreen?) {
+        sensors.updateDeviceMetrics(screen: screen)
         sensors.setTier(.tier1AmbientAndKnock)
         saveCheckpoint()
     }
@@ -95,10 +95,10 @@ final class PortraitSessionController {
         saveCheckpoint()
     }
 
-    func handleDidBecomeActive() {
+    func handleDidBecomeActive(screen: UIScreen?) {
         let now = effectiveWallClock()
         engine.reconcileAfterResume(wallClock: now, monotonicSeconds: monotonicSecondsNow())
-        sensors.updateDeviceMetrics()
+        sensors.updateDeviceMetrics(screen: screen)
     }
 
     func handleTouchTap(normalizedX: Double) {
@@ -117,12 +117,12 @@ final class PortraitSessionController {
         engine.triggerRareEventPreview(at: effectiveWallClock(), monotonicSeconds: monotonicSecondsNow())
     }
 
-    func stepIfNeeded() -> RenderSnapshot {
+    func stepIfNeeded(screen: UIScreen?) -> RenderSnapshot {
         let uptime = ProcessInfo.processInfo.systemUptime
         if uptime - lastTickUptime >= 0.5 {
             lastTickUptime = uptime
             engine.advance(wallClock: effectiveWallClock(), monotonicSeconds: monotonicSecondsNow())
-            sensors.updateDeviceMetrics()
+            sensors.updateDeviceMetrics(screen: screen)
 
             let mem = Self.residentMemoryMiB()
             if mem > memoryWatermarkMiB {
@@ -140,10 +140,10 @@ final class PortraitSessionController {
         let snap = engine.renderSnapshot(thermalLevel: thermal, isOnExternalPower: onPower)
 
         // Apply gentle brightness governance only when night dim window is active
-        if snap.lighting.isNightDimWindow {
+        if snap.lighting.isNightDimWindow, let screen {
             let desired = CGFloat(snap.lighting.displayBrightness)
-            if abs(UIScreen.main.brightness - desired) > 0.04 {
-                UIScreen.main.brightness = desired
+            if abs(screen.brightness - desired) > 0.04 {
+                screen.brightness = desired
             }
         }
 
