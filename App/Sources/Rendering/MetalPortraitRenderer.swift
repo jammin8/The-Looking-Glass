@@ -156,7 +156,7 @@ final class MetalPortraitRenderer {
     private var lastDrawableSize: CGSize = .zero
     private var loadedOrientationIsPortrait: Bool? = nil
 
-    var roomStyle: RoomStyleID = .enchantedStoneHearth {
+    var roomStyle: RoomStyleID = .candlelitWinterHall {
         didSet {
             if roomStyle != oldValue {
                 telemetry.activeRoomStyle = roomStyle

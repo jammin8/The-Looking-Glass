@@ -55,7 +55,7 @@ final class PortraitSessionController {
     private let memoryWatermarkMiB: Double = 360.0
     var onSoftRebuildRequested: (() -> Void)?
 
-    private static let roomStyleKey = "lg_selected_room_style"
+    private static let roomStyleKey = "lg_selected_room_style_v2"
     private static let orientationModeKey = "lg_orientation_mode"
     private static let nightDimKey = "lg_night_dim_enabled"
     private static let onboardingDoneKey = "lg_onboarding_done"
@@ -67,7 +67,7 @@ final class PortraitSessionController {
     init() {
         let defaults = UserDefaults.standard
         let savedStyle = defaults.string(forKey: Self.roomStyleKey).flatMap(RoomStyleID.init(rawValue:))
-        self.selectedRoomStyle = savedStyle ?? .enchantedStoneHearth
+        self.selectedRoomStyle = savedStyle ?? .candlelitWinterHall
         let savedOrient = defaults.string(forKey: Self.orientationModeKey).flatMap(FrameOrientationMode.init(rawValue:))
         self.orientationMode = savedOrient ?? .autoFollowDevice
         self.nightDimEnabled = defaults.object(forKey: Self.nightDimKey) as? Bool ?? true
