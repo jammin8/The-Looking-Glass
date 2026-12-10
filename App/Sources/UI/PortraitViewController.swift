@@ -216,7 +216,7 @@ final class PortraitViewController: UIViewController {
         tierSeg.addTarget(self, action: #selector(onTierChanged(_:)), for: .valueChanged)
         self.tierControl = tierSeg
 
-        let cardsSeg = UISegmentedControl(items: ["1.8k/dog", "3.0k/dog", "6.0k/dog"])
+        let cardsSeg = UISegmentedControl(items: ["Room Only", "1.8k/dog", "3.0k/dog"])
         cardsSeg.selectedSegmentIndex = 0
         cardsSeg.addTarget(self, action: #selector(onCardsChanged(_:)), for: .valueChanged)
         self.cardsControl = cardsSeg
@@ -274,7 +274,7 @@ final class PortraitViewController: UIViewController {
     }
 
     @objc private func onCardsChanged(_ sender: UISegmentedControl) {
-        let counts = [1800, 3000, 6000]
+        let counts = [0, 1800, 3000]
         renderer?.cardsPerDog = counts[min(sender.selectedSegmentIndex, counts.count - 1)]
         refreshDiagnosticsText()
     }
@@ -296,7 +296,7 @@ final class PortraitViewController: UIViewController {
         let renderMode = diag.renderer.usingBakedRoomTextures ? "Baked 2K Passes" : "Procedural Fallback"
         diagnosticsLabel?.text = """
         Canvas: \(Int(diag.renderer.drawableSize.width))x\(Int(diag.renderer.drawableSize.height)) (P3) | Mode: \(renderMode)
-        Frame: \(String(format: "%.2f", diag.renderer.rollingFrameMs)) ms | Target: \(diag.renderer.targetFPS) FPS | Cards: \(diag.renderer.activeCardCount)
+        Frame: CPU \(String(format: "%.2f", diag.renderer.rollingFrameMs))ms | GPU \(String(format: "%.2f", diag.renderer.rollingGPUMs))ms | Target: \(diag.renderer.targetFPS) FPS | Cards: \(diag.renderer.activeCardCount)
         RAM: \(String(format: "%.1f", diag.residentMemoryMiB)) MiB | Thermal: \(diag.thermalState) | Power: \(diag.sensor.isOnExternalPower ? "AC" : "Battery")
         Phase: \(diag.worldSnapshot.sky.dayPhase.rawValue) | Weather: \(diag.worldSnapshot.weather.kind.rawValue) (\(diag.weatherStatus))
         ScreenBright: \(String(format: "%.2f", diag.sensor.lastScreenBrightness)) | Cam: \(diag.sensor.cameraFormatSummary) | EXIF: \(evText)

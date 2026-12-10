@@ -36,6 +36,7 @@ struct MetalStrokeCardInstance {
 
 struct RendererTelemetry: Sendable {
     var rollingFrameMs: Double = 0
+    var rollingGPUMs: Double = 0
     var slowCacheRebuilds: Int = 0
     var dogPoseRebuilds: Int = 0
     var activeCardCount: Int = 0
@@ -73,6 +74,7 @@ final class MetalPortraitRenderer {
     private var bakedCandleTex: (any MTLTexture)?
     private var bakedWindowMaskTex: (any MTLTexture)?
     private var fallbackBlackTex: (any MTLTexture)?
+    private var paperToothTex: (any MTLTexture)?
 
     private var lastSlowLightKey: String = ""
     private var lastSlowBuildTime: CFTimeInterval = -1000
@@ -89,7 +91,9 @@ final class MetalPortraitRenderer {
         }
     }
 
-    var cardsPerDog: Int = 1800 {
+    /// Placeholder dot-cloud stress test is OFF by default so the room painting reads cleanly
+    /// until the real sculpted spotted-dog mesh lands (toggleable in Phase 0A diagnostics).
+    var cardsPerDog: Int = 0 {
         didSet { lastDogPoseBucket = -1 }
     }
 
@@ -110,13 +114,13 @@ final class MetalPortraitRenderer {
             let slowDesc = MTLRenderPipelineDescriptor()
             slowDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
             slowDesc.fragmentFunction = library.makeFunction(name: "roomSlowLightFragment")
-            slowDesc.colorAttachments[0].pixelFormat = .rgba16Float
+            slowDesc.colorAttachments[0].pixelFormat = .rg11b10Float
             self.slowRoomPipeline = try device.makeRenderPipelineState(descriptor: slowDesc)
 
             let bakedDesc = MTLRenderPipelineDescriptor()
             bakedDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
             bakedDesc.fragmentFunction = library.makeFunction(name: "roomBakedLightFragment")
-            bakedDesc.colorAttachments[0].pixelFormat = .rgba16Float
+            bakedDesc.colorAttachments[0].pixelFormat = .rg11b10Float
             self.bakedRoomPipeline = try device.makeRenderPipelineState(descriptor: bakedDesc)
 
             let dogDesc = MTLRenderPipelineDescriptor()
@@ -138,6 +142,7 @@ final class MetalPortraitRenderer {
         }
 
         self.fallbackBlackTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 255])
+        self.paperToothTex = Self.makeColdPressPaperTexture(device: device, size: 512)
         loadBakedRoomTexturesIfAvailable(for: roomStyle)
     }
 
@@ -312,9 +317,21 @@ final class MetalPortraitRenderer {
             enc.setFragmentTexture(dogResolve, index: 1)
             enc.setFragmentTexture(bakedFireTex ?? fallback, index: 2)
             enc.setFragmentTexture(bakedWindowMaskTex ?? fallback, index: 3)
+            enc.setFragmentTexture(paperToothTex ?? fallback, index: 4)
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
+        }
+
+        cmdBuf.addCompletedHandler { [weak self] completed in
+            let gpuMs = (completed.gpuEndTime - completed.gpuStartTime) * 1000.0
+            guard gpuMs > 0 && gpuMs < 500 else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.telemetry.rollingGPUMs = self.telemetry.rollingGPUMs == 0
+                    ? gpuMs
+                    : (self.telemetry.rollingGPUMs * 0.9 + gpuMs * 0.1)
+            }
         }
 
         cmdBuf.present(drawable)
@@ -334,7 +351,7 @@ final class MetalPortraitRenderer {
         let w = Int(size.width)
         let h = Int(size.height)
 
-        let slowDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
+        let slowDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg11b10Float, width: w, height: h, mipmapped: false)
         slowDesc.usage = [.renderTarget, .shaderRead]
         slowDesc.storageMode = .private
         slowRoomCache = device.makeTexture(descriptor: slowDesc)
@@ -367,6 +384,46 @@ final class MetalPortraitRenderer {
         desc.usage = .shaderRead
         guard let tex = device.makeTexture(descriptor: desc) else { return nil }
         tex.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: rgba, bytesPerRow: 4)
+        return tex
+    }
+
+    /// Generates a deterministic 512x512 seamless cold-pressed cotton paper height texture (Fable §0 & §4).
+    private static func makeColdPressPaperTexture(device: any MTLDevice, size: Int) -> (any MTLTexture)? {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: size, height: size, mipmapped: false)
+        desc.usage = .shaderRead
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+
+        var rng = SplitMix64(seed: 0x5041_5045_5235_3132)
+        // Base coarse grid (64x64) + fine tooth (512x512) for organic cold-press cotton grain
+        let coarseN = 64
+        var coarse = [Double](repeating: 0.5, count: coarseN * coarseN)
+        for i in 0..<coarse.count {
+            coarse[i] = rng.nextUnitDouble()
+        }
+
+        var pixels = [UInt8](repeating: 128, count: size * size)
+        let scale = Double(coarseN) / Double(size)
+        for y in 0..<size {
+            let cy = Double(y) * scale
+            let y0 = Int(cy) % coarseN
+            let y1 = (y0 + 1) % coarseN
+            let fy = cy - Double(Int(cy))
+            for x in 0..<size {
+                let cx = Double(x) * scale
+                let x0 = Int(cx) % coarseN
+                let x1 = (x0 + 1) % coarseN
+                let fx = cx - Double(Int(cx))
+                let a = coarse[y0 * coarseN + x0]
+                let b = coarse[y0 * coarseN + x1]
+                let c = coarse[y1 * coarseN + x0]
+                let d = coarse[y1 * coarseN + x1]
+                let smooth = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
+                let fiber = rng.nextUnitDouble() * 0.28
+                let val = max(0.0, min(1.0, smooth * 0.72 + fiber))
+                pixels[y * size + x] = UInt8((val * 255.0).rounded())
+            }
+        }
+        tex.replace(region: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0, withBytes: pixels, bytesPerRow: size)
         return tex
     }
 
