@@ -10,8 +10,12 @@ public enum FrameOrientationMode: String, Sendable, Codable, Equatable, CaseIter
 public enum RoomStyleID: String, Sendable, Codable, Equatable, CaseIterable {
     /// Warm carved limestone hearth, burgundy velvet wingback, walnut shelves, cool twilight lancet window.
     case enchantedStoneHearth
-    /// Airy cream lime-plaster cottage nook, honey oak, sunlit botanical window, cream sheepskin rug.
+    /// Vaulted mossy stone conservatory, climbing ivy, leaded gothic window, apothecary jars & cognac leather chair.
+    case botanicalConservatory
+    /// Airy cream lime-plaster cottage nook, honey oak, sunlit botanical window, sage floral chair & braided rug.
     case sunlitStorybookCottage
+    /// Soaring candlelit stone hall with winter evergreen pines, glowing leaded mullions, celestial fresco & velvet settee.
+    case candlelitWinterHall
 }
 
 public struct RoomDefinition: Sendable, Codable, Equatable, Identifiable {
@@ -53,13 +57,25 @@ public struct RoomDefinition: Sendable, Codable, Equatable, Identifiable {
             id: "stone-hearth",
             style: .enchantedStoneHearth,
             title: "Enchanted Stone Hearth",
-            subtitle: "Carved limestone fireplace, cream sheepskin rug, burgundy velvet wingback, and a tall leaded lancet window looking out over misty hills."
+            subtitle: "Carved limestone fireplace, Persian rug, crimson velvet wingback, walnut shelves, and tall leaded lancet window."
+        ),
+        RoomDefinition(
+            id: "botanical-conservatory",
+            style: .botanicalConservatory,
+            title: "Botanical Stone Conservatory",
+            subtitle: "Soaring vaulted mossy arches, climbing ivy, glowing leaded gothic window, glass terrariums, and cognac-leather chair."
         ),
         RoomDefinition(
             id: "sunlit-cottage",
             style: .sunlitStorybookCottage,
             title: "Sunlit Storybook Cottage",
-            subtitle: "Warm parchment plaster, honey oak boards, sunlit botanical window seat, and airy storybook warmth all day long."
+            subtitle: "Warm limewashed plaster, honey-oak beams, sunlit hollyhock casement window, sage floral chair, and braided wool rug."
+        ),
+        RoomDefinition(
+            id: "winter-hall",
+            style: .candlelitWinterHall,
+            title: "Candlelit Winter Hall",
+            subtitle: "Towering candlelit evergreen pines, soaring winter-lit gothic mullions, celestial stone fresco, and warm oak glow."
         )
     ]
 

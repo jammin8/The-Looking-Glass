@@ -189,7 +189,7 @@ final class OnboardingViewController: UIViewController {
             cfg.baseForegroundColor = inkUmber
             cfg.baseBackgroundColor = isSelected ? antiqueGold.withAlphaComponent(0.22) : UIColor.white.withAlphaComponent(0.45)
             cfg.titleAlignment = .leading
-            cfg.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
             btn.configuration = cfg
             btn.contentHorizontalAlignment = .leading
             btn.addAction(UIAction { [weak self] _ in

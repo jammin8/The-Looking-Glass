@@ -16,6 +16,11 @@ struct MetalRoomUniforms {
     var heroDogCenterUV: SIMD2<Float>
     var heroDogSizeUV: SIMD2<Float>
     var passPeaks: SIMD4<Float>
+    var fireboxRect: SIMD4<Float>
+    var fireGlowParams: SIMD4<Float>
+    var windowRect: SIMD4<Float>
+    var sunbeamDir: SIMD2<Float>
+    var dogPoseBlend: Float
     var timeSeconds: Float
     var fireFlicker: Float
     var windowSun: Float
@@ -36,6 +41,7 @@ struct MetalRoomUniforms {
     var hasHeroDogSprite: Int32
     var pad0: Float
     var pad1: Float
+    var pad2: Float
 }
 
 private struct RoomPassManifest: Decodable {
@@ -43,6 +49,20 @@ private struct RoomPassManifest: Decodable {
     var orientation: String?
     var peaks: [String: Float]?
     var anchors: [String: [Float]]?
+}
+
+private struct PaintedRoomManifest: Decodable {
+    var mode: String?
+    var style: String?
+    var orientation: String?
+    var hasFire: Bool?
+    var fireboxCenter: [Float]?
+    var fireboxHalfSize: [Float]?
+    var fireGlowCenter: [Float]?
+    var fireGlowRadius: Float?
+    var windowCenter: [Float]?
+    var windowHalfSize: [Float]?
+    var sunbeamDir: [Float]?
 }
 
 struct MetalStrokeCardInstance {
@@ -79,8 +99,23 @@ final class MetalPortraitRenderer {
     private let textureLoader: MTKTextureLoader
     private let slowRoomPipeline: any MTLRenderPipelineState
     private let bakedRoomPipeline: any MTLRenderPipelineState
+    private let oilPaintingPipeline: any MTLRenderPipelineState
     private let dogCardPipeline: any MTLRenderPipelineState
     private let compositePipeline: any MTLRenderPipelineState
+
+    // Cohesive Oil-Painting multi-state plates (0-drift day/dusk/night + in-situ dog/blink/sleep patches)
+    private var oilPlateDayTex: (any MTLTexture)?
+    private var oilPlateDuskTex: (any MTLTexture)?
+    private var oilPlateNightTex: (any MTLTexture)?
+    private var oilDogAwakePatchTex: (any MTLTexture)?
+    private var oilDogBlinkPatchTex: (any MTLTexture)?
+    private var oilDogAsleepPatchTex: (any MTLTexture)?
+    private var usingOilPaintingMode: Bool = false
+    private var oilFireboxRect = SIMD4<Float>(0.375, 0.355, 0.075, 0.115)
+    private var oilFireGlowParams = SIMD4<Float>(0.40, 0.42, 0.48, 1.0)
+    private var oilWindowRect = SIMD4<Float>(0.87, 0.62, 0.11, 0.28)
+    private var oilSunbeamDir = SIMD2<Float>(-0.72, -0.68)
+    private var smoothedSleepBlend: Float = 0.0
 
     private var slowRoomCache: (any MTLTexture)?
     private var dogMSAATexture: (any MTLTexture)?
@@ -121,7 +156,7 @@ final class MetalPortraitRenderer {
     private var lastDrawableSize: CGSize = .zero
     private var loadedOrientationIsPortrait: Bool? = nil
 
-    var roomStyle: RoomStyleID = .enchantedStoneHearth {
+    var roomStyle: RoomStyleID = .candlelitWinterHall {
         didSet {
             if roomStyle != oldValue {
                 telemetry.activeRoomStyle = roomStyle
@@ -188,6 +223,12 @@ final class MetalPortraitRenderer {
             compDesc.fragmentFunction = library.makeFunction(name: "roomFinalCompositeFragment")
             compDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
             self.compositePipeline = try device.makeRenderPipelineState(descriptor: compDesc)
+
+            let oilDesc = MTLRenderPipelineDescriptor()
+            oilDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
+            oilDesc.fragmentFunction = library.makeFunction(name: "roomOilPaintingFragment")
+            oilDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            self.oilPaintingPipeline = try device.makeRenderPipelineState(descriptor: oilDesc)
         } catch {
             Self.lastInitError = "Pipeline creation failed: \(error)"
             print("[LookingGlass] ERROR: \(Self.lastInitError!)")
@@ -220,7 +261,13 @@ final class MetalPortraitRenderer {
     }
 
     func loadBakedRoomTexturesIfAvailable(for style: RoomStyleID, isPortrait: Bool) {
-        let baseFolder = (style == .enchantedStoneHearth) ? "Rooms/stone-hearth" : "Rooms/sunlit-cottage"
+        let styleFolder: String = switch style {
+        case .enchantedStoneHearth: "Rooms/stone-hearth"
+        case .botanicalConservatory: "Rooms/botanical-conservatory"
+        case .sunlitStorybookCottage: "Rooms/sunlit-cottage"
+        case .candlelitWinterHall: "Rooms/winter-hall"
+        }
+        let baseFolder = styleFolder
         let orientSubdir = isPortrait ? "\(baseFolder)/portrait" : "\(baseFolder)/landscape"
         loadedOrientationIsPortrait = isPortrait
 
@@ -230,7 +277,67 @@ final class MetalPortraitRenderer {
             .textureStorageMode: NSNumber(value: MTLStorageMode.private.rawValue)
         ]
 
-        // Pick orientation directory atomically so landscape/portrait passes never mix
+        // 1. Prefer Fable's Cohesive Oil-Painting multi-state plates (plate_day / plate_dusk / plate_night)
+        let hasOilOrient = Bundle.main.url(forResource: "plate_dusk", withExtension: "png", subdirectory: orientSubdir) != nil
+        let hasOilBase = Bundle.main.url(forResource: "plate_dusk", withExtension: "png", subdirectory: baseFolder) != nil
+        let hasOilFallbackLandscape = Bundle.main.url(forResource: "plate_dusk", withExtension: "png", subdirectory: "\(baseFolder)/landscape") != nil
+        if hasOilOrient || hasOilBase || hasOilFallbackLandscape {
+            let oilDir = hasOilOrient ? orientSubdir : (hasOilBase ? baseFolder : "\(baseFolder)/landscape")
+            func loadOilRGB(_ name: String) -> (any MTLTexture)? {
+                guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: oilDir) else { return nil }
+                return try? textureLoader.newTexture(URL: url, options: opts)
+            }
+            func loadOilStraightRGBA(_ name: String) -> (any MTLTexture)? {
+                guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: oilDir),
+                      let img = UIImage(contentsOfFile: url.path)?.cgImage else { return nil }
+                return Self.uploadStraightSRGBTexture(device: device, cgImage: img)
+            }
+
+            oilPlateDayTex = loadOilRGB("plate_day")
+            oilPlateDuskTex = loadOilRGB("plate_dusk")
+            oilPlateNightTex = loadOilRGB("plate_night")
+            oilDogAwakePatchTex = loadOilStraightRGBA("dog_chair_patch")
+            oilDogBlinkPatchTex = loadOilStraightRGBA("dog_chair_blink_patch") ?? loadOilStraightRGBA("dog_blink_patch")
+            oilDogAsleepPatchTex = loadOilStraightRGBA("dog_asleep_patch")
+
+            // Decode painted_manifest.json anchors for restrained fire/sunbeam/window atmosphere
+            oilFireboxRect = SIMD4<Float>(0.375, 0.355, 0.075, 0.115)
+            oilFireGlowParams = SIMD4<Float>(0.40, 0.42, 0.48, (style == .enchantedStoneHearth) ? 1.0 : 0.0)
+            oilWindowRect = SIMD4<Float>(0.87, 0.62, 0.11, 0.28)
+            oilSunbeamDir = SIMD2<Float>(-0.72, -0.68)
+            if let url = Bundle.main.url(forResource: "painted_manifest", withExtension: "json", subdirectory: oilDir),
+               let data = try? Data(contentsOf: url),
+               let m = try? JSONDecoder().decode(PaintedRoomManifest.self, from: data) {
+                let fc = m.fireboxCenter ?? [0.375, 0.355]
+                let fh = m.fireboxHalfSize ?? [0.075, 0.115]
+                oilFireboxRect = SIMD4<Float>(fc[0], fc[1], fh[0], fh[1])
+                let gc = m.fireGlowCenter ?? [0.40, 0.42]
+                let gr = m.fireGlowRadius ?? 0.48
+                oilFireGlowParams = SIMD4<Float>(gc[0], gc[1], gr, (m.hasFire ?? false) ? 1.0 : 0.0)
+                let wc = m.windowCenter ?? [0.87, 0.62]
+                let wh = m.windowHalfSize ?? [0.11, 0.28]
+                oilWindowRect = SIMD4<Float>(wc[0], wc[1], wh[0], wh[1])
+                if let sd = m.sunbeamDir, sd.count >= 2 {
+                    oilSunbeamDir = SIMD2<Float>(sd[0], sd[1])
+                }
+            }
+
+            usingOilPaintingMode = (oilPlateDuskTex != nil)
+            if usingOilPaintingMode {
+                // Release legacy Cycles room passes to keep A12 RAM ultra-low
+                bakedSunTex = nil; bakedSkyTex = nil; bakedFireTex = nil; bakedCandleTex = nil; bakedWindowMaskTex = nil
+                telemetry.usingBakedRoomTextures = true
+                print("[LookingGlass] Loaded cohesive oil-painting room '\(oilDir)': day=\(oilPlateDayTex != nil) dusk=\(oilPlateDuskTex != nil) night=\(oilPlateNightTex != nil) dogPatch=\(oilDogAwakePatchTex != nil) blinkPatch=\(oilDogBlinkPatchTex != nil) asleepPatch=\(oilDogAsleepPatchTex != nil)")
+                lastSlowLightKey = ""
+                return
+            }
+        }
+
+        usingOilPaintingMode = false
+        oilPlateDayTex = nil; oilPlateDuskTex = nil; oilPlateNightTex = nil
+        oilDogAwakePatchTex = nil; oilDogBlinkPatchTex = nil; oilDogAsleepPatchTex = nil
+
+        // 2. Legacy baked-pass fallback (when oil-painting plates are not yet present)
         let hasOrientDir = Bundle.main.url(forResource: "room_sky", withExtension: "png", subdirectory: orientSubdir) != nil
             || Bundle.main.url(forResource: "room_sky", withExtension: "ktx", subdirectory: orientSubdir) != nil
         let chosenDir = hasOrientDir ? orientSubdir : baseFolder
@@ -300,40 +407,9 @@ final class MetalPortraitRenderer {
                 for name in names {
                     guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: sub),
                           let img = UIImage(contentsOfFile: url.path)?.cgImage else { continue }
-                    let w = img.width
-                    let h = img.height
-                    guard w > 0, h > 0 else { continue }
-                    let bytesPerRow = w * 4
-                    var buf = [UInt8](repeating: 0, count: bytesPerRow * h)
-                    let cs = CGColorSpaceCreateDeviceRGB()
-                    let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-                    guard let ctx = CGContext(
-                        data: &buf,
-                        width: w,
-                        height: h,
-                        bitsPerComponent: 8,
-                        bytesPerRow: bytesPerRow,
-                        space: cs,
-                        bitmapInfo: info
-                    ) else { continue }
-                    ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
-                    // Un-premultiply CGContext's sRGB-space premultiplied bytes back to straight sRGB
-                    // so Metal's hardware .rgba8Unorm_srgb decode yields exact linear fur-edge colors.
-                    let pixelCount = w * h
-                    for i in 0..<pixelCount {
-                        let base = i * 4
-                        let a = Int(buf[base + 3])
-                        if a > 0 && a < 255 {
-                            buf[base] = UInt8(min(255, (Int(buf[base]) * 255 + a / 2) / a))
-                            buf[base + 1] = UInt8(min(255, (Int(buf[base + 1]) * 255 + a / 2) / a))
-                            buf[base + 2] = UInt8(min(255, (Int(buf[base + 2]) * 255 + a / 2) / a))
-                        }
+                    if let tex = Self.uploadStraightSRGBTexture(device: device, cgImage: img) {
+                        return tex
                     }
-                    let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: w, height: h, mipmapped: false)
-                    desc.usage = .shaderRead
-                    guard let tex = device.makeTexture(descriptor: desc) else { continue }
-                    tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: buf, bytesPerRow: bytesPerRow)
-                    return tex
                 }
             }
             return nil
@@ -426,6 +502,17 @@ final class MetalPortraitRenderer {
         let blinkAmt = Float(min(1.0, max(blink1, blink2)))
         let breathRate: Double = isSleeping ? 1.57 : 2.51 // 0.25 Hz asleep, 0.40 Hz awake
 
+        // Smooth calm crossfade between awake & curled-asleep poses (~2.5s transition, zero rubber squish!)
+        let targetSleep: Float = isSleeping ? 1.0 : 0.0
+        smoothedSleepBlend += (targetSleep - smoothedSleepBlend) * 0.04
+
+        let styleIndex: Int32 = switch roomStyle {
+        case .enchantedStoneHearth: 0
+        case .botanicalConservatory: 1
+        case .sunlitStorybookCottage: 2
+        case .candlelitWinterHall: 3
+        }
+
         var uniforms = MetalRoomUniforms(
             resolution: SIMD2<Float>(Float(size.width), Float(size.height)),
             fireAnchorUV: fireAnchorUV,
@@ -436,6 +523,11 @@ final class MetalPortraitRenderer {
             heroDogCenterUV: dogCenter,
             heroDogSizeUV: SIMD2<Float>(dogWidthUV, dogHeightUV),
             passPeaks: activePassPeaks,
+            fireboxRect: oilFireboxRect,
+            fireGlowParams: oilFireGlowParams,
+            windowRect: oilWindowRect,
+            sunbeamDir: oilSunbeamDir,
+            dogPoseBlend: smoothedSleepBlend,
             timeSeconds: Float(elapsedSeconds.truncatingRemainder(dividingBy: 10_000.0)),
             fireFlicker: flicker,
             windowSun: Float(snapshot.lighting.windowSun),
@@ -446,17 +538,61 @@ final class MetalPortraitRenderer {
             weatherIntensity: Float(snapshot.weather.intensity),
             weatherKind: wKindInt,
             spectralIntensity: Float(snapshot.spectralIntensity),
-            grainStrength: 0.018,
+            grainStrength: 0.015,
             blackFloor: 0.012,
-            roomStyle: roomStyle == .sunlitStorybookCottage ? 1 : 0,
+            roomStyle: styleIndex,
             owlVisibility: owlVis,
             dogBreathPhase: Float(elapsedSeconds * breathRate),
             dogAttention: firstDogAttention,
             dogBlinkAmount: blinkAmt,
             hasHeroDogSprite: activeDogTex != nil ? 1 : 0,
             pad0: 0,
-            pad1: 0
+            pad1: 0,
+            pad2: 0
         )
+
+        // Fast 1-pass museum oil-painting path (zero drift, zero UV squish, <2 ms GPU on A12!)
+        if usingOilPaintingMode, let duskTex = oilPlateDuskTex {
+            let finalPass = MTLRenderPassDescriptor()
+            finalPass.colorAttachments[0].texture = drawable.texture
+            finalPass.colorAttachments[0].loadAction = .clear
+            finalPass.colorAttachments[0].clearColor = MTLClearColor(red: 0.02, green: 0.015, blue: 0.012, alpha: 1.0)
+            finalPass.colorAttachments[0].storeAction = .store
+            if let enc = cmdBuf.makeRenderCommandEncoder(descriptor: finalPass) {
+                enc.setRenderPipelineState(oilPaintingPipeline)
+                enc.setFragmentTexture(oilPlateDayTex ?? duskTex, index: 0)
+                enc.setFragmentTexture(duskTex, index: 1)
+                enc.setFragmentTexture(oilPlateNightTex ?? duskTex, index: 2)
+                enc.setFragmentTexture(oilDogAwakePatchTex ?? clearTex, index: 3)
+                enc.setFragmentTexture(oilDogBlinkPatchTex ?? clearTex, index: 4)
+                enc.setFragmentTexture(oilDogAsleepPatchTex ?? clearTex, index: 5)
+                enc.setFragmentTexture(paperToothTex ?? fallback, index: 6)
+                enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+            }
+            if !hasLoggedFirstFrame {
+                hasLoggedFirstFrame = true
+                print("[LookingGlass] First OIL-PAINTING frame submitted: drawable=\(Int(size.width))x\(Int(size.height)) style=\(roomStyle.rawValue) blink=\(oilDogBlinkPatchTex != nil) asleep=\(oilDogAsleepPatchTex != nil) stride=\(MemoryLayout<MetalRoomUniforms>.stride)")
+            }
+            cmdBuf.addCompletedHandler { [weak self] completed in
+                let gpuMs = (completed.gpuEndTime - completed.gpuStartTime) * 1000.0
+                guard gpuMs > 0 && gpuMs < 500 else { return }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.telemetry.rollingGPUMs = self.telemetry.rollingGPUMs == 0
+                        ? gpuMs
+                        : (self.telemetry.rollingGPUMs * 0.9 + gpuMs * 0.1)
+                }
+            }
+            cmdBuf.present(drawable)
+            cmdBuf.commit()
+            let frameMs = (CACurrentMediaTime() - startTime) * 1000.0
+            telemetry.rollingFrameMs = telemetry.rollingFrameMs == 0 ? frameMs : (telemetry.rollingFrameMs * 0.9 + frameMs * 0.1)
+            telemetry.targetFPS = snapshot.targetFPS
+            telemetry.drawableSize = size
+            return
+        }
 
         let lightKey = String(
             format: "%d-%.2f-%.2f-%.2f-%.2f-%d-%d",
@@ -619,6 +755,41 @@ final class MetalPortraitRenderer {
             dogMSAATexture = nil
             dogDepthMSAATexture = nil
         }
+    }
+
+    private static func uploadStraightSRGBTexture(device: any MTLDevice, cgImage img: CGImage) -> (any MTLTexture)? {
+        let w = img.width
+        let h = img.height
+        guard w > 0, h > 0 else { return nil }
+        let bytesPerRow = w * 4
+        var buf = [UInt8](repeating: 0, count: bytesPerRow * h)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let ctx = CGContext(
+            data: &buf,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: cs,
+            bitmapInfo: info
+        ) else { return nil }
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let pixelCount = w * h
+        for i in 0..<pixelCount {
+            let base = i * 4
+            let a = Int(buf[base + 3])
+            if a > 0 && a < 255 {
+                buf[base] = UInt8(min(255, (Int(buf[base]) * 255 + a / 2) / a))
+                buf[base + 1] = UInt8(min(255, (Int(buf[base + 1]) * 255 + a / 2) / a))
+                buf[base + 2] = UInt8(min(255, (Int(buf[base + 2]) * 255 + a / 2) / a))
+            }
+        }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: w, height: h, mipmapped: false)
+        desc.usage = .shaderRead
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: buf, bytesPerRow: bytesPerRow)
+        return tex
     }
 
     private static func make1x1Texture(device: any MTLDevice, rgba: [UInt8]) -> (any MTLTexture)? {

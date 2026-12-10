@@ -13,6 +13,11 @@ struct RoomUniforms {
     float2 heroDogCenterUV;
     float2 heroDogSizeUV;
     float4 passPeaks;     // (sun, sky, fire, candle) physical Cycles EXR peaks from pass_manifest.json
+    float4 fireboxRect;   // (centerX, centerY, halfW, halfH) for oil-painting hearth flames
+    float4 fireGlowParams;// (centerX, centerY, radius, hasFire 0/1) for ±5% warm firelight flicker
+    float4 windowRect;    // (centerX, centerY, halfW, halfH) for oil-painting exterior weather & sunbeam
+    float2 sunbeamDir;    // Normalized diagonal sunbeam direction from window
+    float dogPoseBlend;   // 0.0 awake -> 1.0 asleep calm painterly crossfade
     float timeSeconds;
     float fireFlicker;
     float windowSun;
@@ -25,14 +30,15 @@ struct RoomUniforms {
     float spectralIntensity;
     float grainStrength;
     float blackFloor;     // Clamped warm Ink Umber shadow floor (docs/art-bible.md §2.8)
-    int roomStyle;        // 0 = Enchanted Stone Hearth, 1 = Sunlit Storybook Cottage
+    int roomStyle;        // 0 Stone Hearth, 1 Botanical Conservatory, 2 Sunlit Cottage, 3 Winter Hall
     float owlVisibility;  // 0.0...1.0 occasional snowy owl perched on exterior sill
-    float dogBreathPhase; // Continuous radians for 0.35 Hz flank breathing
-    float dogAttention;   // 0.0...1.0 reactive ear-perk/curiosity from touch/knock/presence
-    float dogBlinkAmount; // 0.0 open ... 1.0 closed ("on twos" blink)
-    int hasHeroDogSprite; // 1 when sculpted Cycles spotted-dog sprite is bundled
+    float dogBreathPhase; // Kept for layout stability (zero UV-squish applied!)
+    float dogAttention;   // 0.0...1.0 subtle highlight lift on tap/presence
+    float dogBlinkAmount; // 0.0 open ... 1.0 closed (120 ms pixel-locked painted blink!)
+    int hasHeroDogSprite; // 1 when companion overlay/patch is loaded
     float pad0;
     float pad1;
+    float pad2;           // Explicit 224-byte (14 x 16) alignment
 };
 
 struct StrokeCardInstance {
@@ -415,12 +421,8 @@ fragment float4 roomFinalCompositeFragment(
         col *= (1.0 - 0.58 * contactShadow);
 
         if (localD.x > 0.0 && localD.x < 1.0 && localD.y > 0.0 && localD.y < 1.0) {
-            // Irregular organic ribcage breathing (1.5-2% swell, head lagging gently) + occasional subtle ear perk
-            float breathSig = sin(u.dogBreathPhase) + 0.22 * sin(u.dogBreathPhase * 0.43 + 1.1);
-            float ribMask = smoothstep(0.16, 0.46, localD.y) * invSmoothstep(0.42, 0.76, localD.y);
-            float headLag = sin(u.dogBreathPhase - 0.55) * 0.0035 * smoothstep(0.58, 0.85, localD.y);
-            float earPerk = u.dogAttention * 0.009 * smoothstep(0.68, 0.96, localD.y);
-            float2 animUV = float2(localD.x, clamp(1.0 - (localD.y - breathSig * 0.011 * ribMask - headLag - earPerk), 0.0, 1.0));
+            // Pure museum-grade stillness (ZERO video-game rubber UV-squish!) — only real painted blink + gentle lighting!
+            float2 animUV = float2(localD.x, clamp(1.0 - localD.y, 0.0, 1.0));
             float4 dogRGBA = heroDogTex.sample(s, animUV);
             if (u.dogBlinkAmount > 0.01 && heroDogBlinkTex.get_width() > 4) {
                 float4 blinkRGBA = heroDogBlinkTex.sample(s, animUV);
@@ -491,6 +493,169 @@ fragment float4 roomFinalCompositeFragment(
     col *= mix(1.0 - u.grainStrength, 1.0 + u.grainStrength * 0.75, paperHeight);
 
     // 8. Proper sRGB/Display-P3 transfer encode BEFORE final 8-bit gradient dither!
+    float3 encoded = linearToSRGB(clamp(col, 0.0, 1.0));
+    float dither = (hash21(uv * u.resolution) - 0.5) * (1.0 / 255.0);
+    return float4(clamp(encoded + dither, 0.0, 1.0), 1.0);
+}
+
+// MARK: - Pass 4: Cohesive Museum Oil-Painting Renderer (Fable 5.2 Blueprint — Zero Drift, Zero UV Squish!)
+
+fragment float4 roomOilPaintingFragment(
+    FullscreenVertexOut in [[stage_in]],
+    texture2d<float> plateDay [[texture(0)]],
+    texture2d<float> plateDusk [[texture(1)]],
+    texture2d<float> plateNight [[texture(2)]],
+    texture2d<float> dogAwakePatch [[texture(3)]],
+    texture2d<float> dogBlinkPatch [[texture(4)]],
+    texture2d<float> dogAsleepPatch [[texture(5)]],
+    texture2d<float> paperTexture [[texture(6)]],
+    constant RoomUniforms& u [[buffer(0)]]
+) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    constexpr sampler tileS(filter::linear, address::repeat);
+    float2 uv = in.uv;
+    float2 texUV = float2(uv.x, 1.0 - uv.y);
+
+    // 1. Continuous 0-drift Display-P3 linear crossfade across Day <-> Dusk <-> Night plates
+    float3 dayCol = plateDay.sample(s, texUV).rgb;
+    float3 duskCol = plateDusk.sample(s, texUV).rgb;
+    float3 nightCol = plateNight.sample(s, texUV).rgb;
+
+    float daylight = clamp(u.windowSun * 0.65 + u.exteriorSky * 0.55, 0.0, 1.0);
+    float nightness = clamp(1.0 - daylight * 1.45, 0.0, 1.0);
+    float duskPeak = clamp(1.0 - abs(daylight - 0.42) * 2.2, 0.0, 1.0);
+
+    float wDay = smoothstep(0.35, 0.88, daylight);
+    float wNight = smoothstep(0.45, 0.95, nightness);
+    float wDusk = max(0.08, duskPeak * (1.0 - 0.45 * wDay) * (1.0 - 0.45 * wNight));
+    float wSum = max(0.001, wDay + wDusk + wNight);
+
+    float3 col = (dayCol * wDay + duskCol * wDusk + nightCol * wNight) / wSum;
+
+    // 2. Pixel-locked In-Situ Dog Patch + 120 ms Painted Blink + Calm Sleep Crossfade (ZERO UV Squish!)
+    float3 dogLightingRatio = (dayCol * wDay + duskCol * wDusk + nightCol * wNight) / max(wSum * max(duskCol, float3(0.04)), float3(0.04));
+    dogLightingRatio = clamp(dogLightingRatio, float3(0.32), float3(1.28));
+    float awakeWeight = 1.0 - clamp(u.dogPoseBlend, 0.0, 1.0);
+
+    if (dogAwakePatch.get_width() > 4) {
+        float4 awakeS = dogAwakePatch.sample(s, texUV);
+        if (u.dogBlinkAmount > 0.005 && dogBlinkPatch.get_width() > 4) {
+            float4 blinkS = dogBlinkPatch.sample(s, texUV);
+            awakeS = mix(awakeS, blinkS, clamp(u.dogBlinkAmount, 0.0, 1.0));
+        }
+        if (awakeS.a * awakeWeight > 0.005) {
+            float3 litPatch = awakeS.rgb * mix(float3(1.0), dogLightingRatio, 0.72);
+            col = mix(col, litPatch, awakeS.a * awakeWeight);
+        }
+    } else if (u.dogBlinkAmount > 0.005 && dogBlinkPatch.get_width() > 4 && awakeWeight > 0.01) {
+        // Direct eye-blink patch when the awake dog is already painted in-situ inside the master plates
+        float4 blinkS = dogBlinkPatch.sample(s, texUV);
+        if (blinkS.a > 0.005) {
+            float3 litBlink = blinkS.rgb * mix(float3(1.0), dogLightingRatio, 0.72);
+            col = mix(col, litBlink, blinkS.a * clamp(u.dogBlinkAmount, 0.0, 1.0) * awakeWeight);
+        }
+    }
+    if (u.dogPoseBlend > 0.005 && dogAsleepPatch.get_width() > 4) {
+        float4 asleepS = dogAsleepPatch.sample(s, texUV);
+        if (asleepS.a > 0.005) {
+            float3 litAsleep = asleepS.rgb * mix(float3(1.0), dogLightingRatio, 0.72);
+            col = mix(col, litAsleep, asleepS.a * clamp(u.dogPoseBlend, 0.0, 1.0));
+        }
+    }
+
+    // 3. Fable's restrained live hearth firelight: low-frequency ±5% warm breathing glow over hearth, rug & dog!
+    float slowOctave = 0.55 * sin(u.timeSeconds * 2.1) + 0.45 * sin(u.timeSeconds * 4.7 + 1.3);
+    float warmPulse = 1.0 + slowOctave * 0.055 * u.hearthFire;
+    float2 glowCenter = u.fireGlowParams.xy;
+    float glowRadius = max(0.12, u.fireGlowParams.z);
+    float glowDist = length((uv - glowCenter) / float2(glowRadius, glowRadius * 1.15));
+    float fireFalloff = exp(-glowDist * glowDist * 1.55);
+    col *= mix(float3(1.0), float3(warmPulse, 1.0 + (warmPulse - 1.0) * 0.65, 1.0 + (warmPulse - 1.0) * 0.25), fireFalloff);
+
+    // 4. Subtle 12 fps painterly flame shimmer + rare rising sparks strictly inside the firebox opening
+    if (u.fireGlowParams.w > 0.5 && u.hearthFire > 0.06) {
+        float qTime = floor(u.timeSeconds * 12.0) / 12.0; // Quantized 12 fps storybook brushwork!
+        float2 fbCenter = u.fireboxRect.xy;
+        float2 fbHalf = max(u.fireboxRect.zw, float2(0.01));
+        float2 fUV = (uv - fbCenter) / fbHalf;
+        if (abs(fUV.x) < 1.15 && abs(fUV.y) < 1.25) {
+            float boxMask = invSmoothstep(0.65, 1.12, abs(fUV.x)) * invSmoothstep(0.75, 1.20, abs(fUV.y));
+            float sway = sin(qTime * 3.8 + fUV.y * 3.5) * 0.16 * max(0.0, fUV.y + 0.5);
+            float n = valueNoise(float2((fUV.x + sway) * 3.4, (fUV.y + 0.4) * 3.6 - qTime * 4.2));
+            float tongue = clamp(1.0 - length(float2((fUV.x + sway) * 1.35, (fUV.y + 0.18) * 1.05)) + (n - 0.48) * 0.42, 0.0, 1.0);
+            float qTongue = floor(tongue * 4.0) / 3.0;
+            float3 flameTint = mix(float3(0.85, 0.22, 0.03), float3(1.35, 0.88, 0.28), qTongue);
+            col += flameTint * qTongue * boxMask * u.hearthFire * 0.26;
+        }
+        // 3 delicate slow-rising ember sparks inside the hearth
+        for (int e = 0; e < 3; ++e) {
+            float ef = float(e);
+            float phase = fract(u.timeSeconds * (0.14 + ef * 0.035) + ef * 0.41);
+            float ex = fbCenter.x + (fract(sin(ef * 91.3) * 43758.5) - 0.5) * fbHalf.x * 1.1 + sin(phase * 6.28 + ef) * 0.008;
+            float ey = fbCenter.y - fbHalf.y * 0.35 + phase * fbHalf.y * 1.55;
+            float d = length((uv - float2(ex, ey)) * float2(1.0, u.resolution.y / max(1.0, u.resolution.x)));
+            float spark = invSmoothstep(0.0009, 0.0030, d) * (1.0 - phase) * smoothstep(0.0, 0.15, phase);
+            col += float3(1.65, 0.72, 0.16) * spark * u.hearthFire * 0.75;
+        }
+    }
+
+    // 5. Restrained 6% volumetric afternoon sunbeam + gentle dust motes from window
+    if (u.windowSun > 0.14) {
+        float2 winC = u.windowRect.xy;
+        float2 toWin = uv - winC;
+        float2 dir = normalize(u.sunbeamDir);
+        float2 perp = float2(-dir.y, dir.x);
+        float along = dot(toWin, dir);
+        float across = dot(toWin, perp);
+        if (along > -0.05 && along < 0.72) {
+            float beamW = 0.14 + max(0.0, along) * 0.20;
+            float shafts = 0.62 + 0.38 * sin(across * 40.0 + 0.5);
+            float bMask = invSmoothstep(0.02, beamW, abs(across)) * smoothstep(-0.04, 0.08, along) * invSmoothstep(0.18, 0.72, along);
+            float3 sunTint = mix(float3(1.25, 0.86, 0.48), float3(1.06, 0.98, 0.86), clamp(u.windowSun, 0.0, 1.0));
+            col += sunTint * bMask * shafts * u.windowSun * 0.055;
+
+            for (int m = 0; m < 12; ++m) {
+                float mf = float(m);
+                float ma = 0.06 + 0.52 * fract(sin(mf * 73.1) * 43758.5);
+                float mp = (fract(cos(mf * 39.7) * 28461.2) - 0.5) * 0.22;
+                float2 mPos = winC + dir * ma + perp * mp + float2(sin(u.timeSeconds * 0.19 + mf * 2.1), cos(u.timeSeconds * 0.15 + mf * 1.7)) * 0.012;
+                float md = length((uv - mPos) * float2(1.0, u.resolution.y / max(1.0, u.resolution.x)));
+                float mote = invSmoothstep(0.0006, 0.0024, md) * (0.35 + 0.65 * sin(u.timeSeconds * 0.75 + mf * 3.1));
+                col += sunTint * mote * bMask * u.windowSun * 0.32;
+            }
+        }
+    }
+
+    // 6. Gentle precipitation softly masked to the window bay
+    if (u.weatherIntensity > 0.08 && (u.weatherKind == 2 || u.weatherKind == 3)) {
+        float2 winRel = abs(uv - u.windowRect.xy) / max(u.windowRect.zw, float2(0.01));
+        float wMask = invSmoothstep(0.75, 1.05, winRel.x) * invSmoothstep(0.75, 1.05, winRel.y);
+        if (wMask > 0.02) {
+            float fallSpeed = (u.weatherKind == 3) ? 0.10 : 0.68;
+            float2 pGrid = uv * float2(42.0, 32.0) + float2(sin(u.timeSeconds * 0.5) * 0.4, u.timeSeconds * fallSpeed * 10.0);
+            float speck = smoothstep(0.93 - 0.06 * u.weatherIntensity, 0.99, valueNoise(pGrid));
+            float3 precipCol = (u.weatherKind == 3) ? float3(0.88, 0.92, 0.98) : float3(0.55, 0.66, 0.80);
+            col += precipCol * speck * wMask * 0.40;
+        }
+    }
+
+    // 7. Rare Luminous Apparition (gentle golden-verdigris painted wisp)
+    if (u.spectralIntensity > 0.001) {
+        float2 wispCenter = float2(0.62 + 0.04 * sin(u.timeSeconds * 0.35), 0.56 + 0.025 * cos(u.timeSeconds * 0.42));
+        float wisp = exp(-length((uv - wispCenter) * float2(3.4, 2.6))) * u.spectralIntensity;
+        float shimmer = 0.72 + 0.28 * valueNoise(uv * 20.0 + float2(u.timeSeconds * 0.35, -u.timeSeconds * 0.25));
+        float3 apparitionCol = mix(float3(0.212, 0.651, 0.462), float3(1.00, 0.745, 0.254), smoothstep(0.2, 0.85, wisp * shimmer));
+        col += apparitionCol * wisp * shimmer * 0.65;
+    }
+
+    // 8. One shared unifying fine-linen canvas grain + gentle gallery vignette + exact sRGB encode + dither
+    float vig = invSmoothstep(0.56, 1.32, length((uv - 0.5) * float2(1.18, 1.04)));
+    col *= mix(0.82, 1.0, vig);
+
+    float2 paperUV = (uv * u.resolution) / 512.0;
+    float paperHeight = paperTexture.sample(tileS, paperUV).r;
+    col *= mix(1.0 - u.grainStrength * 0.65, 1.0 + u.grainStrength * 0.50, paperHeight);
+
     float3 encoded = linearToSRGB(clamp(col, 0.0, 1.0));
     float dither = (hash21(uv * u.resolution) - 0.5) * (1.0 / 255.0);
     return float4(clamp(encoded + dither, 0.0, 1.0), 1.0);
