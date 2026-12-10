@@ -1,0 +1,259 @@
+import Foundation
+import Testing
+@testable import PortraitCore
+
+@Suite("PortraitCore Deterministic Engine Tests")
+struct PortraitCoreTests {
+
+    @Test("Civil calendar round-trips leap years and epoch boundaries exactly")
+    func civilCalendarRoundTrip() {
+        let dates: [(Int, Int, Int)] = [
+            (1970, 1, 1),
+            (2000, 2, 29),
+            (2024, 2, 29),
+            (2026, 12, 9),
+            (2030, 7, 4),
+            (2100, 3, 1)
+        ]
+        for (y, m, d) in dates {
+            let days = CivilDate.daysFromCivil(year: y, month: m, day: d)
+            let rt = CivilDate.civilFromDays(days)
+            #expect(rt.year == y && rt.month == m && rt.day == d)
+        }
+        let winter = CivilDate(year: 2026, month: 12, day: 9)
+        #expect(winter.season(northernHemisphere: true) == .winter)
+        #expect(winter.season(northernHemisphere: false) == .summer)
+    }
+
+    @Test("ClockSanityGuard blocks 1970/2001 dead-battery clock resets and backward jumps")
+    func clockSanityGuardProtectsAlmanac() {
+        let checkpoint = PortraitTimestamp(unixSeconds: 1_796_860_800) // Dec 2026
+        var guardClock = ClockSanityGuard(initialCheckpoint: checkpoint, initialMonotonicSeconds: 100)
+
+        // Dead battery boots at 1970-01-01
+        let (resolved1, trusted1) = guardClock.resolve(
+            wallClock: PortraitTimestamp(unixSeconds: 0),
+            monotonicSeconds: 160
+        )
+        #expect(trusted1 == false)
+        #expect(resolved1.unixSeconds == checkpoint.unixSeconds + 60)
+
+        // Wall clock recovers later
+        let recovered = PortraitTimestamp(unixSeconds: checkpoint.unixSeconds + 120)
+        let (resolved2, trusted2) = guardClock.resolve(wallClock: recovered, monotonicSeconds: 220)
+        #expect(trusted2 == true)
+        #expect(resolved2 == recovered)
+    }
+
+    @Test("Almanac weather is stateless, coherent, and respects live Wi-Fi override TTL")
+    func weatherCoherenceAndLiveOverride() {
+        let almanac = Almanac(worldSeed: 42)
+        let t0 = PortraitTimestamp(unixSeconds: 1_767_225_600)
+        let wA = almanac.weather(at: t0)
+        let wB = almanac.weather(at: t0)
+        #expect(wA == wB)
+        #expect(wA.isLiveOverride == false)
+
+        let live = LiveWeatherSnapshot(condition: .snow, intensity: 0.85, fetchedAt: t0, ttlSeconds: 3600)
+        let wLive = almanac.weather(at: t0.adding(seconds: 600), liveOverride: live)
+        #expect(wLive.isLiveOverride == true)
+        #expect(wLive.kind == .snow)
+
+        let wExpired = almanac.weather(at: t0.adding(seconds: 7200), liveOverride: live)
+        #expect(wExpired.isLiveOverride == false)
+    }
+
+    @Test("Near-off overnight dim window reduces display brightness during 00:00–06:00")
+    func overnightDimWindow() {
+        let almanac = Almanac(worldSeed: 7, nightDim: .defaultOvernight)
+        let nightDate = CivilDate(year: 2026, month: 12, day: 9, hour: 2, minute: 30)
+        let noonDate = CivilDate(year: 2026, month: 12, day: 9, hour: 12, minute: 0)
+
+        let nightSky = OfflineAstronomy.evaluate(date: nightDate, location: .fictionalStorybookDefault)
+        let noonSky = OfflineAstronomy.evaluate(date: noonDate, location: .fictionalStorybookDefault)
+        let weather = WeatherState(kind: .clear, intensity: 0.1, cloudCover: 0.1, windStrength: 0.1, isLiveOverride: false)
+
+        let nightLight = almanac.lighting(date: nightDate, sky: nightSky, weather: weather)
+        let noonLight = almanac.lighting(date: noonDate, sky: noonSky, weather: weather)
+
+        #expect(nightLight.isNightDimWindow == true)
+        #expect(nightLight.displayBrightness <= 0.10)
+        #expect(noonLight.isNightDimWindow == false)
+        #expect(noonLight.displayBrightness > nightLight.displayBrightness)
+    }
+
+    @Test("Rare event opportunity windows enforce gaps, privacy-safe ledger, presence gating, and non-mutating preview")
+    func rareEventSchedulerInvariants() {
+        let scheduler = RareEventScheduler(worldSeed: 999)
+        var ledger = EventConsumptionLedger()
+
+        let w0 = scheduler.window(forBlock: 340)
+        let w1 = scheduler.window(forBlock: 341)
+        #expect(w1.startDayEpoch - w0.endDayEpoch >= 24)
+
+        // First night of window: sensors enabled, no presence -> does NOT fire yet
+        let firstNightDate = CivilDate(
+            timestamp: PortraitTimestamp(unixSeconds: w0.startDayEpoch * 86_400 + 21 * 3600)
+        )
+        let resNoPresence = scheduler.evaluate(
+            now: firstNightDate.toTimestamp(),
+            localDate: firstNightDate,
+            sensorsEnabled: true,
+            continuousPresenceSeconds: 30,
+            ledger: &ledger
+        )
+        #expect(resNoPresence == nil)
+        #expect(ledger.consumedWindowIDs.isEmpty)
+
+        // Developer preview does NOT mutate ledger
+        let preview = scheduler.makePreviewEvent(at: firstNightDate.toTimestamp())
+        #expect(preview.isPreview == true)
+        #expect(ledger.consumedWindowIDs.isEmpty)
+
+        // Presence >= 120s fires once and records window ID only
+        let resPresence = scheduler.evaluate(
+            now: firstNightDate.toTimestamp(),
+            localDate: firstNightDate,
+            sensorsEnabled: true,
+            continuousPresenceSeconds: 150,
+            ledger: &ledger
+        )
+        #expect(resPresence != nil)
+        #expect(ledger.hasConsumed(w0.windowID))
+
+        // Repeat call (e.g. after reboot) is idempotently blocked by ledger
+        let resRepeat = scheduler.evaluate(
+            now: firstNightDate.toTimestamp().adding(seconds: 600),
+            localDate: firstNightDate,
+            sensorsEnabled: true,
+            continuousPresenceSeconds: 300,
+            ledger: &ledger
+        )
+        #expect(resRepeat == nil)
+
+        // Final-night fallback fires autonomously when sensors are disabled
+        let finalNightDate = CivilDate(
+            timestamp: PortraitTimestamp(unixSeconds: w1.endDayEpoch * 86_400 + 23 * 3600)
+        )
+        let resFallback = scheduler.evaluate(
+            now: finalNightDate.toTimestamp(),
+            localDate: finalNightDate,
+            sensorsEnabled: false,
+            continuousPresenceSeconds: 0,
+            ledger: &ledger
+        )
+        #expect(resFallback != nil)
+        #expect(ledger.hasConsumed(w1.windowID))
+    }
+
+    @Test("Pose transition graph forbids sleeping directly to walking")
+    func poseTransitionLegality() {
+        #expect(PoseTransitionGraph.isLegalTransition(from: .sleeping, to: .walking) == false)
+        #expect(PoseTransitionGraph.isLegalTransition(from: .sleeping, to: .lyingAwake) == true)
+        #expect(PoseTransitionGraph.nextLegalStep(from: .sleeping, toward: .walking) == .lyingAwake)
+    }
+
+    @Test("WorldEngine golden determinism and zero replay storm across large clock jump")
+    func determinismAndResumeReconciliation() {
+        let t0 = PortraitTimestamp(unixSeconds: 1_767_225_600)
+        var engineA = WorldEngine(worldSeed: 12345, initialWallClock: t0)
+        var engineB = WorldEngine(worldSeed: 12345, initialWallClock: t0)
+
+        for step in 1...120 {
+            let t = t0.adding(seconds: Int64(step * 60))
+            engineA.advance(wallClock: t, monotonicSeconds: Int64(step * 60))
+            engineB.advance(wallClock: t, monotonicSeconds: Int64(step * 60))
+        }
+
+        #expect(engineA.dogs == engineB.dogs)
+        #expect(engineA.reservations == engineB.reservations)
+        #expect(engineA.diagnostics == engineB.diagnostics)
+
+        // Simulate 14-day power outage jump: must reconcile cleanly without replay storm
+        let transitionsBefore = engineA.diagnostics.totalTransitions
+        let afterJump = t0.adding(seconds: 120 * 60 + 14 * 86_400)
+        engineA.advance(wallClock: afterJump, monotonicSeconds: 120 * 60 + 10)
+        #expect(engineA.diagnostics.totalTransitions == transitionsBefore)
+        #expect(engineA.diagnostics.illegalTransitionAttempts == 0)
+        #expect(!engineA.reservations.hasCapacityViolation(in: engineA.room))
+    }
+
+    @Test("WorldStateStore writes atomically and recovers from corrupt primary using last-good backup")
+    func atomicPersistenceAndCorruptionRecovery() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("portrait-core-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = WorldStateStore(directoryURL: tmpDir)
+        let engine = WorldEngine(worldSeed: 77)
+        let state1 = PersistedWorldState(packageID: "demo-portrait", packageVersion: "1.0.0", engine: engine)
+        try store.save(state1)
+
+        // Second save populates last-good backup
+        try store.save(state1)
+        if case .loadedPrimary(let loaded) = store.load() {
+            #expect(loaded == state1)
+        } else {
+            Issue.record("Expected loadedPrimary")
+        }
+
+        // Corrupt primary file -> must automatically recover from backup
+        try Data("{corrupt json".utf8).write(to: store.primaryURL)
+        if case .recoveredFromBackup(let recovered) = store.load() {
+            #expect(recovered == state1)
+        } else {
+            Issue.record("Expected recoveredFromBackup")
+        }
+    }
+
+    @Test("PackageValidator rejects path traversal, executable files, and compressed ZIP entries")
+    func packageValidationSecurity() throws {
+        #expect(throws: PackageValidationError.self) {
+            try PackageValidator.validatePath("../etc/passwd")
+        }
+        #expect(throws: PackageValidationError.self) {
+            try PackageValidator.validatePath("shaders/custom.metal")
+        }
+        try PackageValidator.validatePath("environment/room_day.ktx")
+
+        // Build a minimal valid store-only ZIP (method 0)
+        func makeLocalHeader(path: String, payload: Data, method: UInt16) -> Data {
+            var d = Data()
+            func appendU16(_ v: UInt16) {
+                d.append(UInt8(v & 0xFF))
+                d.append(UInt8((v >> 8) & 0xFF))
+            }
+            func appendU32(_ v: UInt32) {
+                d.append(UInt8(v & 0xFF))
+                d.append(UInt8((v >> 8) & 0xFF))
+                d.append(UInt8((v >> 16) & 0xFF))
+                d.append(UInt8((v >> 24) & 0xFF))
+            }
+            let nameBytes = Data(path.utf8)
+            appendU32(0x0403_4B50)
+            appendU16(20)
+            appendU16(0)
+            appendU16(method)
+            appendU16(0)
+            appendU16(0)
+            appendU32(0)
+            appendU32(UInt32(payload.count))
+            appendU32(UInt32(payload.count))
+            appendU16(UInt16(nameBytes.count))
+            appendU16(0)
+            d.append(nameBytes)
+            d.append(payload)
+            return d
+        }
+
+        let validZip = makeLocalHeader(path: "manifest.json", payload: Data("{}".utf8), method: 0)
+        let entries = try PackageValidator.inspectStoreOnlyZip(validZip)
+        #expect(entries.count == 1)
+        #expect(entries[0].path == "manifest.json")
+
+        let compressedZip = makeLocalHeader(path: "manifest.json", payload: Data("{}".utf8), method: 8)
+        #expect(throws: PackageValidationError.self) {
+            _ = try PackageValidator.inspectStoreOnlyZip(compressedZip)
+        }
+    }
+}

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+
+# Refuse pushing commits authored with non-noreply emails on new branches
+git_email="$(git config user.email || true)"
+if [[ -n "$git_email" && "$git_email" != *@users.noreply.github.com ]]; then
+  echo "ERROR: git user.email must be a GitHub noreply address for this public repo." >&2
+  exit 1
+fi
+
+exec python3 "$REPO_ROOT/tools/hygiene/check_repo.py" --mode tracked

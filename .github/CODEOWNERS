@@ -1,0 +1,3 @@
+# Default repository owner for PR assignment (CODEOWNERS review is intentionally
+# not required in branch rulesets so a solo maintainer is never deadlocked).
+* @jammin8
