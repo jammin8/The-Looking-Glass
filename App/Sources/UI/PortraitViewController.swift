@@ -182,7 +182,9 @@ final class PortraitViewController: UIViewController {
         guard !isMaintenanceVisible else { return }
         let pt = gesture.location(in: canvasView)
         let normX = max(0.0, min(1.0, Double(pt.x / max(1, canvasView.bounds.width))))
+        let normYTopDown = max(0.0, min(1.0, Double(pt.y / max(1, canvasView.bounds.height))))
         session.handleTouchTap(normalizedX: normX)
+        renderer?.handleTapToRoam(normalizedX: normX, normalizedYBottomUp: 1.0 - normYTopDown)
     }
 
     @objc private func toggleMaintenanceOverlay() {
@@ -303,6 +305,10 @@ final class PortraitViewController: UIViewController {
         onboardingBtn.setTitle("Open Storybook Setup & Permissions...", for: .normal)
         onboardingBtn.addTarget(self, action: #selector(presentOnboarding), for: .touchUpInside)
 
+        let roamBtn = UIButton(type: .system)
+        roamBtn.setTitle("Send Spotted Dog to Next 3D Hall Zone", for: .normal)
+        roamBtn.addTarget(self, action: #selector(onRoamNext), for: .touchUpInside)
+
         let previewBtn = UIButton(type: .system)
         previewBtn.setTitle("Preview Luminous Apparition (Non-Mutating)", for: .normal)
         previewBtn.addTarget(self, action: #selector(onPreviewRare), for: .touchUpInside)
@@ -311,7 +317,7 @@ final class PortraitViewController: UIViewController {
         closeBtn.setTitle("Return to Fullscreen Painting", for: .normal)
         closeBtn.addTarget(self, action: #selector(toggleMaintenanceOverlay), for: .touchUpInside)
 
-        for v: UIView in [header, info, roomSeg, orientSeg, tierSeg, cardsSeg, slider, onboardingBtn, previewBtn, closeBtn] {
+        for v: UIView in [header, info, roomSeg, orientSeg, tierSeg, cardsSeg, slider, onboardingBtn, roamBtn, previewBtn, closeBtn] {
             stack.addArrangedSubview(v)
         }
 
@@ -382,6 +388,11 @@ final class PortraitViewController: UIViewController {
         refreshDiagnosticsText()
     }
 
+    @objc private func onRoamNext() {
+        renderer?.triggerNextRoamZone()
+        refreshDiagnosticsText()
+    }
+
     @objc private func onPreviewRare() {
         session.triggerRarePreview()
         refreshDiagnosticsText()
@@ -391,7 +402,7 @@ final class PortraitViewController: UIViewController {
         guard let renderer else { return }
         let diag = session.makeDiagnostics(rendererTelemetry: renderer.telemetry)
         let evText = diag.sensor.lastBrightnessValueEV.map { String(format: "%.2f EV", $0) } ?? "n/a"
-        let renderMode = diag.renderer.usingBakedRoomTextures ? "Baked 2K Passes" : "Procedural Fallback"
+        let renderMode = diag.renderer.has3DRoaming ? "1:1 3D Oil Hall (\(diag.renderer.roamingZone))" : (diag.renderer.usingBakedRoomTextures ? "Oil Painting 2K" : "Procedural Fallback")
         diagnosticsLabel?.text = """
         Canvas: \(Int(diag.renderer.drawableSize.width))x\(Int(diag.renderer.drawableSize.height)) (P3) | Mode: \(renderMode)
         Frame: CPU \(String(format: "%.2f", diag.renderer.rollingFrameMs))ms | GPU \(String(format: "%.2f", diag.renderer.rollingGPUMs))ms | Target: \(diag.renderer.targetFPS) FPS | Cards: \(diag.renderer.activeCardCount)

@@ -41,6 +41,22 @@ struct RoomUniforms {
     float pad2;           // Explicit 224-byte (14 x 16) alignment
 };
 
+struct RoamUniforms {
+    float2 footUV;            // Bottom-center paw contact in Metal UV (0..1, bottom-left origin)
+    float2 spriteSizeUV;      // (widthUV, heightUV) of square 1024x1024 dog sprite
+    float2 lightmapUV;        // Dog's (u, v) inside 64x64 floor lightmap
+    float daybedPatchWeight;  // 1.0 settled on daybed -> 0.0 roaming the hall
+    float spriteWeight;       // 0.0 settled on daybed -> 1.0 roaming the hall
+    float dogDepthM;          // Axial camera depth in meters
+    float depthMinM;          // 0.1 m
+    float depthMaxM;          // 30.0 m
+    float elevationM;         // Height above floor in meters (softens shadow & reflection on daybed hop)
+    float poseCrossfade;      // 0.0 -> 1.0 smooth blend between sprite0 and sprite1
+    float flipX;              // 1.0 when mirrored horizontally, 0.0 normal
+    int isActive;             // 1 when 3D scene depth + floor mask + roaming sprites are active
+    float skipDepthOcc;       // 1.0 during daybed hop-off/hop-on so daybed bolster never clips leaping dog
+};
+
 struct StrokeCardInstance {
     float2 center;        // Normalized 0...1 canvas position
     float2 size;          // Normalized card half-extents
@@ -509,7 +525,13 @@ fragment float4 roomOilPaintingFragment(
     texture2d<float> dogBlinkPatch [[texture(4)]],
     texture2d<float> dogAsleepPatch [[texture(5)]],
     texture2d<float> paperTexture [[texture(6)]],
-    constant RoomUniforms& u [[buffer(0)]]
+    texture2d<float> sceneDepth16 [[texture(7)]],
+    texture2d<float> sceneFloorMask [[texture(8)]],
+    texture2d<float> sceneLightmap [[texture(9)]],
+    texture2d<float> roamingDogA [[texture(10)]],
+    texture2d<float> roamingDogB [[texture(11)]],
+    constant RoomUniforms& u [[buffer(0)]],
+    constant RoamUniforms& r [[buffer(1)]]
 ) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     constexpr sampler tileS(filter::linear, address::repeat);
@@ -532,34 +554,133 @@ fragment float4 roomOilPaintingFragment(
 
     float3 col = (dayCol * wDay + duskCol * wDusk + nightCol * wNight) / wSum;
 
-    // 2. Pixel-locked In-Situ Dog Patch + 120 ms Painted Blink + Calm Sleep Crossfade (ZERO UV Squish!)
-    float3 dogLightingRatio = (dayCol * wDay + duskCol * wDusk + nightCol * wNight) / max(wSum * max(duskCol, float3(0.04)), float3(0.04));
-    dogLightingRatio = clamp(dogLightingRatio, float3(0.32), float3(1.28));
-    float awakeWeight = 1.0 - clamp(u.dogPoseBlend, 0.0, 1.0);
+    // 2. Pixel-locked In-Situ Dog Patch + 120 ms Painted Blink + Calm Sleep Crossfade (ZERO UV Squish & ZERO background-ratio banding!)
+    // Use smooth time-of-day glaze multiplier instead of dividing by empty velvet pixels (eliminates chromatic banding!).
+    float3 patchTodTint = (float3(1.06, 1.08, 1.14) * wDay + float3(1.0, 1.0, 1.0) * wDusk + float3(0.36, 0.32, 0.36) * wNight) / wSum;
+    float daybedWeight = (r.isActive != 0) ? clamp(r.daybedPatchWeight, 0.0, 1.0) : 1.0;
+    bool hasAsleepPatch = (dogAsleepPatch.get_width() > 4);
+    float sleepCrossfade = hasAsleepPatch ? clamp(u.dogPoseBlend, 0.0, 1.0) : 0.0;
+    float awakeWeight = (1.0 - sleepCrossfade) * daybedWeight;
+    // When asleep on daybed without a separate sleep patch, peacefully hold painted eyelids closed!
+    float effectiveBlink = hasAsleepPatch ? clamp(u.dogBlinkAmount, 0.0, 1.0) : clamp(max(u.dogBlinkAmount, u.dogPoseBlend), 0.0, 1.0);
 
     if (dogAwakePatch.get_width() > 4) {
-        float4 awakeS = dogAwakePatch.sample(s, texUV);
-        if (u.dogBlinkAmount > 0.005 && dogBlinkPatch.get_width() > 4) {
-            float4 blinkS = dogBlinkPatch.sample(s, texUV);
-            awakeS = mix(awakeS, blinkS, clamp(u.dogBlinkAmount, 0.0, 1.0));
+        if (awakeWeight > 0.005) {
+            float4 awakeS = dogAwakePatch.sample(s, texUV);
+            if (effectiveBlink > 0.005 && dogBlinkPatch.get_width() > 4) {
+                float4 blinkS = dogBlinkPatch.sample(s, texUV);
+                awakeS = mix(awakeS, blinkS, effectiveBlink);
+            }
+            if (awakeS.a * awakeWeight > 0.005) {
+                float3 litPatch = awakeS.rgb * patchTodTint;
+                col = mix(col, litPatch, awakeS.a * awakeWeight);
+            }
         }
-        if (awakeS.a * awakeWeight > 0.005) {
-            float3 litPatch = awakeS.rgb * mix(float3(1.0), dogLightingRatio, 0.72);
-            col = mix(col, litPatch, awakeS.a * awakeWeight);
-        }
-    } else if (u.dogBlinkAmount > 0.005 && dogBlinkPatch.get_width() > 4 && awakeWeight > 0.01) {
+    } else if (effectiveBlink > 0.005 && dogBlinkPatch.get_width() > 4 && awakeWeight > 0.01) {
         // Direct eye-blink patch when the awake dog is already painted in-situ inside the master plates
         float4 blinkS = dogBlinkPatch.sample(s, texUV);
         if (blinkS.a > 0.005) {
-            float3 litBlink = blinkS.rgb * mix(float3(1.0), dogLightingRatio, 0.72);
-            col = mix(col, litBlink, blinkS.a * clamp(u.dogBlinkAmount, 0.0, 1.0) * awakeWeight);
+            float3 litBlink = blinkS.rgb * patchTodTint;
+            col = mix(col, litBlink, blinkS.a * effectiveBlink * awakeWeight);
         }
     }
-    if (u.dogPoseBlend > 0.005 && dogAsleepPatch.get_width() > 4) {
+    if (sleepCrossfade > 0.005 && daybedWeight > 0.005 && hasAsleepPatch) {
         float4 asleepS = dogAsleepPatch.sample(s, texUV);
         if (asleepS.a > 0.005) {
-            float3 litAsleep = asleepS.rgb * mix(float3(1.0), dogLightingRatio, 0.72);
-            col = mix(col, litAsleep, asleepS.a * clamp(u.dogPoseBlend, 0.0, 1.0));
+            float3 litAsleep = asleepS.rgb * patchTodTint;
+            col = mix(col, litAsleep, asleepS.a * sleepCrossfade * daybedWeight);
+        }
+    }
+
+    // 2B. True 3D Depth-Occluded, Oak-Floor-Reflected Roaming Dog (1:1 Candlelit Winter Hall)
+    if (r.isActive != 0 && r.spriteWeight > 0.005 && roamingDogA.get_width() > 4) {
+        float roomDepthM = mix(r.depthMinM, r.depthMaxM, sceneDepth16.sample(s, texUV).r);
+        // Smooth anti-aliased depth occlusion behind daybed, dining table/chairs, and gothic archway.
+        // Bypass daybed front-rim self-occlusion strictly while leaping onto/off the daybed bolster (`skipDepthOcc > 0.5`).
+        float rawDepthVis = smoothstep(r.dogDepthM - 0.14, r.dogDepthM + 0.12, roomDepthM);
+        float depthVis = mix(rawDepthVis, 1.0, clamp(r.skipDepthOcc, 0.0, 1.0));
+        float oakMask = sceneFloorMask.sample(s, texUV).r;
+
+        // Measured painting-calibrated linear candlelight color match (matches curled daybed oil dog!)
+        // Modulated by 3D spatial floor lightmap (warm beeswax candles right/mid, cool snowy twilight near left lancet window).
+        float3 localHallLight = (sceneLightmap.get_width() > 4)
+            ? sceneLightmap.sample(s, r.lightmapUV).rgb
+            : float3(0.45, 0.30, 0.21);
+        float3 spatialRel = clamp(localHallLight / float3(0.46, 0.31, 0.21), float3(0.62, 0.68, 0.65), float3(1.22, 1.16, 1.65));
+        float3 hallCalibrated = float3(0.71, 0.445, 0.282) * mix(float3(1.0), spatialRel, 0.72);
+        // Slightly deepen shadow exposure deeper in the hall (e.g., beneath the candlelit pine boughs)
+        float depthShade = mix(1.0, 0.80, smoothstep(3.5, 11.0, r.dogDepthM));
+        float3 dogTint = hallCalibrated * depthShade * patchTodTint;
+
+        // Paws live at y = 0.9192 down from top of the square 1024x1024 sprite (0.0808 above bottom edge)
+        const float kGroundOffset = 0.0808;
+        float2 sizeUV = max(r.spriteSizeUV, float2(0.02));
+        float2 quadBottomLeft = float2(r.footUV.x - sizeUV.x * 0.5, r.footUV.y - sizeUV.y * kGroundOffset);
+
+        // (a) Two-layer grounding paw contact shadow (tight dark paw occlusion + broader warm-umber ambient shadow)
+        float hopFade = invSmoothstep(0.0, 0.36, r.elevationM);
+        float shadowOcc = mix(smoothstep(r.dogDepthM - 0.28, r.dogDepthM + 0.08, roomDepthM), 1.0, clamp(r.skipDepthOcc, 0.0, 1.0));
+        float2 tightD = (uv - float2(r.footUV.x, r.footUV.y - sizeUV.y * 0.008)) / float2(sizeUV.x * 0.33, sizeUV.y * 0.024);
+        float tightShadow = exp(-dot(tightD, tightD) * 1.9) * 0.78 * hopFade * r.spriteWeight;
+        float2 softD = (uv - float2(r.footUV.x, r.footUV.y - sizeUV.y * 0.016)) / float2(sizeUV.x * 0.45, sizeUV.y * 0.072);
+        float softShadow = exp(-dot(softD, softD) * 1.4) * 0.44 * hopFade * r.spriteWeight;
+        float combinedShadow = clamp(max(tightShadow, softShadow), 0.0, 0.82) * shadowOcc;
+        col *= mix(float3(1.0), float3(0.11, 0.075, 0.055), combinedShadow);
+
+        // (b) Real polished oak floor reflection (strictly masked to Hall_OakFloor — zero reflection on Persian rug!)
+        if (oakMask > 0.06 && uv.y < r.footUV.y && hopFade > 0.05) {
+            float belowFoot = r.footUV.y - uv.y;
+            float reflHeight = sizeUV.y * 0.78;
+            if (belowFoot < reflHeight) {
+                float reflNorm = belowFoot / max(0.001, reflHeight);
+                float reflV = (1.0 - kGroundOffset) - reflNorm * (1.0 - kGroundOffset);
+                float reflU = (uv.x - quadBottomLeft.x) / sizeUV.x;
+                if (reflU > 0.0 && reflU < 1.0 && reflV > 0.0 && reflV < 1.0) {
+                    float sampleU = (r.flipX > 0.5) ? (1.0 - reflU) : reflU;
+                    // Vertical plank-streak softening matching the painting's candle reflections on varnished oak
+                    float plankBreak = 0.80 + 0.20 * sin(uv.y * 380.0 + valueNoise(uv * 32.0) * 5.0);
+                    float blurDv = 0.014;
+                    float blurDu = 0.008;
+                    float4 r0 = roamingDogA.sample(s, float2(sampleU, reflV));
+                    float4 r1 = roamingDogA.sample(s, float2(clamp(sampleU - blurDu, 0.0, 1.0), clamp(reflV - blurDv, 0.0, 1.0)));
+                    float4 r2 = roamingDogA.sample(s, float2(clamp(sampleU + blurDu, 0.0, 1.0), clamp(reflV + blurDv, 0.0, 1.0)));
+                    float4 rSample = (r0 * 0.5 + r1 * 0.25 + r2 * 0.25);
+                    if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
+                        float4 rb = roamingDogB.sample(s, float2(sampleU, reflV));
+                        rSample = mix(rSample, rb, clamp(r.poseCrossfade, 0.0, 1.0));
+                    }
+                    float distFade = exp(-reflNorm * 1.55);
+                    // oakMask > 0.06 ALREADY guarantees unobstructed visible oak floorboards (furniture & rug are 0 in floor_mask).
+                    // Floor pixels below paws are closer to camera than dogDepthM, so only guard against far background floor behind dog!
+                    float reflBehindGuard = invSmoothstep(r.dogDepthM + 0.15, r.dogDepthM + 0.55, roomDepthM);
+                    float reflAlpha = rSample.a * oakMask * distFade * plankBreak * hopFade * reflBehindGuard * r.spriteWeight * 0.42;
+                    float3 reflLin = pow(max(rSample.rgb, float3(0.0)), float3(1.12));
+                    float3 reflRGB = reflLin * dogTint * float3(1.14, 0.90, 0.64);
+                    col = mix(col, reflRGB, clamp(reflAlpha, 0.0, 0.44));
+                }
+            }
+        }
+
+        // (c) Main hand-painted roaming / resting spotted dog sprite with per-pixel 3D depth occlusion
+        float2 sUV = (uv - quadBottomLeft) / sizeUV;
+        if (sUV.x > 0.0 && sUV.x < 1.0 && sUV.y > 0.0 && sUV.y < 1.0) {
+            float sampleU = (r.flipX > 0.5) ? (1.0 - sUV.x) : sUV.x;
+            float sampleV = 1.0 - sUV.y; // PNG top-left origin
+            float4 dogA = roamingDogA.sample(s, float2(sampleU, sampleV));
+            float4 dogSample = dogA;
+            if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
+                float4 dogB = roamingDogB.sample(s, float2(sampleU, sampleV));
+                dogSample = mix(dogA, dogB, clamp(r.poseCrossfade, 0.0, 1.0));
+            }
+            float finalAlpha = dogSample.a * depthVis * r.spriteWeight;
+            if (finalAlpha > 0.004) {
+                // Oil-painting chiaroscuro contrast + top-to-belly candle shading + tight paw contact AO
+                float3 dogLin = pow(max(dogSample.rgb, float3(0.0)), float3(1.16));
+                float bodyGrad = mix(0.76, 1.08, smoothstep(kGroundOffset, 0.72, sUV.y));
+                float footAO = mix(0.68, 1.0, smoothstep(kGroundOffset, kGroundOffset + 0.14, sUV.y));
+                float3 litDog = dogLin * dogTint * bodyGrad * footAO;
+                col = mix(col, litDog, clamp(finalAlpha, 0.0, 1.0));
+            }
         }
     }
 
