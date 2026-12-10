@@ -104,15 +104,20 @@ inline float windowArchMask(float2 uv) {
     return (abs(p.x) <= halfWidth) ? 1.0 : 0.0;
 }
 
+/// Safe inverted smoothstep (`lo < hi` guaranteed so Metal MSL `smoothstep` is never undefined).
+inline float invSmoothstep(float lo, float hi, float x) {
+    return 1.0 - smoothstep(lo, hi, x);
+}
+
 inline float leadedMullionMask(float2 uv) {
-    float centerMullion = smoothstep(0.009, 0.004, abs(uv.x - 0.700));
-    float transom = smoothstep(0.009, 0.004, abs(uv.y - 0.689));
+    float centerMullion = invSmoothstep(0.004, 0.009, abs(uv.x - 0.700));
+    float transom = invSmoothstep(0.004, 0.009, abs(uv.y - 0.689));
     float lead = 0.0;
     if (uv.y > 0.689) {
         float2 w = (uv - float2(0.601, 0.689)) * float2(34.0, 26.0);
         float d1 = abs(fract((w.x + w.y) * 0.5) - 0.5);
         float d2 = abs(fract((w.x - w.y) * 0.5) - 0.5);
-        lead = smoothstep(0.06, 0.032, min(d1, d2)) * 0.85;
+        lead = invSmoothstep(0.032, 0.06, min(d1, d2)) * 0.85;
     }
     return clamp(max(lead, max(centerMullion, transom)), 0.0, 1.0);
 }
@@ -146,7 +151,7 @@ fragment float4 roomSlowLightFragment(
     float3 wallHi = isCottage ? float3(0.56, 0.49, 0.39) : float3(0.24, 0.20, 0.16);
     float3 wallAlbedo = mix(wallLo, wallHi, stoneTex);
 
-    float floorMask = smoothstep(0.375, 0.355, uv.y);
+    float floorMask = invSmoothstep(0.355, 0.375, uv.y);
     float plankGrain = fbm(float2(uv.x * 9.0, uv.y * 52.0));
     float3 floorAlbedo = mix(float3(0.14, 0.085, 0.048), float3(0.26, 0.16, 0.088), plankGrain);
 
@@ -155,7 +160,7 @@ fragment float4 roomSlowLightFragment(
     float3 rugAlbedo = mix(float3(0.28, 0.052, 0.048), float3(0.50, 0.38, 0.24), smoothstep(0.66, 0.85, valueNoise(uv * float2(42.0, 32.0))));
 
     float2 sheepP = (uv - float2(0.23, 0.24)) / float2(0.14, 0.075);
-    float sheepMask = smoothstep(1.02, 0.82, length(sheepP) + (fbm(uv * 28.0) - 0.5) * 0.22) * floorMask;
+    float sheepMask = invSmoothstep(0.82, 1.02, length(sheepP) + (fbm(uv * 28.0) - 0.5) * 0.22) * floorMask;
     float3 sheepAlbedo = mix(float3(0.66, 0.60, 0.50), float3(0.80, 0.75, 0.65), brushTex);
 
     float3 albedo = mix(wallAlbedo, floorAlbedo, floorMask);
@@ -266,7 +271,7 @@ fragment float4 dogGouacheCardFragment(
     float edgeNoise = (valueNoise(in.localUV * 9.0) - 0.5) * 0.22;
     float ellipse = length(float2(p.x * 0.85, p.y * 1.15)) + edgeNoise;
     // Sharpened alpha for clean 4x MSAA alpha-to-coverage with zero dark fringe
-    float alpha = smoothstep(0.95, 0.72, ellipse) * in.baseColor.a;
+    float alpha = invSmoothstep(0.72, 0.95, ellipse) * in.baseColor.a;
     if (alpha < 0.12) discard_fragment();
 
     // 3-tone painted banded light (Fable §3) from warm hearth key & cool lancet rim
@@ -336,7 +341,7 @@ fragment float4 roomFinalCompositeFragment(
             float ex = fireOrigin.x - 0.035 + 0.07 * fract(sin(ef * 78.233) * 43758.545) + sin(phase * 6.28 + ef) * 0.014;
             float ey = fireOrigin.y + phase * 0.20;
             float d = length((uv - float2(ex, ey)) * float2(1.0, 0.75));
-            float ember = smoothstep(0.0038, 0.0012, d) * (1.0 - phase) * u.hearthFire;
+            float ember = invSmoothstep(0.0012, 0.0038, d) * (1.0 - phase) * u.hearthFire;
             col += float3(2.2, 0.85, 0.18) * ember;
         }
     }
@@ -357,7 +362,7 @@ fragment float4 roomFinalCompositeFragment(
         if (along > -0.08 && along < 0.75) {
             float beamWidth = 0.16 + max(0.0, along) * 0.22;
             float shafts = 0.55 + 0.45 * sin(across * 46.0 + 0.6);
-            float beamMask = smoothstep(beamWidth, 0.02, abs(across)) * smoothstep(-0.06, 0.08, along) * smoothstep(0.75, 0.15, along);
+            float beamMask = invSmoothstep(0.02, beamWidth, abs(across)) * smoothstep(-0.06, 0.08, along) * invSmoothstep(0.15, 0.75, along);
             float3 beamCol = mix(float3(1.35, 0.84, 0.40), float3(1.08, 0.98, 0.84), clamp(u.windowSun, 0.0, 1.0));
             // Fable: 6-8% soft-edged additive beam; floor sun pool carries the main light
             col += beamCol * beamMask * shafts * u.windowSun * 0.07;
@@ -368,7 +373,7 @@ fragment float4 roomFinalCompositeFragment(
                 float mx = u.windowCenterUV.x - 0.06 - 0.34 * fract(sin(mf * 91.7) * 43758.5) + sin(u.timeSeconds * 0.22 + mf * 2.1) * 0.018;
                 float my = u.windowCenterUV.y - 0.04 - 0.42 * fract(cos(mf * 47.3) * 28461.2) + cos(u.timeSeconds * 0.18 + mf * 1.7) * 0.016;
                 float md = length((uv - float2(mx, my)) * float2(1.0, u.resolution.y / max(1.0, u.resolution.x)));
-                float mote = smoothstep(0.0028, 0.0007, md) * (0.35 + 0.65 * sin(u.timeSeconds * 0.85 + mf * 3.1));
+                float mote = invSmoothstep(0.0007, 0.0028, md) * (0.35 + 0.65 * sin(u.timeSeconds * 0.85 + mf * 3.1));
                 col += beamCol * mote * beamMask * u.windowSun * 0.42;
             }
         }
@@ -381,12 +386,12 @@ fragment float4 roomFinalCompositeFragment(
         float2 owlBody = (uv - owlP) / float2(0.022, 0.044);
         float headTurn = sin(u.timeSeconds * 0.45) * 0.0035;
         float2 owlHead = (uv - float2(owlP.x + headTurn, owlP.y + 0.050)) / float2(0.016, 0.018);
-        float owlMask = max(smoothstep(1.05, 0.78, length(owlBody)), smoothstep(1.05, 0.76, length(owlHead)));
+        float owlMask = max(invSmoothstep(0.78, 1.05, length(owlBody)), invSmoothstep(0.76, 1.05, length(owlHead)));
         if (owlMask > 0.05) {
             float3 owlWhite = float3(0.84, 0.82, 0.76) * (0.38 + 0.62 * max(u.exteriorSky, u.moonlight));
             float blink = step(0.04, fract(u.timeSeconds * 0.14));
-            float eL = smoothstep(0.0035, 0.0016, length(uv - float2(owlP.x - 0.005 + headTurn, owlP.y + 0.053)));
-            float eR = smoothstep(0.0035, 0.0016, length(uv - float2(owlP.x + 0.005 + headTurn, owlP.y + 0.053)));
+            float eL = invSmoothstep(0.0016, 0.0035, length(uv - float2(owlP.x - 0.005 + headTurn, owlP.y + 0.053)));
+            float eR = invSmoothstep(0.0016, 0.0035, length(uv - float2(owlP.x + 0.005 + headTurn, owlP.y + 0.053)));
             float3 owlCol = mix(owlWhite, float3(0.92, 0.54, 0.06), max(eL, eR) * blink);
             col = mix(col, owlCol, owlMask * u.owlVisibility * wMask);
         }
@@ -412,7 +417,7 @@ fragment float4 roomFinalCompositeFragment(
         if (localD.x > 0.0 && localD.x < 1.0 && localD.y > 0.0 && localD.y < 1.0) {
             // Irregular organic ribcage breathing (1.5-2% swell, head lagging gently) + occasional subtle ear perk
             float breathSig = sin(u.dogBreathPhase) + 0.22 * sin(u.dogBreathPhase * 0.43 + 1.1);
-            float ribMask = smoothstep(0.16, 0.46, localD.y) * smoothstep(0.76, 0.42, localD.y);
+            float ribMask = smoothstep(0.16, 0.46, localD.y) * invSmoothstep(0.42, 0.76, localD.y);
             float headLag = sin(u.dogBreathPhase - 0.55) * 0.0035 * smoothstep(0.58, 0.85, localD.y);
             float earPerk = u.dogAttention * 0.009 * smoothstep(0.68, 0.96, localD.y);
             float2 animUV = float2(localD.x, clamp(1.0 - (localD.y - breathSig * 0.011 * ribMask - headLag - earPerk), 0.0, 1.0));
@@ -422,11 +427,11 @@ fragment float4 roomFinalCompositeFragment(
                 dogRGBA = mix(dogRGBA, blinkRGBA, clamp(u.dogBlinkAmount, 0.0, 1.0));
             }
             if (dogRGBA.a > 0.01) {
-                // Hero textures are explicitly premultiplied on load; recover clean albedo safely
-                float3 dogAlbedo = clamp(dogRGBA.rgb / max(dogRGBA.a, 0.02), float3(0.018), float3(0.78));
+                // Hero sprites are uploaded as straight sRGB so hardware decode yields exact linear fur RGB
+                float3 dogAlbedo = clamp(dogRGBA.rgb, float3(0.018), float3(0.78));
 
                 // Fable: Wrap-diffuse room lighting capped at ±25% so painted brushwork always survives!
-                float fireSide = smoothstep(0.88, 0.12, localD.x);
+                float fireSide = invSmoothstep(0.12, 0.88, localD.x);
                 float winSide = smoothstep(0.12, 0.88, localD.x);
                 float seatAO = smoothstep(0.06, 0.28, localD.y);
                 float3 roomBase = float3(0.78, 0.76, 0.74) * (0.48 + 0.52 * max(u.exteriorSky, u.hearthFire * 0.85));
@@ -471,7 +476,7 @@ fragment float4 roomFinalCompositeFragment(
     }
 
     // 6. Soft vignette + extended Reinhard tonemap + warm Ink Umber black floor
-    float vig = smoothstep(1.22, 0.44, length((uv - 0.5) * float2(1.22, 1.04)));
+    float vig = invSmoothstep(0.44, 1.22, length((uv - 0.5) * float2(1.22, 1.04)));
     col *= mix(0.72, 1.0, vig);
     float lumP3 = dot(col, float3(0.2290, 0.6917, 0.0793));
     float lumT = (lumP3 * (1.0 + lumP3 / 16.0)) / (1.0 + lumP3);

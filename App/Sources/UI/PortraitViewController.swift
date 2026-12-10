@@ -116,6 +116,13 @@ final class PortraitViewController: UIViewController {
         session.handleWillResignOrBackground()
     }
 
+    func handleSceneDidDisconnect() {
+        displayLink?.invalidate()
+        displayLink = nil
+        session.sensors.stopAll()
+        session.handleWillResignOrBackground()
+    }
+
     // MARK: - Demand-Driven Display Loop
 
     private func startDisplayLoop() {

@@ -147,6 +147,7 @@ final class SensorManager: NSObject, @unchecked Sendable {
     private func requestAndStartMicrophone() {
         AVAudioApplication.requestRecordPermission { [weak self] granted in
             guard let self, granted else { return }
+            guard self.telemetry.activeTier >= .tier2Microphone else { return }
             self.startMicrophoneCapture()
         }
     }
@@ -155,7 +156,7 @@ final class SensorManager: NSObject, @unchecked Sendable {
         guard audioEngine == nil else { return }
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement, options: [.mixWithOthers])
+            try session.setCategory(.record, mode: .measurement, options: [])
             try session.setActive(true)
 
             let engine = AVAudioEngine()
@@ -219,7 +220,11 @@ final class SensorManager: NSObject, @unchecked Sendable {
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
                 guard let self, granted else { return }
-                self.captureQueue.async { self.startCameraSession() }
+                guard self.telemetry.activeTier >= .tier3Camera else { return }
+                self.captureQueue.async {
+                    guard self.telemetry.activeTier >= .tier3Camera else { return }
+                    self.startCameraSession()
+                }
             }
         default:
             break

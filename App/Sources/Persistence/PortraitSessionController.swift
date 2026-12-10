@@ -26,6 +26,8 @@ final class PortraitSessionController {
     private let bootMonotonic = ProcessInfo.processInfo.systemUptime
     private var lastSaveUptime: TimeInterval = 0
     private var lastTickUptime: TimeInterval = 0
+    private var lastSoftRebuildUptime: TimeInterval = -1000
+    private var hasCheckedInitialBrightness = false
 
     var previewHourOffset: Double = 0.0
     var selectedRoomStyle: RoomStyleID {
@@ -108,6 +110,7 @@ final class PortraitSessionController {
                 initialMonotonicSeconds: 0,
                 maxEnabledTier: savedSensorTier
             )
+            newEngine.restore(from: persisted)
             newEngine.reconcileAfterResume(
                 wallClock: PortraitTimestamp(unixSeconds: nowSec),
                 monotonicSeconds: 0
@@ -121,7 +124,7 @@ final class PortraitSessionController {
         self.sensors.onObservation = { [weak self] obs in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let now = self.effectiveWallClock()
+                let now = self.realWallClock()
                 self.engine.ingest(observation: obs, wallClock: now)
             }
         }
@@ -156,7 +159,7 @@ final class PortraitSessionController {
             confidence: 1.0,
             intensity: 0.9
         )
-        engine.ingest(observation: obs, wallClock: effectiveWallClock())
+        engine.ingest(observation: obs, wallClock: realWallClock())
     }
 
     func handleWillResignOrBackground() {
@@ -164,7 +167,7 @@ final class PortraitSessionController {
     }
 
     func handleDidBecomeActive(screen: UIScreen?) {
-        let now = effectiveWallClock()
+        let now = realWallClock()
         engine.reconcileAfterResume(wallClock: now, monotonicSeconds: monotonicSecondsNow())
         sensors.updateDeviceMetrics(screen: screen)
         refreshLiveWeatherAsync()
@@ -179,22 +182,23 @@ final class PortraitSessionController {
             intensity: 0.7,
             coarseHorizontalZone: normalizedX * 2.0 - 1.0
         )
-        engine.ingest(observation: obs, wallClock: effectiveWallClock())
+        engine.ingest(observation: obs, wallClock: realWallClock())
     }
 
     func triggerRarePreview() {
-        engine.triggerRareEventPreview(at: effectiveWallClock(), monotonicSeconds: monotonicSecondsNow())
+        engine.triggerRareEventPreview(at: realWallClock(), monotonicSeconds: monotonicSecondsNow())
     }
 
     func stepIfNeeded(screen: UIScreen?) -> RenderSnapshot {
         let uptime = ProcessInfo.processInfo.systemUptime
         if uptime - lastTickUptime >= 0.5 {
             lastTickUptime = uptime
-            engine.advance(wallClock: effectiveWallClock(), monotonicSeconds: monotonicSecondsNow())
+            engine.advance(wallClock: realWallClock(), monotonicSeconds: monotonicSecondsNow())
             sensors.updateDeviceMetrics(screen: screen)
 
             let mem = Self.residentMemoryMiB()
-            if mem > memoryWatermarkMiB {
+            if mem > memoryWatermarkMiB && (uptime - lastSoftRebuildUptime) >= 60.0 {
+                lastSoftRebuildUptime = uptime
                 onSoftRebuildRequested?()
             }
         }
@@ -206,20 +210,26 @@ final class PortraitSessionController {
 
         let thermal = currentThermalLevel()
         let onPower = sensors.telemetry.isOnExternalPower
-        let snap = engine.renderSnapshot(thermalLevel: thermal, isOnExternalPower: onPower)
+        let previewOverride = previewWallClockOverride()
+        let snap = engine.renderSnapshot(
+            thermalLevel: thermal,
+            isOnExternalPower: onPower,
+            displayTimestampOverride: previewOverride
+        )
 
-        if let screen {
+        if nightDimEnabled, let screen {
             if snap.lighting.isNightDimWindow {
                 wasInNightDim = true
                 let desired = CGFloat(snap.lighting.displayBrightness)
                 if abs(screen.brightness - desired) > 0.04 {
                     screen.brightness = desired
                 }
-            } else if wasInNightDim || screen.brightness < 0.14 {
-                // Smoothly restore daytime brightness at 06:00 AM (or if stuck dim from prior overnight run)
+            } else if wasInNightDim || (!hasCheckedInitialBrightness && screen.brightness < 0.14) {
+                // Smoothly restore daytime brightness at 06:00 AM (or once at launch if stuck dim from overnight)
                 wasInNightDim = false
                 screen.brightness = CGFloat(snap.lighting.displayBrightness)
             }
+            hasCheckedInitialBrightness = true
         }
 
         return snap
@@ -227,7 +237,11 @@ final class PortraitSessionController {
 
     func makeDiagnostics(rendererTelemetry: RendererTelemetry) -> ProbeDiagnosticsSnapshot {
         let thermal = currentThermalLevel()
-        let snap = engine.renderSnapshot(thermalLevel: thermal, isOnExternalPower: sensors.telemetry.isOnExternalPower)
+        let snap = engine.renderSnapshot(
+            thermalLevel: thermal,
+            isOnExternalPower: sensors.telemetry.isOnExternalPower,
+            displayTimestampOverride: previewWallClockOverride()
+        )
         return ProbeDiagnosticsSnapshot(
             thermalState: thermal,
             residentMemoryMiB: Self.residentMemoryMiB(),
@@ -264,7 +278,7 @@ final class PortraitSessionController {
             room: RoomDefinition.room(for: selectedRoomStyle).graph,
             location: weatherService.lastKnownLocation,
             nightDim: dimSched,
-            initialWallClock: effectiveWallClock(),
+            initialWallClock: realWallClock(),
             initialMonotonicSeconds: monotonicSecondsNow(),
             maxEnabledTier: sensors.telemetry.activeTier
         )
@@ -281,7 +295,12 @@ final class PortraitSessionController {
         }
     }
 
-    private func effectiveWallClock() -> PortraitTimestamp {
+    private func realWallClock() -> PortraitTimestamp {
+        PortraitTimestamp(unixSeconds: Int64(Date().timeIntervalSince1970))
+    }
+
+    private func previewWallClockOverride() -> PortraitTimestamp? {
+        guard abs(previewHourOffset) > 0.01 else { return nil }
         let base = Int64(Date().timeIntervalSince1970)
         let offset = Int64((previewHourOffset * 3600.0).rounded())
         return PortraitTimestamp(unixSeconds: base + offset)

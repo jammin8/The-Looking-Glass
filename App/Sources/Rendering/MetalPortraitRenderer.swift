@@ -230,16 +230,18 @@ final class MetalPortraitRenderer {
             .textureStorageMode: NSNumber(value: MTLStorageMode.private.rawValue)
         ]
 
+        // Pick orientation directory atomically so landscape/portrait passes never mix
+        let hasOrientDir = Bundle.main.url(forResource: "room_sky", withExtension: "png", subdirectory: orientSubdir) != nil
+            || Bundle.main.url(forResource: "room_sky", withExtension: "ktx", subdirectory: orientSubdir) != nil
+        let chosenDir = hasOrientDir ? orientSubdir : baseFolder
+
         func loadTex(_ name: String, srgb: Bool = true) -> (any MTLTexture)? {
             var localOpts = opts
             localOpts[.SRGB] = srgb
-            // Try orientation-specific folder first, then fallback to base room folder
-            for dir in [orientSubdir, baseFolder] {
-                for ext in ["ktx", "png"] {
-                    if let url = Bundle.main.url(forResource: name, withExtension: ext, subdirectory: dir) {
-                        if let tex = try? textureLoader.newTexture(URL: url, options: localOpts) {
-                            return tex
-                        }
+            for ext in ["ktx", "png"] {
+                if let url = Bundle.main.url(forResource: name, withExtension: ext, subdirectory: chosenDir) {
+                    if let tex = try? textureLoader.newTexture(URL: url, options: localOpts) {
+                        return tex
                     }
                 }
             }
@@ -261,33 +263,30 @@ final class MetalPortraitRenderer {
         windowCenterUV = SIMD2<Float>(0.73, 0.68)
         chairSeatAnchorUV = SIMD2<Float>(0.45, 0.36)
 
-        for dir in [orientSubdir, baseFolder] {
-            if let url = Bundle.main.url(forResource: "pass_manifest", withExtension: "json", subdirectory: dir),
-               let data = try? Data(contentsOf: url),
-               let manifest = try? JSONDecoder().decode(RoomPassManifest.self, from: data) {
-                if let p = manifest.peaks {
-                    activePassPeaks = SIMD4<Float>(
-                        max(0.1, p["sun"] ?? 1.0),
-                        max(0.1, p["sky"] ?? 1.0),
-                        max(0.1, p["fire"] ?? 1.0),
-                        max(0.1, p["candle"] ?? 1.0)
-                    )
-                }
-                func anchor(_ key: String, fallback: SIMD2<Float>) -> SIMD2<Float> {
-                    if let arr = manifest.anchors?[key], arr.count >= 2 {
-                        return SIMD2<Float>(arr[0], arr[1])
-                    }
-                    return fallback
-                }
-                fireAnchorUV = anchor("fire_uv", fallback: fireAnchorUV)
-                candleLAnchorUV = anchor("candle_l_uv", fallback: candleLAnchorUV)
-                candleRAnchorUV = anchor("candle_r_uv", fallback: candleRAnchorUV)
-                owlAnchorUV = anchor("owl_uv", fallback: owlAnchorUV)
-                windowCenterUV = anchor("window_center_uv", fallback: windowCenterUV)
-                chairSeatAnchorUV = anchor("chair_seat_uv", fallback: chairSeatAnchorUV)
-                hearthRugAnchorUV = anchor("hearth_rug_uv", fallback: hearthRugAnchorUV)
-                break
+        if let url = Bundle.main.url(forResource: "pass_manifest", withExtension: "json", subdirectory: chosenDir),
+           let data = try? Data(contentsOf: url),
+           let manifest = try? JSONDecoder().decode(RoomPassManifest.self, from: data) {
+            if let p = manifest.peaks {
+                activePassPeaks = SIMD4<Float>(
+                    max(0.1, p["sun"] ?? 1.0),
+                    max(0.1, p["sky"] ?? 1.0),
+                    max(0.1, p["fire"] ?? 1.0),
+                    max(0.1, p["candle"] ?? 1.0)
+                )
             }
+            func anchor(_ key: String, fallback: SIMD2<Float>) -> SIMD2<Float> {
+                if let arr = manifest.anchors?[key], arr.count >= 2 {
+                    return SIMD2<Float>(arr[0], arr[1])
+                }
+                return fallback
+            }
+            fireAnchorUV = anchor("fire_uv", fallback: fireAnchorUV)
+            candleLAnchorUV = anchor("candle_l_uv", fallback: candleLAnchorUV)
+            candleRAnchorUV = anchor("candle_r_uv", fallback: candleRAnchorUV)
+            owlAnchorUV = anchor("owl_uv", fallback: owlAnchorUV)
+            windowCenterUV = anchor("window_center_uv", fallback: windowCenterUV)
+            chairSeatAnchorUV = anchor("chair_seat_uv", fallback: chairSeatAnchorUV)
+            hearthRugAnchorUV = anchor("hearth_rug_uv", fallback: hearthRugAnchorUV)
         }
 
         telemetry.usingBakedRoomTextures = (bakedSkyTex != nil && bakedFireTex != nil)
@@ -318,6 +317,18 @@ final class MetalPortraitRenderer {
                         bitmapInfo: info
                     ) else { continue }
                     ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+                    // Un-premultiply CGContext's sRGB-space premultiplied bytes back to straight sRGB
+                    // so Metal's hardware .rgba8Unorm_srgb decode yields exact linear fur-edge colors.
+                    let pixelCount = w * h
+                    for i in 0..<pixelCount {
+                        let base = i * 4
+                        let a = Int(buf[base + 3])
+                        if a > 0 && a < 255 {
+                            buf[base] = UInt8(min(255, (Int(buf[base]) * 255 + a / 2) / a))
+                            buf[base + 1] = UInt8(min(255, (Int(buf[base + 1]) * 255 + a / 2) / a))
+                            buf[base + 2] = UInt8(min(255, (Int(buf[base + 2]) * 255 + a / 2) / a))
+                        }
+                    }
                     let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: w, height: h, mipmapped: false)
                     desc.usage = .shaderRead
                     guard let tex = device.makeTexture(descriptor: desc) else { continue }
@@ -349,11 +360,8 @@ final class MetalPortraitRenderer {
             loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: isPortrait)
         }
 
-        ensureRenderTargets(size: size)
+        ensureRenderTargets(size: size, needsDogCards: cardsPerDog > 0)
         guard let slowCache = slowRoomCache,
-              let dogMSAA = dogMSAATexture,
-              let dogResolve = dogResolveTexture,
-              let dogDepth = dogDepthMSAATexture,
               let fallback = fallbackBlackTex,
               let clearTex = fallbackClearTex,
               let drawable = layer.nextDrawable(),
@@ -451,8 +459,8 @@ final class MetalPortraitRenderer {
         )
 
         let lightKey = String(
-            format: "%d-%.2f-%.2f-%.2f-%d-%d",
-            uniforms.roomStyle, uniforms.windowSun, uniforms.exteriorSky, uniforms.moonlight, wKindInt, telemetry.usingBakedRoomTextures ? 1 : 0
+            format: "%d-%.2f-%.2f-%.2f-%.2f-%d-%d",
+            uniforms.roomStyle, uniforms.windowSun, uniforms.exteriorSky, uniforms.moonlight, uniforms.candlelight, wKindInt, telemetry.usingBakedRoomTextures ? 1 : 0
         )
         let nowMedia = CACurrentMediaTime()
         if lightKey != lastSlowLightKey || (nowMedia - lastSlowBuildTime) >= 60.0 {
@@ -481,7 +489,10 @@ final class MetalPortraitRenderer {
 
         let poseHz = max(1, snapshot.poseUpdateHz)
         let poseBucket = Int64((elapsedSeconds * Double(poseHz)).rounded(.down))
-        if poseBucket != lastDogPoseBucket {
+        if cardsPerDog > 0, poseBucket != lastDogPoseBucket,
+           let dogMSAA = dogMSAATexture,
+           let dogResolve = dogResolveTexture,
+           let dogDepth = dogDepthMSAATexture {
             let cardCount = updateDogCards(snapshot: snapshot, quantizedTime: Double(poseBucket) / Double(poseHz))
             let dogPass = MTLRenderPassDescriptor()
             dogPass.colorAttachments[0].texture = dogMSAA
@@ -506,6 +517,9 @@ final class MetalPortraitRenderer {
             lastDogPoseBucket = poseBucket
             telemetry.dogPoseRebuilds += 1
             telemetry.activeCardCount = cardCount
+        } else if cardsPerDog == 0 {
+            lastCardCount = 0
+            telemetry.activeCardCount = 0
         }
 
         let finalPass = MTLRenderPassDescriptor()
@@ -518,7 +532,8 @@ final class MetalPortraitRenderer {
             enc.setRenderPipelineState(compositePipeline)
             enc.setFragmentTexture(slowCache, index: 0)
             // CRITICAL: never sample uncleared dogResolve when cardsPerDog == 0 (bind transparent clearTex!)
-            enc.setFragmentTexture(lastCardCount > 0 ? dogResolve : clearTex, index: 1)
+            let activeCardTex = (lastCardCount > 0 ? dogResolveTexture : nil) ?? clearTex
+            enc.setFragmentTexture(activeCardTex, index: 1)
             enc.setFragmentTexture(bakedFireTex ?? fallback, index: 2)
             enc.setFragmentTexture(bakedWindowMaskTex ?? fallback, index: 3)
             enc.setFragmentTexture(paperToothTex ?? fallback, index: 4)
@@ -556,38 +571,54 @@ final class MetalPortraitRenderer {
         telemetry.drawableSize = size
     }
 
-    private func ensureRenderTargets(size: CGSize) {
-        guard size != lastDrawableSize || slowRoomCache == nil else { return }
-        lastDrawableSize = size
-        let w = Int(size.width)
-        let h = Int(size.height)
+    private func ensureRenderTargets(size: CGSize, needsDogCards: Bool) {
+        let sizeChanged = (size != lastDrawableSize)
+        if sizeChanged || slowRoomCache == nil {
+            lastDrawableSize = size
+            let w = Int(size.width)
+            let h = Int(size.height)
 
-        let slowDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
-        slowDesc.usage = [.renderTarget, .shaderRead]
-        slowDesc.storageMode = .private
-        slowRoomCache = device.makeTexture(descriptor: slowDesc)
+            let slowDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
+            slowDesc.usage = [.renderTarget, .shaderRead]
+            slowDesc.storageMode = .private
+            slowRoomCache = device.makeTexture(descriptor: slowDesc)
 
-        let dogResolveDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
-        dogResolveDesc.usage = [.renderTarget, .shaderRead]
-        dogResolveDesc.storageMode = .private
-        dogResolveTexture = device.makeTexture(descriptor: dogResolveDesc)
+            // Release old card targets on resize; reallocate lazily only if cardsPerDog > 0 (saves ~24 MiB VRAM!)
+            dogResolveTexture = nil
+            dogMSAATexture = nil
+            dogDepthMSAATexture = nil
+            lastSlowLightKey = ""
+            lastDogPoseBucket = -1
+        }
 
-        let msaaDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
-        msaaDesc.textureType = .type2DMultisample
-        msaaDesc.sampleCount = 4
-        msaaDesc.usage = .renderTarget
-        msaaDesc.storageMode = .memoryless
-        dogMSAATexture = device.makeTexture(descriptor: msaaDesc)
+        if needsDogCards && (dogResolveTexture == nil || dogMSAATexture == nil || dogDepthMSAATexture == nil) {
+            let w = Int(size.width)
+            let h = Int(size.height)
 
-        let depthDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: w, height: h, mipmapped: false)
-        depthDesc.textureType = .type2DMultisample
-        depthDesc.sampleCount = 4
-        depthDesc.usage = .renderTarget
-        depthDesc.storageMode = .memoryless
-        dogDepthMSAATexture = device.makeTexture(descriptor: depthDesc)
+            let dogResolveDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
+            dogResolveDesc.usage = [.renderTarget, .shaderRead]
+            dogResolveDesc.storageMode = .private
+            dogResolveTexture = device.makeTexture(descriptor: dogResolveDesc)
 
-        lastSlowLightKey = ""
-        lastDogPoseBucket = -1
+            let msaaDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
+            msaaDesc.textureType = .type2DMultisample
+            msaaDesc.sampleCount = 4
+            msaaDesc.usage = .renderTarget
+            msaaDesc.storageMode = .memoryless
+            dogMSAATexture = device.makeTexture(descriptor: msaaDesc)
+
+            let depthDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: w, height: h, mipmapped: false)
+            depthDesc.textureType = .type2DMultisample
+            depthDesc.sampleCount = 4
+            depthDesc.usage = .renderTarget
+            depthDesc.storageMode = .memoryless
+            dogDepthMSAATexture = device.makeTexture(descriptor: depthDesc)
+            lastDogPoseBucket = -1
+        } else if !needsDogCards && dogResolveTexture != nil {
+            dogResolveTexture = nil
+            dogMSAATexture = nil
+            dogDepthMSAATexture = nil
+        }
     }
 
     private static func make1x1Texture(device: any MTLDevice, rgba: [UInt8]) -> (any MTLTexture)? {
