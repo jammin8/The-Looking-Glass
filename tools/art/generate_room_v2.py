@@ -46,12 +46,19 @@ def parse_args() -> argparse.Namespace:
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     parser = argparse.ArgumentParser(description="Generate v2 painted-realism sanctuary room passes.")
     parser.add_argument("--style", choices=["stone-hearth", "sunlit-cottage"], default="stone-hearth")
+    parser.add_argument("--orientation", choices=["landscape", "portrait"], default="landscape")
     parser.add_argument("--out", required=True)
-    parser.add_argument("--width", type=int, default=2048)
-    parser.add_argument("--height", type=int, default=1536)
+    parser.add_argument("--width", type=int, default=0)
+    parser.add_argument("--height", type=int, default=0)
     parser.add_argument("--samples", type=int, default=64)
     parser.add_argument("--preview-out", default="", help="Optional directory for dusk/day review PNGs")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.width <= 0 or args.height <= 0:
+        if args.orientation == "portrait":
+            args.width, args.height = 1536, 2048
+        else:
+            args.width, args.height = 2048, 1536
+    return args
 
 
 def strip_png_metadata(path: Path) -> None:
@@ -110,13 +117,22 @@ def configure_cycles(width: int, height: int, samples: int) -> None:
     scene.view_settings.exposure = 0.0
 
 
-def setup_camera() -> bpy.types.Object:
+def setup_camera(orientation: str = "landscape") -> bpy.types.Object:
     cam_data = bpy.data.cameras.new("SanctuaryCamera")
-    cam_data.lens = 32.0
-    cam_data.sensor_width = 36.0
-    cam_data.sensor_fit = "HORIZONTAL"
-    cam_data.shift_x = 0.0
-    cam_data.shift_y = -0.09229
+    if orientation == "portrait":
+        # Vertical 3:4 framing (1536x2048) capturing the tall gothic window & soaring stone hood
+        cam_data.lens = 26.0
+        cam_data.sensor_width = 27.0
+        cam_data.sensor_height = 36.0
+        cam_data.sensor_fit = "VERTICAL"
+        cam_data.shift_x = 0.0
+        cam_data.shift_y = -0.045
+    else:
+        cam_data.lens = 32.0
+        cam_data.sensor_width = 36.0
+        cam_data.sensor_fit = "HORIZONTAL"
+        cam_data.shift_x = 0.0
+        cam_data.shift_y = -0.09229
     cam_data.clip_start = 0.1
     cam_data.clip_end = 100.0
 
@@ -684,7 +700,7 @@ def main() -> None:
 
     reset_scene()
     configure_cycles(args.width, args.height, args.samples)
-    setup_camera()
+    setup_camera(args.orientation)
 
     rug_png = tmp_dir / "persian_rug.png"
     generate_persian_rug_png(rug_png)

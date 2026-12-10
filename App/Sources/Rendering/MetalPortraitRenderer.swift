@@ -80,12 +80,13 @@ final class MetalPortraitRenderer {
     private var lastSlowBuildTime: CFTimeInterval = -1000
     private var lastDogPoseBucket: Int64 = -1
     private var lastDrawableSize: CGSize = .zero
+    private var loadedOrientationIsPortrait: Bool? = nil
 
     var roomStyle: RoomStyleID = .enchantedStoneHearth {
         didSet {
             if roomStyle != oldValue {
                 telemetry.activeRoomStyle = roomStyle
-                loadBakedRoomTexturesIfAvailable(for: roomStyle)
+                loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: loadedOrientationIsPortrait ?? false)
                 lastSlowLightKey = ""
             }
         }
@@ -143,7 +144,7 @@ final class MetalPortraitRenderer {
 
         self.fallbackBlackTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 255])
         self.paperToothTex = Self.makeColdPressPaperTexture(device: device, size: 512)
-        loadBakedRoomTexturesIfAvailable(for: roomStyle)
+        loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: false)
     }
 
     func configureLayer(_ layer: CAMetalLayer) {
@@ -163,8 +164,11 @@ final class MetalPortraitRenderer {
         lastDogPoseBucket = -1
     }
 
-    func loadBakedRoomTexturesIfAvailable(for style: RoomStyleID) {
-        let folder = (style == .enchantedStoneHearth) ? "Rooms/stone-hearth" : "Rooms/sunlit-cottage"
+    func loadBakedRoomTexturesIfAvailable(for style: RoomStyleID, isPortrait: Bool) {
+        let baseFolder = (style == .enchantedStoneHearth) ? "Rooms/stone-hearth" : "Rooms/sunlit-cottage"
+        let orientSubdir = isPortrait ? "\(baseFolder)/portrait" : "\(baseFolder)/landscape"
+        loadedOrientationIsPortrait = isPortrait
+
         let opts: [MTKTextureLoader.Option: Any] = [
             .SRGB: true,
             .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
@@ -174,10 +178,13 @@ final class MetalPortraitRenderer {
         func loadTex(_ name: String, srgb: Bool = true) -> (any MTLTexture)? {
             var localOpts = opts
             localOpts[.SRGB] = srgb
-            for ext in ["ktx", "png"] {
-                if let url = Bundle.main.url(forResource: name, withExtension: ext, subdirectory: folder) {
-                    if let tex = try? textureLoader.newTexture(URL: url, options: localOpts) {
-                        return tex
+            // Try orientation-specific folder first, then fallback to base room folder
+            for dir in [orientSubdir, baseFolder] {
+                for ext in ["ktx", "png"] {
+                    if let url = Bundle.main.url(forResource: name, withExtension: ext, subdirectory: dir) {
+                        if let tex = try? textureLoader.newTexture(URL: url, options: localOpts) {
+                            return tex
+                        }
                     }
                 }
             }
@@ -202,6 +209,11 @@ final class MetalPortraitRenderer {
         let startTime = CACurrentMediaTime()
         let size = layer.drawableSize
         guard size.width >= 64, size.height >= 64 else { return }
+
+        let isPortrait = size.height > size.width
+        if loadedOrientationIsPortrait != isPortrait {
+            loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: isPortrait)
+        }
 
         ensureRenderTargets(size: size)
         guard let slowCache = slowRoomCache,

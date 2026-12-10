@@ -47,6 +47,16 @@ public struct SceneCamera: Sendable, Codable, Equatable {
         referenceDepthM: 2.60
     )
 
+    /// Vertical 3:4 framing (1536x2048) emphasizing the tall gothic window and soaring stone hearth hood.
+    public static let cottagePortrait = SceneCamera(
+        heightM: 0.95,
+        focalMM: 26.0,
+        sensorWidthMM: 27.0,
+        sensorHeightMM: 36.0,
+        horizonY: 0.565,
+        referenceDepthM: 2.85
+    )
+
     public init(
         heightM: Double,
         focalMM: Double,

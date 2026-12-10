@@ -21,6 +21,7 @@ final class PortraitViewController: UIViewController {
     private var maintenancePanel: UIVisualEffectView?
     private var diagnosticsLabel: UILabel?
     private var roomControl: UISegmentedControl?
+    private var orientationControl: UISegmentedControl?
     private var tierControl: UISegmentedControl?
     private var cardsControl: UISegmentedControl?
     private var timeSlider: UISlider?
@@ -29,7 +30,13 @@ final class PortraitViewController: UIViewController {
 
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        switch session.orientationMode {
+        case .autoFollowDevice: return .all
+        case .landscape4x3: return .landscape
+        case .portrait3x4: return [.portrait, .portraitUpsideDown]
+        }
+    }
 
     private var activeScreen: UIScreen? {
         view.window?.windowScene?.screen
@@ -151,6 +158,7 @@ final class PortraitViewController: UIViewController {
         let onboarding = OnboardingViewController(
             weatherService: session.weatherService,
             selectedRoom: session.selectedRoomStyle,
+            selectedOrientation: session.orientationMode,
             selectedTier: session.sensors.telemetry.activeTier,
             nightDimEnabled: session.nightDimEnabled
         )
@@ -159,6 +167,10 @@ final class PortraitViewController: UIViewController {
             self.session.selectedRoomStyle = style
             self.renderer?.roomStyle = style
             self.roomControl?.selectedSegmentIndex = (style == .sunlitStorybookCottage) ? 1 : 0
+        }
+        onboarding.onOrientationSelected = { [weak self] mode in
+            guard let self else { return }
+            self.applyOrientationMode(mode)
         }
         onboarding.onTierChanged = { [weak self] tier in
             guard let self else { return }
@@ -211,6 +223,17 @@ final class PortraitViewController: UIViewController {
         roomSeg.addTarget(self, action: #selector(onRoomChanged(_:)), for: .valueChanged)
         self.roomControl = roomSeg
 
+        let orientSeg = UISegmentedControl(items: ["Auto", "Landscape", "Portrait"])
+        orientSeg.selectedSegmentIndex = {
+            switch session.orientationMode {
+            case .autoFollowDevice: return 0
+            case .landscape4x3: return 1
+            case .portrait3x4: return 2
+            }
+        }()
+        orientSeg.addTarget(self, action: #selector(onOrientationChanged(_:)), for: .valueChanged)
+        self.orientationControl = orientSeg
+
         let tierSeg = UISegmentedControl(items: ["T0 Touch", "T1 Knock", "T2 Mic", "T3 Camera"])
         tierSeg.selectedSegmentIndex = 1
         tierSeg.addTarget(self, action: #selector(onTierChanged(_:)), for: .valueChanged)
@@ -240,7 +263,7 @@ final class PortraitViewController: UIViewController {
         closeBtn.setTitle("Return to Fullscreen Painting", for: .normal)
         closeBtn.addTarget(self, action: #selector(toggleMaintenanceOverlay), for: .touchUpInside)
 
-        for v: UIView in [header, info, roomSeg, tierSeg, cardsSeg, slider, onboardingBtn, previewBtn, closeBtn] {
+        for v: UIView in [header, info, roomSeg, orientSeg, tierSeg, cardsSeg, slider, onboardingBtn, previewBtn, closeBtn] {
             stack.addArrangedSubview(v)
         }
 
@@ -265,6 +288,32 @@ final class PortraitViewController: UIViewController {
         session.selectedRoomStyle = style
         renderer?.roomStyle = style
         refreshDiagnosticsText()
+    }
+
+    @objc private func onOrientationChanged(_ sender: UISegmentedControl) {
+        let modes: [FrameOrientationMode] = [.autoFollowDevice, .landscape4x3, .portrait3x4]
+        applyOrientationMode(modes[min(sender.selectedSegmentIndex, modes.count - 1)])
+        refreshDiagnosticsText()
+    }
+
+    private func applyOrientationMode(_ mode: FrameOrientationMode) {
+        session.orientationMode = mode
+        orientationControl?.selectedSegmentIndex = {
+            switch mode {
+            case .autoFollowDevice: return 0
+            case .landscape4x3: return 1
+            case .portrait3x4: return 2
+            }
+        }()
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+        if let windowScene = view.window?.windowScene {
+            let mask: UIInterfaceOrientationMask = switch mode {
+            case .autoFollowDevice: .all
+            case .landscape4x3: .landscape
+            case .portrait3x4: .portrait
+            }
+            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        }
     }
 
     @objc private func onTierChanged(_ sender: UISegmentedControl) {

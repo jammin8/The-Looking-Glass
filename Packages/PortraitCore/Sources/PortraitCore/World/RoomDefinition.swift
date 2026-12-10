@@ -1,3 +1,10 @@
+/// Supported physical frame orientations for the 4:3 / 3:4 iPad display.
+public enum FrameOrientationMode: String, Sendable, Codable, Equatable, CaseIterable {
+    case autoFollowDevice
+    case landscape4x3
+    case portrait3x4
+}
+
 /// Declarative room definition allowing the app to host multiple selectable storybook sanctuaries
 /// without duplicating dog rigs or motion assets.
 public enum RoomStyleID: String, Sendable, Codable, Equatable, CaseIterable {

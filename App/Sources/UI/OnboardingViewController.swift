@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class OnboardingViewController: UIViewController {
     var onRoomSelected: ((RoomStyleID) -> Void)?
+    var onOrientationSelected: ((FrameOrientationMode) -> Void)?
     var onTierChanged: ((SensorPrivacyTier) -> Void)?
     var onLocationUpdated: ((CoarseLocation) -> Void)?
     var onNightDimChanged: ((Bool) -> Void)?
@@ -15,6 +16,7 @@ final class OnboardingViewController: UIViewController {
 
     private let weatherService: LocalWeatherService
     private var selectedRoom: RoomStyleID
+    private var selectedOrientation: FrameOrientationMode
     private var selectedTier: SensorPrivacyTier
     private var nightDimEnabled: Bool
     private var currentPage = 0
@@ -37,11 +39,13 @@ final class OnboardingViewController: UIViewController {
     init(
         weatherService: LocalWeatherService,
         selectedRoom: RoomStyleID,
+        selectedOrientation: FrameOrientationMode,
         selectedTier: SensorPrivacyTier,
         nightDimEnabled: Bool
     ) {
         self.weatherService = weatherService
         self.selectedRoom = selectedRoom
+        self.selectedOrientation = selectedOrientation
         self.selectedTier = selectedTier
         self.nightDimEnabled = nightDimEnabled
         super.init(nibName: nil, bundle: nil)
@@ -171,7 +175,7 @@ final class OnboardingViewController: UIViewController {
         }
     }
 
-    // MARK: - Page 1: Multi-Room Picker
+    // MARK: - Page 1: Multi-Room & Orientation Picker
 
     private func buildRoomPickerPage() {
         for room in RoomDefinition.builtInRooms {
@@ -194,6 +198,27 @@ final class OnboardingViewController: UIViewController {
             }, for: .touchUpInside)
             bodyStack.addArrangedSubview(btn)
         }
+
+        let orientLabel = UILabel()
+        orientLabel.text = "Frame Layout Orientation"
+        orientLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        orientLabel.textColor = mutedInk
+        bodyStack.addArrangedSubview(orientLabel)
+
+        let orientSeg = UISegmentedControl(items: ["Auto", "Landscape 4:3", "Portrait 3:4"])
+        switch selectedOrientation {
+        case .autoFollowDevice: orientSeg.selectedSegmentIndex = 0
+        case .landscape4x3: orientSeg.selectedSegmentIndex = 1
+        case .portrait3x4: orientSeg.selectedSegmentIndex = 2
+        }
+        orientSeg.addAction(UIAction { [weak self, weak orientSeg] _ in
+            guard let self, let orientSeg else { return }
+            let modes: [FrameOrientationMode] = [.autoFollowDevice, .landscape4x3, .portrait3x4]
+            let picked = modes[min(orientSeg.selectedSegmentIndex, modes.count - 1)]
+            self.selectedOrientation = picked
+            self.onOrientationSelected?(picked)
+        }, for: .valueChanged)
+        bodyStack.addArrangedSubview(orientSeg)
     }
 
     // MARK: - Page 2: Location & Weather
