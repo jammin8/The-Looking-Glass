@@ -26,16 +26,14 @@ jobs:
 
   core-linux:
     name: core-linux
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    container:
+      image: swift:6.0-noble
     permissions:
       contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Setup Swift
-        uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a # v2.4.0
-        with:
-          swift-version: "6.0"
       - name: Test PortraitCore
         working-directory: Packages/PortraitCore
         run: swift test
