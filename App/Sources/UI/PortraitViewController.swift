@@ -208,7 +208,7 @@ final class PortraitViewController: UIViewController {
             guard let self else { return }
             self.session.selectedRoomStyle = style
             self.renderer?.roomStyle = style
-            self.roomControl?.selectedSegmentIndex = (style == .sunlitStorybookCottage) ? 1 : 0
+            self.roomControl?.selectedSegmentIndex = RoomStyleID.allCases.firstIndex(of: style) ?? 0
         }
         onboarding.onOrientationSelected = { [weak self] mode in
             guard let self else { return }
@@ -266,8 +266,8 @@ final class PortraitViewController: UIViewController {
         info.numberOfLines = 0
         self.diagnosticsLabel = info
 
-        let roomSeg = UISegmentedControl(items: ["Stone Hearth", "Sunlit Cottage"])
-        roomSeg.selectedSegmentIndex = (session.selectedRoomStyle == .sunlitStorybookCottage) ? 1 : 0
+        let roomSeg = UISegmentedControl(items: ["Hearth", "Conservatory", "Cottage", "Winter"])
+        roomSeg.selectedSegmentIndex = RoomStyleID.allCases.firstIndex(of: session.selectedRoomStyle) ?? 0
         roomSeg.addTarget(self, action: #selector(onRoomChanged(_:)), for: .valueChanged)
         self.roomControl = roomSeg
 
@@ -332,7 +332,8 @@ final class PortraitViewController: UIViewController {
     }
 
     @objc private func onRoomChanged(_ sender: UISegmentedControl) {
-        let style: RoomStyleID = (sender.selectedSegmentIndex == 1) ? .sunlitStorybookCottage : .enchantedStoneHearth
+        let all = RoomStyleID.allCases
+        let style = all[min(max(0, sender.selectedSegmentIndex), all.count - 1)]
         session.selectedRoomStyle = style
         renderer?.roomStyle = style
         refreshDiagnosticsText()
