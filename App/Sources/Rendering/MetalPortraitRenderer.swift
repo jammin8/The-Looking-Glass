@@ -899,7 +899,7 @@ final class MetalPortraitRenderer {
         var buf = [UInt16](repeating: 65535, count: w * h)
         let bytesPerRow = w * MemoryLayout<UInt16>.stride
         let cs = CGColorSpaceCreateDeviceGray()
-        let bitmapInfo = CGBitmapInfo.byteOrder16Host.rawValue | CGImageAlphaInfo.none.rawValue
+        let bitmapInfo = CGBitmapInfo.byteOrder16Little.rawValue | CGImageAlphaInfo.none.rawValue
         let drew: Bool = buf.withUnsafeMutableBytes { raw in
             guard let base = raw.baseAddress,
                   let ctx = CGContext(
