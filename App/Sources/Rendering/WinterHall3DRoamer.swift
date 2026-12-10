@@ -11,6 +11,7 @@ struct Room3DSceneMetadata: Decodable, Sendable {
     struct WalkableNavMesh: Decodable, Sendable {
         let nodes: [String: [Float]]
         let edges: [[String]]
+        let obstacles: [String: [Float]]?
         let waypoints: [String: [Float]]?
         let transitions: [NavTransition]?
     }
@@ -84,6 +85,18 @@ struct RoamingDogRenderState: Sendable {
     var currentZone: String = "daybed"
 }
 
+struct RoamerNavigationState: Sendable {
+    var currentNode: String
+    var pathQueue: [String]
+    var segmentStartNode: String
+    var segmentEndNode: String
+    var segmentProgress: Float
+    var facingRight: Bool
+    var dwellRemainingSeconds: Double
+    var daybedBlend: Float
+    var visitCounter: Int
+}
+
 /// Calm, foot-locked 3D NavMesh controller for roaming the 1:1 Candlelit Winter Hall.
 /// Moves between verified obstacle-free waypoints (daybed, Persian rug, snowy window seat,
 /// candlelit pine tree base, and vaulted oak corridor) with parabolic daybed hops,
@@ -126,7 +139,7 @@ final class WinterHall3DRoamer {
         "daybed"
     ]
 
-    init(scene: Room3DSceneMetadata) {
+    init(scene: Room3DSceneMetadata, restoring state: RoamerNavigationState? = nil) {
         self.scene = scene
         self.viewMat = scene.simdViewMatrix
         self.viewProjMat = scene.simdViewProjectionMatrix
@@ -152,10 +165,56 @@ final class WinterHall3DRoamer {
         }
         self.jumpPairs = jumps
 
-        let startPos = parsedNodes["daybed"] ?? parsedNodes.values.first ?? SIMD3<Float>(1.3, 2.7, 0.48)
-        self.worldPos = startPos
-        self.segmentStartPos = startPos
-        self.segmentEndPos = startPos
+        let fallbackPos = parsedNodes["daybed"] ?? parsedNodes.values.first ?? SIMD3<Float>(1.3, 2.7, 0.48)
+        if let s = state, let curPos = parsedNodes[s.currentNode] {
+            self.currentNode = s.currentNode
+            self.pathQueue = s.pathQueue.filter { parsedNodes[$0] != nil }
+            self.facingRight = s.facingRight
+            self.dwellRemainingSeconds = s.dwellRemainingSeconds
+            self.daybedBlend = s.daybedBlend
+            self.visitCounter = s.visitCounter
+            if s.segmentProgress < 1.0,
+               let p0 = parsedNodes[s.segmentStartNode],
+               let p1 = parsedNodes[s.segmentEndNode] {
+                self.segmentStartNode = s.segmentStartNode
+                self.segmentEndNode = s.segmentEndNode
+                self.segmentStartPos = p0
+                self.segmentEndPos = p1
+                self.segmentLengthM = simd_distance(p0, p1)
+                self.segmentProgress = max(0.0, min(1.0, s.segmentProgress))
+                self.segmentIsJump = jumps.contains("\(s.segmentStartNode)->\(s.segmentEndNode)")
+                var pos = simd_mix(p0, p1, SIMD3<Float>(repeating: self.segmentProgress))
+                if self.segmentIsJump {
+                    pos.z += sin(self.segmentProgress * .pi) * 0.24
+                }
+                self.worldPos = pos
+            } else {
+                self.segmentStartNode = s.currentNode
+                self.segmentEndNode = s.currentNode
+                self.segmentStartPos = curPos
+                self.segmentEndPos = curPos
+                self.segmentProgress = 1.0
+                self.worldPos = curPos
+            }
+        } else {
+            self.worldPos = fallbackPos
+            self.segmentStartPos = fallbackPos
+            self.segmentEndPos = fallbackPos
+        }
+    }
+
+    func exportNavigationState() -> RoamerNavigationState {
+        RoamerNavigationState(
+            currentNode: currentNode,
+            pathQueue: pathQueue,
+            segmentStartNode: segmentStartNode,
+            segmentEndNode: segmentEndNode,
+            segmentProgress: segmentProgress,
+            facingRight: facingRight,
+            dwellRemainingSeconds: dwellRemainingSeconds,
+            daybedBlend: daybedBlend,
+            visitCounter: visitCounter
+        )
     }
 
     var sceneMetadata: Room3DSceneMetadata { scene }
@@ -179,10 +238,17 @@ final class WinterHall3DRoamer {
             return
         }
 
-        // Check daybed area first (lower-right foreground)
-        if normalizedUV.x > 0.56 && normalizedUV.y < 0.46, nodes["daybed"] != nil {
-            navigate(to: "daybed")
-            return
+        // Ray-test the actual 3D daybed cushion box (z = 0.48m) first so taps on tree_base/corridor behind it never misroute to daybed!
+        if let bedBounds = scene.walkableNavMesh.obstacles?["daybed"], bedBounds.count == 4, nodes["daybed"] != nil {
+            let bedZ = nodes["daybed"]?.z ?? 0.48
+            let tBed = (bedZ - pNear.z) / dir.z
+            if tBed > 0 {
+                let bedHit = pNear + dir * tBed
+                if bedHit.x >= bedBounds[0] && bedHit.x <= bedBounds[1] && bedHit.y >= bedBounds[2] && bedHit.y <= bedBounds[3] {
+                    navigate(to: "daybed")
+                    return
+                }
+            }
         }
 
         let tFloor = (0.0 - pNear.z) / dir.z
@@ -207,13 +273,18 @@ final class WinterHall3DRoamer {
         }
     }
 
-    /// Immediately picks the next unvisited iconic Winter Hall zone and begins walking there.
+    /// Immediately picks the next unvisited iconic Winter Hall zone from the stable cycle (never skips persian_rug!).
     func triggerNextRoamNow() {
-        let valid = preferredZones.filter { nodes[$0] != nil && $0 != currentNode }
-        guard !valid.isEmpty else { return }
-        let target = valid[visitCounter % valid.count]
-        visitCounter += 1
-        navigate(to: target)
+        let stable = preferredZones.filter { nodes[$0] != nil }
+        guard !stable.isEmpty else { return }
+        for _ in 0..<stable.count {
+            let target = stable[visitCounter % stable.count]
+            visitCounter = (visitCounter + 1) % stable.count
+            if target != currentNode {
+                navigate(to: target)
+                return
+            }
+        }
     }
 
     func navigate(to destination: String) {

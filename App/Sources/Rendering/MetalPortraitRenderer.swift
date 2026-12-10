@@ -353,7 +353,8 @@ final class MetalPortraitRenderer {
 
             usingOilPaintingMode = (oilPlateDuskTex != nil)
             if usingOilPaintingMode {
-                // Optional true 1:1 3D scene depth + floor mask + lightmap + NavMesh (Candlelit Winter Hall)
+                // Preserve roaming zone/route across Landscape <-> Portrait orientation switches!
+                let preservedNavState = (style == .candlelitWinterHall) ? roamer3D?.exportNavigationState() : nil
                 sceneDepth16Tex = nil
                 sceneFloorMaskTex = nil
                 sceneLightmapTex = nil
@@ -372,12 +373,16 @@ final class MetalPortraitRenderer {
                     if let lmURL = Bundle.main.url(forResource: "winter_hall_lightmap", withExtension: "png", subdirectory: oilDir) {
                         sceneLightmapTex = try? textureLoader.newTexture(URL: lmURL, options: opts)
                     }
-                    roamer3D = WinterHall3DRoamer(scene: meta)
+                    roamer3D = WinterHall3DRoamer(scene: meta, restoring: preservedNavState)
                     print("[LookingGlass] Loaded 1:1 3D roaming scene '\(oilDir)': depth=\(depthTex.width)x\(depthTex.height) floorMask=\(sceneFloorMaskTex != nil) lightmap=\(sceneLightmapTex != nil) nodes=\(meta.walkableNavMesh.nodes.count)")
                 }
                 telemetry.has3DRoaming = (roamer3D != nil)
+                if roamer3D == nil {
+                    telemetry.roamingZone = "static"
+                }
 
-                // Release legacy Cycles room passes to keep A12 RAM ultra-low
+                // Release legacy Cycles room passes & unused 24 MiB slowRoomCache to keep A12 RAM ultra-low
+                slowRoomCache = nil; dogMSAATexture = nil; dogResolveTexture = nil; dogDepthMSAATexture = nil
                 bakedSunTex = nil; bakedSkyTex = nil; bakedFireTex = nil; bakedCandleTex = nil; bakedWindowMaskTex = nil
                 telemetry.usingBakedRoomTextures = true
                 print("[LookingGlass] Loaded cohesive oil-painting room '\(oilDir)': day=\(oilPlateDayTex != nil) dusk=\(oilPlateDuskTex != nil) night=\(oilPlateNightTex != nil) dogPatch=\(oilDogAwakePatchTex != nil) blinkPatch=\(oilDogBlinkPatchTex != nil) asleepPatch=\(oilDogAsleepPatchTex != nil) 3d=\(roamer3D != nil)")
@@ -389,6 +394,9 @@ final class MetalPortraitRenderer {
         usingOilPaintingMode = false
         oilPlateDayTex = nil; oilPlateDuskTex = nil; oilPlateNightTex = nil
         oilDogAwakePatchTex = nil; oilDogBlinkPatchTex = nil; oilDogAsleepPatchTex = nil
+        sceneDepth16Tex = nil; sceneFloorMaskTex = nil; sceneLightmapTex = nil; roamer3D = nil
+        telemetry.has3DRoaming = false
+        telemetry.roamingZone = "static"
 
         // 2. Legacy baked-pass fallback (when oil-painting plates are not yet present)
         let hasOrientDir = Bundle.main.url(forResource: "room_sky", withExtension: "png", subdirectory: orientSubdir) != nil
@@ -515,9 +523,7 @@ final class MetalPortraitRenderer {
             loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: isPortrait)
         }
 
-        ensureRenderTargets(size: size, needsDogCards: cardsPerDog > 0)
-        guard let slowCache = slowRoomCache,
-              let fallback = fallbackBlackTex,
+        guard let fallback = fallbackBlackTex,
               let clearTex = fallbackClearTex,
               let drawable = layer.nextDrawable(),
               let cmdBuf = commandQueue.makeCommandBuffer() else {
@@ -728,6 +734,9 @@ final class MetalPortraitRenderer {
             return
         }
 
+        ensureRenderTargets(size: size, needsDogCards: cardsPerDog > 0)
+        guard let slowCache = slowRoomCache else { return }
+
         let lightKey = String(
             format: "%d-%.2f-%.2f-%.2f-%.2f-%d-%d",
             uniforms.roomStyle, uniforms.windowSun, uniforms.exteriorSky, uniforms.moonlight, uniforms.candlelight, wKindInt, telemetry.usingBakedRoomTextures ? 1 : 0
@@ -934,20 +943,25 @@ final class MetalPortraitRenderer {
         var buf = [UInt8](repeating: 0, count: bytesPerRow * h)
         let cs = CGColorSpaceCreateDeviceRGB()
         let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        guard let ctx = CGContext(
-            data: &buf,
-            width: w,
-            height: h,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: cs,
-            bitmapInfo: info
-        ) else { return nil }
-        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
-        // Fast pointer-based un-premultiply (skips 0 and 255 pixels immediately; cuts Debug startup by ~3s on A12!)
-        buf.withUnsafeMutableBufferPointer { ptr in
-            guard let basePtr = ptr.baseAddress else { return }
-            let totalBytes = w * h * 4
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: w, height: h, mipmapped: false)
+        desc.usage = .shaderRead
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+
+        let ok: Bool = buf.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress,
+                  let ctx = CGContext(
+                      data: base,
+                      width: w,
+                      height: h,
+                      bitsPerComponent: 8,
+                      bytesPerRow: bytesPerRow,
+                      space: cs,
+                      bitmapInfo: info
+                  ) else { return false }
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+            let basePtr = base.assumingMemoryBound(to: UInt8.self)
+            let totalBytes = bytesPerRow * h
             var offset = 0
             while offset < totalBytes {
                 let a = Int(basePtr[offset + 3])
@@ -959,12 +973,10 @@ final class MetalPortraitRenderer {
                 }
                 offset += 4
             }
+            tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: bytesPerRow)
+            return true
         }
-        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: w, height: h, mipmapped: false)
-        desc.usage = .shaderRead
-        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
-        tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: buf, bytesPerRow: bytesPerRow)
-        return tex
+        return ok ? tex : nil
     }
 
     private static func make1x1Texture(device: any MTLDevice, rgba: [UInt8]) -> (any MTLTexture)? {

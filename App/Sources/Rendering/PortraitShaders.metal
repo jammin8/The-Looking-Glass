@@ -558,33 +558,37 @@ fragment float4 roomOilPaintingFragment(
     // Use smooth time-of-day glaze multiplier instead of dividing by empty velvet pixels (eliminates chromatic banding!).
     float3 patchTodTint = (float3(1.06, 1.08, 1.14) * wDay + float3(1.0, 1.0, 1.0) * wDusk + float3(0.36, 0.32, 0.36) * wNight) / wSum;
     float daybedWeight = (r.isActive != 0) ? clamp(r.daybedPatchWeight, 0.0, 1.0) : 1.0;
-    float awakeWeight = (1.0 - clamp(u.dogPoseBlend, 0.0, 1.0)) * daybedWeight;
+    bool hasAsleepPatch = (dogAsleepPatch.get_width() > 4);
+    float sleepCrossfade = hasAsleepPatch ? clamp(u.dogPoseBlend, 0.0, 1.0) : 0.0;
+    float awakeWeight = (1.0 - sleepCrossfade) * daybedWeight;
+    // When asleep on daybed without a separate sleep patch, peacefully hold painted eyelids closed!
+    float effectiveBlink = hasAsleepPatch ? clamp(u.dogBlinkAmount, 0.0, 1.0) : clamp(max(u.dogBlinkAmount, u.dogPoseBlend), 0.0, 1.0);
 
     if (dogAwakePatch.get_width() > 4) {
         if (awakeWeight > 0.005) {
             float4 awakeS = dogAwakePatch.sample(s, texUV);
-            if (u.dogBlinkAmount > 0.005 && dogBlinkPatch.get_width() > 4) {
+            if (effectiveBlink > 0.005 && dogBlinkPatch.get_width() > 4) {
                 float4 blinkS = dogBlinkPatch.sample(s, texUV);
-                awakeS = mix(awakeS, blinkS, clamp(u.dogBlinkAmount, 0.0, 1.0));
+                awakeS = mix(awakeS, blinkS, effectiveBlink);
             }
             if (awakeS.a * awakeWeight > 0.005) {
                 float3 litPatch = awakeS.rgb * patchTodTint;
                 col = mix(col, litPatch, awakeS.a * awakeWeight);
             }
         }
-    } else if (u.dogBlinkAmount > 0.005 && dogBlinkPatch.get_width() > 4 && awakeWeight > 0.01) {
+    } else if (effectiveBlink > 0.005 && dogBlinkPatch.get_width() > 4 && awakeWeight > 0.01) {
         // Direct eye-blink patch when the awake dog is already painted in-situ inside the master plates
         float4 blinkS = dogBlinkPatch.sample(s, texUV);
         if (blinkS.a > 0.005) {
             float3 litBlink = blinkS.rgb * patchTodTint;
-            col = mix(col, litBlink, blinkS.a * clamp(u.dogBlinkAmount, 0.0, 1.0) * awakeWeight);
+            col = mix(col, litBlink, blinkS.a * effectiveBlink * awakeWeight);
         }
     }
-    if (u.dogPoseBlend > 0.005 && daybedWeight > 0.005 && dogAsleepPatch.get_width() > 4) {
+    if (sleepCrossfade > 0.005 && daybedWeight > 0.005 && hasAsleepPatch) {
         float4 asleepS = dogAsleepPatch.sample(s, texUV);
         if (asleepS.a > 0.005) {
             float3 litAsleep = asleepS.rgb * patchTodTint;
-            col = mix(col, litAsleep, asleepS.a * clamp(u.dogPoseBlend, 0.0, 1.0) * daybedWeight);
+            col = mix(col, litAsleep, asleepS.a * sleepCrossfade * daybedWeight);
         }
     }
 
@@ -646,11 +650,13 @@ fragment float4 roomOilPaintingFragment(
                         rSample = mix(rSample, rb, clamp(r.poseCrossfade, 0.0, 1.0));
                     }
                     float distFade = exp(-reflNorm * 1.55);
-                    float reflOcc = smoothstep(r.dogDepthM - 0.45, r.dogDepthM + 0.10, roomDepthM);
-                    float reflAlpha = rSample.a * oakMask * distFade * plankBreak * hopFade * reflOcc * r.spriteWeight * 0.44;
+                    // oakMask > 0.06 ALREADY guarantees unobstructed visible oak floorboards (furniture & rug are 0 in floor_mask).
+                    // Floor pixels below paws are closer to camera than dogDepthM, so only guard against far background floor behind dog!
+                    float reflBehindGuard = invSmoothstep(r.dogDepthM + 0.15, r.dogDepthM + 0.55, roomDepthM);
+                    float reflAlpha = rSample.a * oakMask * distFade * plankBreak * hopFade * reflBehindGuard * r.spriteWeight * 0.42;
                     float3 reflLin = pow(max(rSample.rgb, float3(0.0)), float3(1.12));
                     float3 reflRGB = reflLin * dogTint * float3(1.14, 0.90, 0.64);
-                    col = mix(col, reflRGB, clamp(reflAlpha, 0.0, 0.46));
+                    col = mix(col, reflRGB, clamp(reflAlpha, 0.0, 0.44));
                 }
             }
         }
