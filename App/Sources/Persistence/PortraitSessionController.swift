@@ -215,8 +215,8 @@ final class PortraitSessionController {
                 if abs(screen.brightness - desired) > 0.04 {
                     screen.brightness = desired
                 }
-            } else if wasInNightDim {
-                // Smoothly restore daytime brightness at 06:00 AM when leaving the night-dim window
+            } else if wasInNightDim || screen.brightness < 0.14 {
+                // Smoothly restore daytime brightness at 06:00 AM (or if stuck dim from prior overnight run)
                 wasInNightDim = false
                 screen.brightness = CGFloat(snap.lighting.displayBrightness)
             }

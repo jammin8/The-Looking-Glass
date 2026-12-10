@@ -454,9 +454,12 @@ fragment float4 roomFinalCompositeFragment(
         }
     }
 
-    // 4B. Optional procedural gouache card layer (when enabled in Phase 0A diagnostics)
+    // 4B. Optional procedural gouache card layer (guarded against NaN / zero alpha)
     float4 dogSample = dogLayer.sample(s, texUV);
-    col = col * (1.0 - dogSample.a) + dogSample.rgb;
+    if (isfinite(dogSample.a) && dogSample.a > 0.001) {
+        float3 safeDogRGB = select(float3(0.0), dogSample.rgb, isfinite(dogSample.rgb));
+        col = col * (1.0 - clamp(dogSample.a, 0.0, 1.0)) + safeDogRGB;
+    }
 
     // 5. Rare Luminous Apparition (original gold-leaf & verdigris brushstrokes)
     if (u.spectralIntensity > 0.001) {

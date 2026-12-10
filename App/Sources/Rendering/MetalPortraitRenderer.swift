@@ -99,7 +99,11 @@ final class MetalPortraitRenderer {
     private var heroDogSphinxTex: (any MTLTexture)?
     private var heroDogAsleepTex: (any MTLTexture)?
     private var fallbackBlackTex: (any MTLTexture)?
+    private var fallbackClearTex: (any MTLTexture)?
     private var paperToothTex: (any MTLTexture)?
+    private var hasLoggedFirstFrame = false
+    private var lastCardCount: Int = 0
+    static var lastInitError: String? = nil
 
     // Decoded from pass_manifest.json for the active room & orientation
     private var activePassPeaks = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
@@ -136,9 +140,20 @@ final class MetalPortraitRenderer {
     private(set) var telemetry = RendererTelemetry()
 
     init?() {
-        guard let device = MTLCreateSystemDefaultDevice(),
-              let queue = device.makeCommandQueue(),
-              let library = device.makeDefaultLibrary() else {
+        Self.lastInitError = nil
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            Self.lastInitError = "MTLCreateSystemDefaultDevice() returned nil"
+            print("[LookingGlass] ERROR: \(Self.lastInitError!)")
+            return nil
+        }
+        guard let queue = device.makeCommandQueue() else {
+            Self.lastInitError = "device.makeCommandQueue() returned nil"
+            print("[LookingGlass] ERROR: \(Self.lastInitError!)")
+            return nil
+        }
+        guard let library = device.makeDefaultLibrary() else {
+            Self.lastInitError = "device.makeDefaultLibrary() returned nil (default.metallib missing)"
+            print("[LookingGlass] ERROR: \(Self.lastInitError!)")
             return nil
         }
         self.device = device
@@ -150,13 +165,13 @@ final class MetalPortraitRenderer {
             let slowDesc = MTLRenderPipelineDescriptor()
             slowDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
             slowDesc.fragmentFunction = library.makeFunction(name: "roomSlowLightFragment")
-            slowDesc.colorAttachments[0].pixelFormat = .rg11b10Float
+            slowDesc.colorAttachments[0].pixelFormat = .rgba16Float
             self.slowRoomPipeline = try device.makeRenderPipelineState(descriptor: slowDesc)
 
             let bakedDesc = MTLRenderPipelineDescriptor()
             bakedDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
             bakedDesc.fragmentFunction = library.makeFunction(name: "roomBakedLightFragment")
-            bakedDesc.colorAttachments[0].pixelFormat = .rg11b10Float
+            bakedDesc.colorAttachments[0].pixelFormat = .rgba16Float
             self.bakedRoomPipeline = try device.makeRenderPipelineState(descriptor: bakedDesc)
 
             let dogDesc = MTLRenderPipelineDescriptor()
@@ -174,11 +189,15 @@ final class MetalPortraitRenderer {
             compDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
             self.compositePipeline = try device.makeRenderPipelineState(descriptor: compDesc)
         } catch {
+            Self.lastInitError = "Pipeline creation failed: \(error)"
+            print("[LookingGlass] ERROR: \(Self.lastInitError!)")
             return nil
         }
 
         self.fallbackBlackTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 255])
+        self.fallbackClearTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 0])
         self.paperToothTex = Self.makeColdPressPaperTexture(device: device, size: 512)
+        print("[LookingGlass] Metal init OK on \(device.name), apple5=\(telemetry.astcSupported)")
         loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: false)
         loadHeroDogSpriteIfAvailable()
     }
@@ -187,8 +206,8 @@ final class MetalPortraitRenderer {
         layer.device = device
         layer.pixelFormat = .bgra8Unorm
         layer.framebufferOnly = true
+        layer.isOpaque = true
         layer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
-        layer.maximumDrawableCount = 2
     }
 
     func rebuildCaches() {
@@ -272,6 +291,7 @@ final class MetalPortraitRenderer {
         }
 
         telemetry.usingBakedRoomTextures = (bakedSkyTex != nil && bakedFireTex != nil)
+        print("[LookingGlass] Loaded room '\(orientSubdir)': baked=\(telemetry.usingBakedRoomTextures) sun=\(bakedSunTex != nil) sky=\(bakedSkyTex != nil) fire=\(bakedFireTex != nil) candle=\(bakedCandleTex != nil) mask=\(bakedWindowMaskTex != nil) peaks=\(activePassPeaks)")
         lastSlowLightKey = ""
     }
 
@@ -312,6 +332,7 @@ final class MetalPortraitRenderer {
         heroDogLoafBlinkTex = loadPremultiplied(["spotted_loaf_chair_blink_sprite", "loaf_chair_blink_sprite"])
         heroDogSphinxTex = loadPremultiplied(["spotted_hearth_sphinx_sprite", "hearth_sphinx_sprite"])
         heroDogAsleepTex = loadPremultiplied(["spotted_asleep_sprite", "asleep_sprite"])
+        print("[LookingGlass] Loaded hero dog sprites: loaf=\(heroDogLoafTex != nil) blink=\(heroDogLoafBlinkTex != nil) sphinx=\(heroDogSphinxTex != nil) asleep=\(heroDogAsleepTex != nil)")
     }
 
     func draw(
@@ -334,6 +355,7 @@ final class MetalPortraitRenderer {
               let dogResolve = dogResolveTexture,
               let dogDepth = dogDepthMSAATexture,
               let fallback = fallbackBlackTex,
+              let clearTex = fallbackClearTex,
               let drawable = layer.nextDrawable(),
               let cmdBuf = commandQueue.makeCommandBuffer() else {
             return
@@ -480,6 +502,7 @@ final class MetalPortraitRenderer {
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: cardCount)
                 enc.endEncoding()
             }
+            lastCardCount = cardCount
             lastDogPoseBucket = poseBucket
             telemetry.dogPoseRebuilds += 1
             telemetry.activeCardCount = cardCount
@@ -487,21 +510,28 @@ final class MetalPortraitRenderer {
 
         let finalPass = MTLRenderPassDescriptor()
         finalPass.colorAttachments[0].texture = drawable.texture
-        finalPass.colorAttachments[0].loadAction = .dontCare
+        finalPass.colorAttachments[0].loadAction = .clear
+        finalPass.colorAttachments[0].clearColor = MTLClearColor(red: 0.02, green: 0.015, blue: 0.012, alpha: 1.0)
         finalPass.colorAttachments[0].storeAction = .store
 
         if let enc = cmdBuf.makeRenderCommandEncoder(descriptor: finalPass) {
             enc.setRenderPipelineState(compositePipeline)
             enc.setFragmentTexture(slowCache, index: 0)
-            enc.setFragmentTexture(dogResolve, index: 1)
+            // CRITICAL: never sample uncleared dogResolve when cardsPerDog == 0 (bind transparent clearTex!)
+            enc.setFragmentTexture(lastCardCount > 0 ? dogResolve : clearTex, index: 1)
             enc.setFragmentTexture(bakedFireTex ?? fallback, index: 2)
             enc.setFragmentTexture(bakedWindowMaskTex ?? fallback, index: 3)
             enc.setFragmentTexture(paperToothTex ?? fallback, index: 4)
-            enc.setFragmentTexture(activeDogTex ?? fallback, index: 5)
-            enc.setFragmentTexture(activeBlinkTex ?? fallback, index: 6)
+            enc.setFragmentTexture(activeDogTex ?? clearTex, index: 5)
+            enc.setFragmentTexture(activeBlinkTex ?? clearTex, index: 6)
             enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
+        }
+
+        if !hasLoggedFirstFrame {
+            hasLoggedFirstFrame = true
+            print("[LookingGlass] First frame submitted: drawable=\(Int(size.width))x\(Int(size.height)) baked=\(telemetry.usingBakedRoomTextures) heroDog=\(uniforms.hasHeroDogSprite) sun=\(uniforms.windowSun) sky=\(uniforms.exteriorSky) fire=\(uniforms.hearthFire) candle=\(uniforms.candlelight) moon=\(uniforms.moonlight) stride=\(MemoryLayout<MetalRoomUniforms>.stride)")
         }
 
         cmdBuf.addCompletedHandler { [weak self] completed in
@@ -532,7 +562,7 @@ final class MetalPortraitRenderer {
         let w = Int(size.width)
         let h = Int(size.height)
 
-        let slowDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg11b10Float, width: w, height: h, mipmapped: false)
+        let slowDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
         slowDesc.usage = [.renderTarget, .shaderRead]
         slowDesc.storageMode = .private
         slowRoomCache = device.makeTexture(descriptor: slowDesc)

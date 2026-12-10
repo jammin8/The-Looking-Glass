@@ -59,6 +59,21 @@ final class PortraitViewController: UIViewController {
             session.onSoftRebuildRequested = { [weak renderer] in
                 renderer?.rebuildCaches()
             }
+        } else {
+            let errLabel = UILabel()
+            errLabel.text = "Living Portrait Metal Error:\n\(MetalPortraitRenderer.lastInitError ?? "Unknown renderer initialization failure")"
+            errLabel.textColor = .white
+            errLabel.numberOfLines = 0
+            errLabel.textAlignment = .center
+            errLabel.font = .monospacedSystemFont(ofSize: 15, weight: .medium)
+            errLabel.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(errLabel)
+            NSLayoutConstraint.activate([
+                errLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                errLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+                errLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 32),
+                errLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32)
+            ])
         }
 
         setupGestures()
