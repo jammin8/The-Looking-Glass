@@ -12,10 +12,11 @@ mkdir -p "$RES/Rooms" "$RES/Dogs/$DOG"
 rsync -a --delete "$PRIV/rooms-packaged/" "$RES/Rooms/"
 rsync -a --delete "$PRIV/dogs-packaged/$DOG/" "$RES/Dogs/$DOG/"
 if [ "${SKIP_ASTC:-0}" != 1 ]; then
+  packdirs=()
   for room in "$RES"/Rooms/*/; do
-    for o in portrait landscape; do [ -d "$room$o" ] && dirs+=("$room$o"); done
+    for o in portrait landscape; do [ -d "$room$o" ] && packdirs+=("$room$o"); done
   done
-  "$ROOT/tools/art/pack_astc.sh" "${dirs[@]}"
+  "$ROOT/tools/art/pack_astc.sh" "${packdirs[@]}"
   # The app prefers .ktx; drop the PNG twins from the bundle copy (the private repo keeps the originals).
   find "$RES/Rooms" -name '*.ktx' | while read -r k; do rm -f "${k%.ktx}.png"; done
 fi
