@@ -358,7 +358,6 @@ fragment float4 roomFinalCompositeFragment(
     constant RoomUniforms& u [[buffer(0)]]
 ) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    constexpr sampler dogS(filter::linear, mip_filter::linear, address::clamp_to_edge);
     constexpr sampler tileS(filter::linear, address::repeat);
     float2 uv = in.uv;
     float2 texUV = float2(uv.x, 1.0 - uv.y);
