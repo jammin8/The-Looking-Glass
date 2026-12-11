@@ -429,7 +429,12 @@ final class MetalPortraitRenderer {
                         loadedProbes = probes
                     }
                     hasSpatialLightProbes = (loadedProbes != nil)
-                    roamer3D = WinterHall3DRoamer(scene: meta, lightProbes: loadedProbes, restoring: preservedNavState)
+                    roamer3D = WinterHall3DRoamer(
+                        scene: meta,
+                        lightProbes: loadedProbes,
+                        hasDaybedPatch: (oilDogAwakePatchTex != nil),
+                        restoring: preservedNavState
+                    )
                     print("[LookingGlass] Loaded 1:1 3D roaming scene '\(oilDir)': depth=\(primaryDepthTex.width)x\(primaryDepthTex.height) baseDepth=\(sceneBaseDepth16Tex != nil) floorMask=\(sceneFloorMaskTex != nil) glassMask=\(maskGlassOakVaultTex != nil) probes=\(hasSpatialLightProbes) emitters=\(atmosphere.gpuEmitters.count) nodes=\(meta.walkableNavMesh.nodes.count)")
                 }
                 telemetry.has3DRoaming = (roamer3D != nil)

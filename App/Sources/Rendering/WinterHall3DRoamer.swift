@@ -186,6 +186,7 @@ struct RoamerNavigationState: Sendable {
 final class WinterHall3DRoamer {
     private let scene: Room3DSceneMetadata
     private let lightProbes: SpatialLightProbeGrid?
+    private let hasDaybedPatch: Bool
     private let viewMat: simd_float4x4
     private let viewProjMat: simd_float4x4
     private let invViewProjMat: simd_float4x4
@@ -223,9 +224,10 @@ final class WinterHall3DRoamer {
         "daybed"
     ]
 
-    init(scene: Room3DSceneMetadata, lightProbes: SpatialLightProbeGrid? = nil, restoring state: RoamerNavigationState? = nil) {
+    init(scene: Room3DSceneMetadata, lightProbes: SpatialLightProbeGrid? = nil, hasDaybedPatch: Bool = true, restoring state: RoamerNavigationState? = nil) {
         self.scene = scene
         self.lightProbes = lightProbes
+        self.hasDaybedPatch = hasDaybedPatch
         self.viewMat = scene.simdViewMatrix
         self.viewProjMat = scene.simdViewProjectionMatrix
         self.invViewProjMat = scene.simdViewProjectionMatrix.inverse
@@ -448,8 +450,8 @@ final class WinterHall3DRoamer {
         }
 
         // Sequential non-overlapping transition between curled daybed oil patch and 3D roaming sprite
-        // (eliminates double-dog ghosting: daybed patch fades cleanly out BEFORE walk sprite fades in!)
-        let settledOnDaybed = (!isMoving && currentNode == "daybed")
+        // (eliminates double-dog ghosting; when no baked daybed patch exists yet, keep 3D sprite visible on chaise!)
+        let settledOnDaybed = (!isMoving && currentNode == "daybed" && hasDaybedPatch)
         let targetDaybed: Float = settledOnDaybed ? 1.0 : 0.0
         let fadeSpeed = Float(dt) * 4.5
         if daybedBlend < targetDaybed {
@@ -457,8 +459,8 @@ final class WinterHall3DRoamer {
         } else {
             daybedBlend = max(targetDaybed, daybedBlend - fadeSpeed)
         }
-        let patchAlpha = max(0.0, min(1.0, (daybedBlend - 0.5) * 2.0))
-        let spriteAlpha = max(0.0, min(1.0, (0.5 - daybedBlend) * 2.0))
+        let patchAlpha: Float = hasDaybedPatch ? max(0.0, min(1.0, (daybedBlend - 0.5) * 2.0)) : 0.0
+        let spriteAlpha: Float = hasDaybedPatch ? max(0.0, min(1.0, (0.5 - daybedBlend) * 2.0)) : 1.0
 
         let targetRest: Float = isMoving ? 0.0 : 1.0
         if restPoseBlend < targetRest {
@@ -479,9 +481,9 @@ final class WinterHall3DRoamer {
         case "window_seat":
             settledPose = .sitWindow
             poseFlipX = false // `spotted_sit_window` natively faces left toward the snowy Gothic window!
-        case "persian_rug", "tree_base":
+        case "daybed", "persian_rug", "hearth_apron", "tree_base":
             settledPose = isNightSleep ? .restAsleep : .restSphinx
-            poseFlipX = (currentNode == "tree_base")
+            poseFlipX = (currentNode == "tree_base" || currentNode == "daybed")
         default:
             settledPose = .walk2
         }
