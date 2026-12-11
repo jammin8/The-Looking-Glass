@@ -528,6 +528,8 @@ final class WinterHall3DRoamer {
         let lmV = max(0.0, min(1.0, (fb.w - worldPos.y) / max(0.01, fb.w - fb.z)))
 
         let isHoppingDaybed = segmentIsJump && (segmentProgress < 1.0)
+        // Also bypass chaise front-rim self-occlusion while resting directly on top of the olive chaise without a baked patch
+        let skipDaybedSelfOcc = isHoppingDaybed || (!hasDaybedPatch && !isMoving && currentNode == "daybed")
 
         // Sample physical 3D spatial light field & project exact directional cast shadow away from dominant light!
         let probe = lightProbes?.sample(x: worldPos.x, y: worldPos.y) ?? SpatialLightProbeGrid.Sample(
@@ -574,7 +576,7 @@ final class WinterHall3DRoamer {
             nextPose: nextPose,
             poseCrossfade: poseCrossfade,
             flipX: poseFlipX,
-            skipDepthOcclusion: isHoppingDaybed,
+            skipDepthOcclusion: skipDaybedSelfOcc,
             castShadowDirUV: clampedCastDir,
             warmIrradiance: SIMD4<Float>(probe.warm.x, probe.warm.y, probe.warm.z, probe.fireWeight),
             coolIrradiance: SIMD4<Float>(probe.cool.x, probe.cool.y, probe.cool.z, rimSign),

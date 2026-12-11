@@ -644,9 +644,10 @@ fragment float4 roomOilPaintingFragment(
     // 2B. True 3D Depth-Occluded, Oak-Floor-Reflected Roaming Dog (1:1 Candlelit Winter Hall)
     if (r.isActive != 0 && r.spriteWeight > 0.005 && roamingDogA.get_width() > 4) {
         float roomDepthM = mix(r.depthMinM, r.depthMaxM, sceneDepth16.sample(s, texUV).r);
-        // Smooth anti-aliased depth occlusion behind daybed, dining table/chairs, and gothic archway.
-        // Bypass daybed front-rim self-occlusion strictly while leaping onto/off the daybed bolster (`skipDepthOcc > 0.5`).
-        float rawDepthVis = smoothstep(r.dogDepthM - 0.14, r.dogDepthM + 0.12, roomDepthM);
+        // Smooth anti-aliased depth occlusion behind foreground furniture (chaise, armchair, dining table, arch jambs).
+        // Floor pixels right at paw contact (`roomDepthM == dogDepthM`) MUST evaluate to 1.0 (fully opaque, never ghosted!);
+        // only true foreground occluders strictly closer than `dogDepthM - 0.08 m` hide the dog.
+        float rawDepthVis = smoothstep(r.dogDepthM - 0.24, r.dogDepthM - 0.06, roomDepthM);
         float depthVis = mix(rawDepthVis, 1.0, clamp(r.skipDepthOcc, 0.0, 1.0));
         float oakMask = sceneFloorMask.sample(s, texUV).r;
 
@@ -811,33 +812,34 @@ fragment float4 roomOilPaintingFragment(
         float2 fbHalf = max(activeGothicHearth ? fx.hearthArchRect.zw : u.fireboxRect.zw, float2(0.01));
         float fireAmt = activeGothicHearth ? fx.hearthFireLive : u.hearthFire;
 
-        // Warm firelight wash across hearthside stone jambs & right oak planks (strictly near the fireplace!)
+        // Live organic firelight modulation & rising hot ember sparks over the real Mantaflow hearth fire
+        // (ZERO flat posterized cartoon flame blobs overlaid on the real 3D photographic fire!)
         if (activeGothicHearth) {
-            float hearthBreath = 0.55 * sin(qTime * 3.1) + 0.45 * sin(qTime * 6.8 + 1.4);
-            float hDist = length((uv - fbCenter) / float2(0.32, 0.26));
-            float hFall = exp(-hDist * hDist * 1.65);
-            col *= mix(float3(1.0), float3(1.0 + hearthBreath * 0.065 * fireAmt, 1.0 + hearthBreath * 0.042 * fireAmt, 1.0 + hearthBreath * 0.016 * fireAmt), hFall);
+            float hearthBreath = 0.52 * sin(qTime * 3.1) + 0.30 * sin(qTime * 6.8 + 1.4) + 0.18 * sin(qTime * 11.3 + 0.7);
+            float hDist = length((uv - fbCenter) / float2(0.30, 0.24));
+            float hFall = exp(-hDist * hDist * 1.75);
+            col *= mix(float3(1.0), float3(1.0 + hearthBreath * 0.075 * fireAmt, 1.0 + hearthBreath * 0.048 * fireAmt, 1.0 + hearthBreath * 0.018 * fireAmt), hFall);
         }
 
         float2 fUV = (uv - fbCenter) / fbHalf;
-        if (abs(fUV.x) < 1.10 && abs(fUV.y) < 1.15) {
-            float boxMask = invSmoothstep(0.60, 1.05, abs(fUV.x)) * invSmoothstep(0.70, 1.12, abs(fUV.y));
-            float sway = sin(qTime * 3.8 + fUV.y * 3.5) * 0.14 * max(0.0, fUV.y + 0.5);
-            float n = valueNoise(float2((fUV.x + sway) * 3.6, (fUV.y + 0.4) * 4.0 - qTime * 4.6));
-            float tongue = clamp(1.0 - length(float2((fUV.x + sway) * 1.45, (fUV.y + 0.22) * 1.12)) + (n - 0.48) * 0.40, 0.0, 1.0);
-            float qTongue = floor(tongue * 4.0) / 3.0;
-            float3 flameTint = mix(float3(0.95, 0.26, 0.03), float3(1.45, 0.92, 0.30), qTongue);
-            col += flameTint * qTongue * boxMask * fireAmt * 0.22;
+        if (abs(fUV.x) < 1.05 && abs(fUV.y) < 1.08) {
+            // Subtle continuous turbulent shimmer strictly modulating the real Mantaflow flame luminance (no opaque blob!)
+            float boxMask = invSmoothstep(0.55, 1.02, abs(fUV.x)) * invSmoothstep(0.60, 1.05, abs(fUV.y));
+            float sway = sin(qTime * 4.2 + fUV.y * 4.0) * 0.10 * max(0.0, fUV.y + 0.5);
+            float turb = valueNoise(float2((fUV.x + sway) * 5.2, (fUV.y + 0.5) * 5.6 - qTime * 5.8)) - 0.5;
+            float flameLum = dot(col, float3(0.299, 0.587, 0.114));
+            float fireHot = smoothstep(0.14, 0.55, flameLum);
+            col *= (1.0 + float3(0.22, 0.14, 0.05) * turb * boxMask * fireHot * fireAmt);
         }
-        // 4 slow buoyant ember sparks curling up toward the Gothic stone flue
-        for (int e = 0; e < 4; ++e) {
+        // 6 delicate buoyant glowing ember sparks curling upward toward the stone flue
+        for (int e = 0; e < 6; ++e) {
             float ef = float(e);
-            float phase = fract(u.timeSeconds * (0.15 + ef * 0.032) + ef * 0.37);
-            float ex = fbCenter.x + (fract(sin(ef * 91.3) * 43758.5) - 0.5) * fbHalf.x * 0.95 + sin(phase * 6.28 + ef) * 0.007;
-            float ey = fbCenter.y - fbHalf.y * 0.35 + phase * fbHalf.y * 1.45;
+            float phase = fract(u.timeSeconds * (0.14 + ef * 0.029) + ef * 0.31);
+            float ex = fbCenter.x + (fract(sin(ef * 91.3) * 43758.5) - 0.5) * fbHalf.x * 0.85 + sin(phase * 6.28 + ef * 1.7) * 0.008;
+            float ey = fbCenter.y - fbHalf.y * 0.32 + phase * fbHalf.y * 1.48;
             float d = length((uv - float2(ex, ey)) * float2(1.0, u.resolution.y / max(1.0, u.resolution.x)));
-            float spark = invSmoothstep(0.0008, 0.0026, d) * (1.0 - phase) * smoothstep(0.0, 0.14, phase);
-            col += float3(1.65, 0.72, 0.16) * spark * fireAmt * 0.72;
+            float spark = invSmoothstep(0.0005, 0.0020, d) * (1.0 - phase) * smoothstep(0.0, 0.12, phase);
+            col += float3(1.85, 0.78, 0.18) * spark * fireAmt * 0.78;
         }
     }
 
