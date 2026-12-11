@@ -113,6 +113,7 @@ struct MetalSiderealGalaxyUniforms {
     var lightGroupExposures0: SIMD4<Float>  // x=skyExp, y=keyExp, z=hearthExp, w=candlesExp
     var keyTintAndYuleGain: SIMD4<Float>    // xyz = Living Sundial keyTint RGB, w = yuleGain * yuleExp
     var fireFlagsAndToe: SIMD4<Float>       // x=hasLightGroups, y=hasFireFlipbook, z=fireExpScale, w=lcdNightToeLinear
+    var displayWhitePoint: SIMD4<Float>     // xyz = ambient warm white-point linear multiplier, w unused
 }
 
 /// GPU-aligned 32-byte J2000 bright star record for smooth Gaussian PSF vault stars.
@@ -729,6 +730,9 @@ final class MetalPortraitRenderer {
         }
     }
 
+    /// Linear RGB white-point multiplier supplied by the session's AmbientDisplaySlewState.
+    var displayWhitePoint = SIMD3<Float>(1, 1, 1)
+
     func draw(
         into layer: CAMetalLayer,
         snapshot: RenderSnapshot,
@@ -1102,7 +1106,8 @@ final class MetalPortraitRenderer {
                     hasFireFlip ? 1.0 : 0.0,
                     fireFlipbookExposure,
                     0.0036 // 12/255 sRGB IPS LCD night toe
-                )
+                ),
+                displayWhitePoint: SIMD4<Float>(displayWhitePoint, 0.0)
             )
 
             let finalPass = MTLRenderPassDescriptor()

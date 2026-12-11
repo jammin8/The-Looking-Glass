@@ -104,6 +104,7 @@ struct SiderealGalaxyUniforms {
     float4 lightGroupExposures0;   // x=skyExp, y=keyExp, z=hearthExp, w=candlesExp
     float4 keyTintAndYuleGain;     // xyz = Living Sundial keyTint RGB, w = yuleGain * yuleExp
     float4 fireFlagsAndToe;        // x=hasLightGroups, y=hasFireFlipbook, z=fireExpScale, w=lcdNightToeLinear
+    float4 displayWhitePoint;      // xyz = ambient warm white-point linear multiplier (AmbientDisplayMath), w unused
 };
 
 struct StarGPU {
@@ -1086,6 +1087,9 @@ fragment float4 roomOilPaintingFragment(
     // 7. IPS LCD Night Toe (>= 12/255 sRGB), film-level grain, gentle vignette, sRGB encode + dither
     float vig = invSmoothstep(0.56, 1.32, length((uv - 0.5) * float2(1.18, 1.04)));
     col *= mix(0.84, 1.0, vig);
+
+    // Ambient 6500 K -> 4800 K white-point slew so the 24/7 LCD never glares blue-white in a dark room.
+    col *= sg.displayWhitePoint.xyz;
 
     float nightToe = sg.fireFlagsAndToe.w * (wNight / wSum);
     col = max(col, float3(nightToe * 1.0, nightToe * 0.88, nightToe * 0.78));

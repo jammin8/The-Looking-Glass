@@ -26,6 +26,8 @@ final class PortraitViewController: UIViewController {
     private var tierControl: UISegmentedControl?
     private var cardsControl: UISegmentedControl?
     private var timeSlider: UISlider?
+    private let ambientAudio = AmbientRoomAudioEngine()
+    private static let ambientAudioKey = "lp.ambientAudioEnabled"
     private var isMaintenanceVisible = false
     private var hasPresentedInitialOnboarding = false
     private var twoFingerTapTimes: [CFTimeInterval] = []
@@ -47,6 +49,7 @@ final class PortraitViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        ambientAudio.isEnabled = UserDefaults.standard.bool(forKey: Self.ambientAudioKey)
 
         canvasView.frame = view.bounds
         canvasView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -140,6 +143,16 @@ final class PortraitViewController: UIViewController {
         link.preferredFrameRateRange = CAFrameRateRange(minimum: max(6, target - 2), maximum: target, preferred: target)
 
         let elapsed = CACurrentMediaTime() - launchMediaTime
+        renderer?.displayWhitePoint = session.displayWhitePoint
+        if ambientAudio.isEnabled {
+            let w = snapshot.weather
+            let rain: Float = (w.kind == .rain || w.kind == .drizzle) ? Float(w.intensity) : 0
+            ambientAudio.update(
+                hearthFire: Float(snapshot.lighting.hearthFire),
+                rainIntensity: rain,
+                isNightDimWindow: snapshot.lighting.isNightDimWindow
+            )
+        }
         renderer?.draw(into: canvasView.metalLayer, snapshot: snapshot, elapsedSeconds: elapsed)
 
         if isMaintenanceVisible {
@@ -308,6 +321,19 @@ final class PortraitViewController: UIViewController {
         slider.addTarget(self, action: #selector(onTimeOffsetChanged(_:)), for: .valueChanged)
         self.timeSlider = slider
 
+        let audioRow = UIStackView()
+        audioRow.axis = .horizontal
+        audioRow.spacing = 12
+        let audioLabel = UILabel()
+        audioLabel.text = "Hearth crackle & rain sound (muted overnight)"
+        audioLabel.textColor = .white
+        audioLabel.font = .systemFont(ofSize: 14)
+        let audioSwitch = UISwitch()
+        audioSwitch.isOn = ambientAudio.isEnabled
+        audioSwitch.addTarget(self, action: #selector(onAmbientAudioChanged(_:)), for: .valueChanged)
+        audioRow.addArrangedSubview(audioLabel)
+        audioRow.addArrangedSubview(audioSwitch)
+
         let onboardingBtn = UIButton(type: .system)
         onboardingBtn.setTitle("Open Storybook Setup & Permissions...", for: .normal)
         onboardingBtn.addTarget(self, action: #selector(presentOnboarding), for: .touchUpInside)
@@ -324,7 +350,7 @@ final class PortraitViewController: UIViewController {
         closeBtn.setTitle("Return to Fullscreen Painting", for: .normal)
         closeBtn.addTarget(self, action: #selector(toggleMaintenanceOverlay), for: .touchUpInside)
 
-        for v: UIView in [header, info, roomSeg, seasonSeg, orientSeg, tierSeg, cardsSeg, slider, onboardingBtn, roamBtn, previewBtn, closeBtn] {
+        for v: UIView in [header, info, roomSeg, seasonSeg, orientSeg, tierSeg, cardsSeg, slider, audioRow, onboardingBtn, roamBtn, previewBtn, closeBtn] {
             stack.addArrangedSubview(v)
         }
 
@@ -342,6 +368,11 @@ final class PortraitViewController: UIViewController {
         ])
 
         self.maintenancePanel = blur
+    }
+
+    @objc private func onAmbientAudioChanged(_ sender: UISwitch) {
+        UserDefaults.standard.set(sender.isOn, forKey: Self.ambientAudioKey)
+        ambientAudio.isEnabled = sender.isOn
     }
 
     @objc private func onRoomChanged(_ sender: UISegmentedControl) {
