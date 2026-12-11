@@ -109,6 +109,7 @@ final class PortraitViewController: UIViewController {
 
     func handleSceneDidBecomeActive() {
         session.handleDidBecomeActive(screen: activeScreen)
+        ambientAudio.restartIfEnabled()
         displayLink?.isPaused = false
     }
 

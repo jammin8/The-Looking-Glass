@@ -7,7 +7,7 @@ import Foundation
 /// - Uses `.ambient` audio session category so it never interrupts other apps or alarms.
 @MainActor
 final class AmbientRoomAudioEngine {
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
     private var sourceNode: AVAudioSourceNode?
     private var isStarted = false
 
@@ -35,6 +35,52 @@ final class AmbientRoomAudioEngine {
     }
 
     private let synth = SynthState()
+    private var observers: [NSObjectProtocol] = []
+
+    init() {
+        #if os(iOS)
+        let center = NotificationCenter.default
+        // A phone call, Siri or another app can interrupt the session; the engine stays stopped
+        // afterwards unless we restart it, which would silently end the ambience on a 24/7 frame.
+        observers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let ended = raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .ended
+            MainActor.assumeIsolated { if ended { self?.restartIfEnabled() } }
+        })
+        // Route changes (headphones, AirPlay) and media-services resets reconfigure or kill the engine.
+        observers.append(center.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main
+        ) { [weak self] note in
+            let source = note.object as AnyObject?
+            MainActor.assumeIsolated {
+                guard let self, source === self.engine else { return }
+                self.restartIfEnabled()
+            }
+        })
+        observers.append(center.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // After a media-services reset every engine object is invalid; rebuild from scratch.
+                self.sourceNode = nil
+                self.isStarted = false
+                self.engine = AVAudioEngine()
+                self.restartIfEnabled()
+            }
+        })
+        #endif
+    }
+
+    /// Re-arms the engine after an interruption or route change, if the owner left sound on.
+    func restartIfEnabled() {
+        guard isEnabled else { return }
+        if isStarted && engine.isRunning { return }
+        stop()
+        startIfNeeded()
+    }
 
     func update(hearthFire: Float, rainIntensity: Float, isNightDimWindow: Bool) {
         let muted = !isEnabled || isNightDimWindow
