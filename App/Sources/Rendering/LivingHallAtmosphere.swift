@@ -181,18 +181,18 @@ final class LivingHallAtmosphereController {
         let paneUV = isPortrait ? SIMD2<Float>(0.215, 0.435) : SIMD2<Float>(0.265, 0.560)
 
         // Rare warm-gold summer dusk fireflies (strictly warm 2400K amber-gold in Summer twilight/evening!)
-        let isDuskOrEvening = (snapshot.sky.dayPhase == .goldenHour || snapshot.sky.dayPhase == .blueHour || snapshot.sky.dayPhase == .evening || snapshot.sky.dayPhase == .night)
+        let isDuskOrEvening = (snapshot.sky.dayPhase == .goldenHour || snapshot.sky.dayPhase == .dusk || snapshot.sky.dayPhase == .evening || snapshot.sky.dayPhase == .night || snapshot.sky.dayPhase == .deepNight)
         let firefliesW: Float = (isSummer && isDuskOrEvening) ? 1.0 : 0.0
 
         // Night-only floating holographic spiral galaxy drifting softly inside the real stone Gothic vault dome
         // (strictly 0.0 during daylight so pure carved limestone vaulting shines unobstructed!)
         let vaultGlint: Float
         switch snapshot.sky.dayPhase {
-        case .night:
+        case .deepNight, .night:
             vaultGlint = 1.0
         case .evening:
             vaultGlint = 0.65
-        case .blueHour:
+        case .dusk:
             vaultGlint = 0.28
         default:
             vaultGlint = 0.0
