@@ -663,8 +663,12 @@ final class MetalPortraitRenderer {
     }
 
     func loadHeroDogSpriteIfAvailable() {
+        // Prefer Thunder's photo-derived sprite set when the private build bundles it; otherwise fall
+        // back to the painted spotted set. Pick one folder for every pose so markings never mix.
+        let thunderBundled = Bundle.main.url(forResource: "thunder_rest_loaf", withExtension: "png", subdirectory: "Dogs/thunder") != nil
+        let dogFolders = thunderBundled ? ["Dogs/thunder"] : ["Dogs/spotted", "Dogs"]
         func loadPremultiplied(_ names: [String]) -> (any MTLTexture)? {
-            for sub in ["Dogs/spotted", "Dogs"] {
+            for sub in dogFolders {
                 for name in names {
                     guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: sub),
                           let img = UIImage(contentsOfFile: url.path)?.cgImage else { continue }
@@ -676,19 +680,34 @@ final class MetalPortraitRenderer {
             return nil
         }
 
-        heroDogLoafTex = loadPremultiplied(["spotted_loaf_chair_sprite", "spotted_rest_loaf", "loaf_chair_sprite"])
-        heroDogLoafBlinkTex = loadPremultiplied(["spotted_loaf_chair_blink_sprite", "spotted_rest_loaf_blink", "loaf_chair_blink_sprite"])
-        heroDogSphinxTex = loadPremultiplied(["spotted_hearth_sphinx_sprite", "spotted_rest_sphinx", "hearth_sphinx_sprite"])
-        heroDogAsleepTex = loadPremultiplied(["spotted_asleep_sprite", "spotted_rest_asleep", "asleep_sprite"])
+        if thunderBundled {
+            // Thunder's loaf (from his real chair photo) is his honest resting pose; his photo set has no
+            // true sphinx or curled sleep, so rests use the loaf and sleep uses the eyes-closed loaf.
+            heroDogLoafTex = loadPremultiplied(["thunder_rest_loaf"])
+            heroDogLoafBlinkTex = loadPremultiplied(["thunder_rest_loaf_blink"])
+            heroDogSphinxTex = heroDogLoafTex
+            heroDogAsleepTex = heroDogLoafBlinkTex
+            roamingWalk1Tex = loadPremultiplied(["thunder_walk_right_01"])
+            roamingWalk2Tex = loadPremultiplied(["thunder_walk_right_02"])
+            roamingWalk3Tex = loadPremultiplied(["thunder_walk_right_03"])
+            roamingSitWindowTex = loadPremultiplied(["thunder_sit_window"])
+            roamingRestSphinxTex = heroDogSphinxTex
+            roamingRestAsleepTex = heroDogAsleepTex
+        } else {
+            heroDogLoafTex = loadPremultiplied(["spotted_loaf_chair_sprite", "spotted_rest_loaf", "loaf_chair_sprite"])
+            heroDogLoafBlinkTex = loadPremultiplied(["spotted_loaf_chair_blink_sprite", "spotted_rest_loaf_blink", "loaf_chair_blink_sprite"])
+            heroDogSphinxTex = loadPremultiplied(["spotted_hearth_sphinx_sprite", "spotted_rest_sphinx", "hearth_sphinx_sprite"])
+            heroDogAsleepTex = loadPremultiplied(["spotted_asleep_sprite", "spotted_rest_asleep", "asleep_sprite"])
 
-        roamingWalk1Tex = loadPremultiplied(["spotted_walk_right_01"])
-        roamingWalk2Tex = loadPremultiplied(["spotted_walk_right_02"])
-        roamingWalk3Tex = loadPremultiplied(["spotted_walk_right_03"])
-        roamingSitWindowTex = loadPremultiplied(["spotted_sit_window"])
-        // Deduplicate shared resting poses instead of decoding identical PNGs twice into VRAM
-        roamingRestSphinxTex = heroDogSphinxTex ?? loadPremultiplied(["spotted_rest_sphinx", "spotted_hearth_sphinx_sprite"])
-        roamingRestAsleepTex = heroDogAsleepTex ?? loadPremultiplied(["spotted_rest_asleep", "spotted_asleep_sprite"])
-        print("[LookingGlass] Loaded mipmapped hero dog sprites: loaf=\(heroDogLoafTex != nil) walk=\(roamingWalk1Tex != nil && roamingWalk2Tex != nil && roamingWalk3Tex != nil) sitWin=\(roamingSitWindowTex != nil) sphinx=\(roamingRestSphinxTex != nil) asleep=\(roamingRestAsleepTex != nil)")
+            roamingWalk1Tex = loadPremultiplied(["spotted_walk_right_01"])
+            roamingWalk2Tex = loadPremultiplied(["spotted_walk_right_02"])
+            roamingWalk3Tex = loadPremultiplied(["spotted_walk_right_03"])
+            roamingSitWindowTex = loadPremultiplied(["spotted_sit_window"])
+            // Deduplicate shared resting poses instead of decoding identical PNGs twice into VRAM
+            roamingRestSphinxTex = heroDogSphinxTex ?? loadPremultiplied(["spotted_rest_sphinx", "spotted_hearth_sphinx_sprite"])
+            roamingRestAsleepTex = heroDogAsleepTex ?? loadPremultiplied(["spotted_rest_asleep", "spotted_asleep_sprite"])
+        }
+        print("[LookingGlass] Loaded mipmapped hero dog sprites (\(thunderBundled ? "thunder" : "spotted")): loaf=\(heroDogLoafTex != nil) walk=\(roamingWalk1Tex != nil && roamingWalk2Tex != nil && roamingWalk3Tex != nil) sitWin=\(roamingSitWindowTex != nil) sphinx=\(roamingRestSphinxTex != nil) asleep=\(roamingRestAsleepTex != nil)")
     }
 
     private func scheduleAsyncOrientationReload(for style: RoomStyleID, isPortrait: Bool) {
