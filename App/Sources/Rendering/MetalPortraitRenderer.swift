@@ -413,16 +413,21 @@ final class MetalPortraitRenderer {
         ]
 
         // 1. Prefer Fable's Cohesive Oil-Painting multi-state plates (plate_day / plate_dusk / plate_night)
-        let hasOilOrient = Bundle.main.url(forResource: "plate_dusk", withExtension: "png", subdirectory: orientSubdir) != nil
-        let hasOilBase = Bundle.main.url(forResource: "plate_dusk", withExtension: "png", subdirectory: baseFolder) != nil
-        let hasOilFallbackLandscape = Bundle.main.url(forResource: "plate_dusk", withExtension: "png", subdirectory: "\(baseFolder)/landscape") != nil
+        let hasOilOrient = Self.bundledImageURL("plate_dusk", subdirectory: orientSubdir) != nil
+        let hasOilBase = Self.bundledImageURL("plate_dusk", subdirectory: baseFolder) != nil
+        let hasOilFallbackLandscape = Self.bundledImageURL("plate_dusk", subdirectory: "\(baseFolder)/landscape") != nil
         if hasOilOrient || hasOilBase || hasOilFallbackLandscape {
             let oilDir = hasOilOrient ? orientSubdir : (hasOilBase ? baseFolder : "\(baseFolder)/landscape")
             func loadOilRGB(_ name: String) -> (any MTLTexture)? {
-                guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: oilDir) else { return nil }
+                guard let url = Self.bundledImageURL(name, subdirectory: oilDir) else { return nil }
                 return try? textureLoader.newTexture(URL: url, options: opts)
             }
             func loadOilStraightRGBA(_ name: String) -> (any MTLTexture)? {
+                // ASTC .ktx patches keep straight alpha and load directly at a quarter of RGBA8 memory.
+                if let ktx = Bundle.main.url(forResource: name, withExtension: "ktx", subdirectory: oilDir),
+                   let tex = try? textureLoader.newTexture(URL: ktx, options: opts) {
+                    return tex
+                }
                 guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: oilDir),
                       let img = UIImage(contentsOfFile: url.path)?.cgImage else { return nil }
                 return Self.uploadStraightSRGBTexture(device: device, commandQueue: commandQueue, cgImage: img, generateMipmaps: false)
@@ -441,7 +446,7 @@ final class MetalPortraitRenderer {
             // Optional Tier 1 Real-Sky Milky Way equirectangular map, 24fps Mantaflow fire flipbook, & 5 light groups
             func loadSharedRGB(_ name: String) -> (any MTLTexture)? {
                 for sub in [oilDir, baseFolder] {
-                    if let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: sub),
+                    if let url = Self.bundledImageURL(name, subdirectory: sub),
                        let tex = try? textureLoader.newTexture(URL: url, options: opts) {
                         return tex
                     }
@@ -487,7 +492,7 @@ final class MetalPortraitRenderer {
 
             var linearMaskOpts = opts
             linearMaskOpts[.SRGB] = false
-            if let maskURL = Bundle.main.url(forResource: "mask_glass_oak_vault", withExtension: "png", subdirectory: oilDir) {
+            if let maskURL = Self.bundledImageURL("mask_glass_oak_vault", subdirectory: oilDir) {
                 maskGlassOakVaultTex = try? textureLoader.newTexture(URL: maskURL, options: linearMaskOpts)
             } else {
                 maskGlassOakVaultTex = nil
@@ -1393,6 +1398,13 @@ final class MetalPortraitRenderer {
             }
         }
         return tex
+    }
+
+    /// Prefers an ASTC 4x4 `.ktx` (made by `make pack` on the Mac with astcenc) over the PNG,
+    /// cutting each 1536x2048 layer from 12 MiB to 3 MiB of GPU memory on the A12.
+    static func bundledImageURL(_ name: String, subdirectory: String) -> URL? {
+        Bundle.main.url(forResource: name, withExtension: "ktx", subdirectory: subdirectory)
+            ?? Bundle.main.url(forResource: name, withExtension: "png", subdirectory: subdirectory)
     }
 
     private static func uploadStraightSRGBTexture(
