@@ -5,6 +5,29 @@ public enum FrameOrientationMode: String, Sendable, Codable, Equatable, CaseIter
     case portrait3x4
 }
 
+/// Year-round seasonal redecoration states for the permanent 3D Gothic Hall.
+/// Taking the Winter Yule tree down reveals the permanent carved Gothic stone fireplace
+/// and opens the hearthside oak floorboards for roaming companions.
+public enum HallSeasonMode: String, Sendable, Codable, Equatable, CaseIterable {
+    case autoCalendar
+    case winterYule
+    case springBlossom
+    case summerGreen
+    case autumnHarvest
+
+    public func resolvedSeason(month: Int, day: Int) -> HallSeasonMode {
+        guard self == .autoCalendar else { return self }
+        if month == 12 || (month == 1 && day <= 15) {
+            return .winterYule
+        } else if (3...5).contains(month) {
+            return .springBlossom
+        } else if (6...8).contains(month) {
+            return .summerGreen
+        }
+        return .autumnHarvest
+    }
+}
+
 /// Declarative room definition allowing the app to host multiple selectable storybook sanctuaries
 /// without duplicating dog rigs or motion assets.
 public enum RoomStyleID: String, Sendable, Codable, Equatable, CaseIterable {

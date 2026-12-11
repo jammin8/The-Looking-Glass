@@ -48,6 +48,77 @@ struct Room3DSceneMetadata: Decodable, Sendable {
     }
 }
 
+/// Compact 16x16 floor spatial irradiance & dominant-light probe grid baked from real 3D physical emitters.
+struct SpatialLightProbeGrid: Decodable, Sendable {
+    struct Probe: Decodable, Sendable {
+        let warm: [Float]
+        let cool: [Float]
+        let domDirXY: [Float]
+        let fireWeight: Float
+    }
+
+    let gridSize: Int
+    let boundsXY: [Float]
+    let probes: [Probe]
+
+    struct Sample: Sendable {
+        var warm: SIMD3<Float>
+        var cool: SIMD3<Float>
+        var domDirXY: SIMD2<Float>
+        var fireWeight: Float
+    }
+
+    func sample(x: Float, y: Float) -> Sample {
+        guard gridSize >= 2, boundsXY.count == 4, probes.count == gridSize * gridSize else {
+            return Sample(
+                warm: SIMD3<Float>(0.55, 0.34, 0.16),
+                cool: SIMD3<Float>(0.08, 0.12, 0.24),
+                domDirXY: SIMD2<Float>(0.707, 0.707),
+                fireWeight: 0.45
+            )
+        }
+        let u = max(0.0, min(1.0, (x - boundsXY[0]) / max(0.01, boundsXY[1] - boundsXY[0])))
+        let v = max(0.0, min(1.0, (y - boundsXY[2]) / max(0.01, boundsXY[3] - boundsXY[2])))
+        let gx = u * Float(gridSize - 1)
+        let gy = v * Float(gridSize - 1)
+        let x0 = Int(floor(gx))
+        let y0 = Int(floor(gy))
+        let x1 = min(gridSize - 1, x0 + 1)
+        let y1 = min(gridSize - 1, y0 + 1)
+        let fx = gx - Float(x0)
+        let fy = gy - Float(y0)
+
+        func at(_ ix: Int, _ iy: Int) -> Sample {
+            let p = probes[iy * gridSize + ix]
+            let w = p.warm.count >= 3 ? SIMD3<Float>(p.warm[0], p.warm[1], p.warm[2]) : SIMD3<Float>(0.5, 0.3, 0.15)
+            let c = p.cool.count >= 3 ? SIMD3<Float>(p.cool[0], p.cool[1], p.cool[2]) : SIMD3<Float>(0.06, 0.1, 0.2)
+            let d = p.domDirXY.count >= 2 ? SIMD2<Float>(p.domDirXY[0], p.domDirXY[1]) : SIMD2<Float>(0.707, 0.707)
+            return Sample(warm: w, cool: c, domDirXY: d, fireWeight: p.fireWeight)
+        }
+
+        let s00 = at(x0, y0)
+        let s10 = at(x1, y0)
+        let s01 = at(x0, y1)
+        let s11 = at(x1, y1)
+
+        func bilerp(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ d: SIMD3<Float>) -> SIMD3<Float> {
+            let ab = simd_mix(a, b, SIMD3<Float>(repeating: fx))
+            let cd = simd_mix(c, d, SIMD3<Float>(repeating: fx))
+            return simd_mix(ab, cd, SIMD3<Float>(repeating: fy))
+        }
+        let warm = bilerp(s00.warm, s10.warm, s01.warm, s11.warm)
+        let cool = bilerp(s00.cool, s10.cool, s01.cool, s11.cool)
+        let d0 = simd_mix(s00.domDirXY, s10.domDirXY, SIMD2<Float>(repeating: fx))
+        let d1 = simd_mix(s01.domDirXY, s11.domDirXY, SIMD2<Float>(repeating: fx))
+        let domRaw = simd_mix(d0, d1, SIMD2<Float>(repeating: fy))
+        let domLen = simd_length(domRaw)
+        let domDir = domLen > 1e-4 ? (domRaw / domLen) : SIMD2<Float>(0.707, 0.707)
+        let f0 = s00.fireWeight * (1 - fx) + s10.fireWeight * fx
+        let f1 = s01.fireWeight * (1 - fx) + s11.fireWeight * fx
+        return Sample(warm: warm, cool: cool, domDirXY: domDir, fireWeight: f0 * (1 - fy) + f1 * fy)
+    }
+}
+
 enum RoamingDogPose: Int, Sendable {
     case walk1 = 0
     case walk2 = 1
@@ -81,6 +152,16 @@ struct RoamingDogRenderState: Sendable {
     var flipX: Bool = false
     /// True during daybed hop-off/hop-on so daybed front bolster never clips the leaping dog in half.
     var skipDepthOcclusion: Bool = false
+    /// Screen-space directional cast shadow vector pointing away from dominant local physical light (hearth/window).
+    var castShadowDirUV: SIMD2<Float> = SIMD2<Float>(-0.04, -0.015)
+    /// Local physical warm irradiance RGB + w=hearth fire flicker coupling weight (0..1).
+    var warmIrradiance: SIMD4<Float> = SIMD4<Float>(0.55, 0.34, 0.16, 0.45)
+    /// Local physical cool moonlight irradiance RGB + w=horizontal rim light direction (-1 left, +1 right).
+    var coolIrradiance: SIMD4<Float> = SIMD4<Float>(0.08, 0.12, 0.24, 0.65)
+    /// Continuous 0..1 gait stride phase for subtle per-paw contact shadow modulation (0 when settled).
+    var stridePhase: Float = 0.0
+    /// True physical camera elevation angle (radians) looking down at the dog from the chamber lens.
+    var elevationAngleRad: Float = 0.20
     /// Current named zone for diagnostics.
     var currentZone: String = "daybed"
 }
@@ -104,6 +185,7 @@ struct RoamerNavigationState: Sendable {
 @MainActor
 final class WinterHall3DRoamer {
     private let scene: Room3DSceneMetadata
+    private let lightProbes: SpatialLightProbeGrid?
     private let viewMat: simd_float4x4
     private let viewProjMat: simd_float4x4
     private let invViewProjMat: simd_float4x4
@@ -130,17 +212,20 @@ final class WinterHall3DRoamer {
     private var restPoseBlend: Float = 1.0
     private var visitCounter: Int = 0
 
-    // Canonical roaming zones in pleasing visual order for natural variety
+    // Canonical roaming zones in pleasing visual order for natural variety (including NE hearth apron & branching corridor!)
     private let preferredZones: [String] = [
+        "hearth_apron",
         "window_seat",
         "persian_rug",
-        "tree_base",
         "corridor_arch",
+        "corridor_crossing",
+        "tree_base",
         "daybed"
     ]
 
-    init(scene: Room3DSceneMetadata, restoring state: RoamerNavigationState? = nil) {
+    init(scene: Room3DSceneMetadata, lightProbes: SpatialLightProbeGrid? = nil, restoring state: RoamerNavigationState? = nil) {
         self.scene = scene
+        self.lightProbes = lightProbes
         self.viewMat = scene.simdViewMatrix
         self.viewProjMat = scene.simdViewProjectionMatrix
         self.invViewProjMat = scene.simdViewProjectionMatrix.inverse
@@ -442,6 +527,38 @@ final class WinterHall3DRoamer {
 
         let isHoppingDaybed = segmentIsJump && (segmentProgress < 1.0)
 
+        // Sample physical 3D spatial light field & project exact directional cast shadow away from dominant light!
+        let probe = lightProbes?.sample(x: worldPos.x, y: worldPos.y) ?? SpatialLightProbeGrid.Sample(
+            warm: SIMD3<Float>(0.55, 0.34, 0.16),
+            cool: SIMD3<Float>(0.08, 0.12, 0.24),
+            domDirXY: SIMD2<Float>(0.707, 0.707),
+            fireWeight: 0.45
+        )
+        let shadowTipWorld = SIMD3<Float>(
+            worldPos.x - probe.domDirXY.x * 0.72,
+            worldPos.y - probe.domDirXY.y * 0.72,
+            worldPos.z
+        )
+        let shadowTipUV = projectWorldToUV(shadowTipWorld)
+        let rawCastDir = shadowTipUV - footUV
+        let castLen = simd_length(rawCastDir)
+        let clampedCastDir = castLen > 0.16 ? (rawCastDir * (0.16 / castLen)) : rawCastDir
+
+        let lightSideWorld = SIMD3<Float>(
+            worldPos.x + probe.domDirXY.x * 0.60,
+            worldPos.y + probe.domDirXY.y * 0.60,
+            worldPos.z + 0.35
+        )
+        let lightSideUV = projectWorldToUV(lightSideWorld)
+        let rimSign = max(-1.0, min(1.0, (lightSideUV.x - footUV.x) * 14.0))
+
+        let camPos = scene.cameraPosition.count >= 3
+            ? SIMD3<Float>(scene.cameraPosition[0], scene.cameraPosition[1], scene.cameraPosition[2])
+            : SIMD3<Float>(-0.55, -4.95, 1.32)
+        let horizDist = max(0.4, simd_distance(SIMD2<Float>(camPos.x, camPos.y), SIMD2<Float>(worldPos.x, worldPos.y)))
+        let elevAngle = atan2(max(0.0, camPos.z - (worldPos.z + 0.28)), horizDist)
+        let stridePhase: Float = isMoving && !isHoppingDaybed ? (walkDistanceM / strideLengthM).truncatingRemainder(dividingBy: 1.0) : 0.0
+
         return RoamingDogRenderState(
             isActive: true,
             daybedPatchWeight: patchAlpha,
@@ -456,6 +573,11 @@ final class WinterHall3DRoamer {
             poseCrossfade: poseCrossfade,
             flipX: poseFlipX,
             skipDepthOcclusion: isHoppingDaybed,
+            castShadowDirUV: clampedCastDir,
+            warmIrradiance: SIMD4<Float>(probe.warm.x, probe.warm.y, probe.warm.z, probe.fireWeight),
+            coolIrradiance: SIMD4<Float>(probe.cool.x, probe.cool.y, probe.cool.z, rimSign),
+            stridePhase: stridePhase,
+            elevationAngleRad: elevAngle,
             currentZone: currentNode
         )
     }

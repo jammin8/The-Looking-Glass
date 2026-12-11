@@ -40,6 +40,11 @@ final class PortraitSessionController {
             UserDefaults.standard.set(orientationMode.rawValue, forKey: Self.orientationModeKey)
         }
     }
+    var selectedSeasonMode: HallSeasonMode {
+        didSet {
+            UserDefaults.standard.set(selectedSeasonMode.rawValue, forKey: Self.seasonModeKey)
+        }
+    }
     var nightDimEnabled: Bool {
         didSet {
             UserDefaults.standard.set(nightDimEnabled, forKey: Self.nightDimKey)
@@ -57,6 +62,7 @@ final class PortraitSessionController {
 
     private static let roomStyleKey = "lg_selected_room_style_v2"
     private static let orientationModeKey = "lg_orientation_mode"
+    private static let seasonModeKey = "lg_hall_season_mode_v1"
     private static let nightDimKey = "lg_night_dim_enabled"
     private static let onboardingDoneKey = "lg_onboarding_done"
     private static let sensorTierKey = "lg_sensor_tier"
@@ -70,6 +76,8 @@ final class PortraitSessionController {
         self.selectedRoomStyle = savedStyle ?? .candlelitWinterHall
         let savedOrient = defaults.string(forKey: Self.orientationModeKey).flatMap(FrameOrientationMode.init(rawValue:))
         self.orientationMode = savedOrient ?? .autoFollowDevice
+        let savedSeason = defaults.string(forKey: Self.seasonModeKey).flatMap(HallSeasonMode.init(rawValue:))
+        self.selectedSeasonMode = savedSeason ?? .autoCalendar
         self.nightDimEnabled = defaults.object(forKey: Self.nightDimKey) as? Bool ?? true
         let rawTier = defaults.object(forKey: Self.sensorTierKey) as? Int
         self.savedSensorTier = rawTier.flatMap(SensorPrivacyTier.init(rawValue:)) ?? .tier1AmbientAndKnock

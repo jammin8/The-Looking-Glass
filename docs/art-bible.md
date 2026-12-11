@@ -763,3 +763,53 @@ Output: `{"version":1,"spots":[{"id":…,"world":[…],"sh":{"hearthFire":[9],"c
 2. Owl visits: exterior ledge with the window closed (default), or the later enchanted **open-casement** variant.
 3. Holiday decor default window (Dec 1 – Jan 6) and the **cold summer hearth** (§2.10).
 4. Bench cushion colour: sage (recommended, ties to the ivy) or burgundy (matches the chair).
+
+---
+
+## 7. Canonical Living Gothic Hall Master Specification (Council Sign-Off)
+
+*Signed off by the 3-member Design Council (Fable 5.2, Astra 6.2 High, Neon) and owner. Supersedes the earlier cottage nook as the primary heirloom room; all other rooms pause until this hall is museum-grade.*
+
+### 7.1 Permanent 3D Hall Shell & Carved Gothic Stone Fireplace
+- **True Architectural Logic Law ("Zero Movie-Set Cheating"):** Every stone pier, ribbed vault, archway, corridor bay, window reveal, fireplace, and piece of furniture MUST be built as a **complete, real-life, 360° structurally logical 3D object** — never skewed forced-perspective cutouts or front-only facades. If you zoom out, orbit the camera, move a chair, or remove a rug/tree, the room remains 100% structurally sound and physically coherent.
+- **One Canonical Meter-Scale 3D Room (`Permanent Shell`):** Four complete rough-ashlar Gothic stone walls with symmetric stone piers supporting true pointed transverse, diagonal, and ridge vault ribs meeting at carved stone bosses; two-light Gothic leaded window bay on the left wall (true splayed stone reveal, structural tracery, `≥ 0.55 m`-deep stone bench, and a real 3D exterior courtyard & trees behind the glass); logical 360° Victorian carved-oak tufted daybed chaise (`1.85 m × 0.90 m × 0.48 m`, 4 turned baluster legs on `z = 0`, graceful scroll-arm head end); complete carved walnut buffet, crimson velvet armchair, refectory dining table & 4 chairs, Persian rug resting over continuous oak floorboards, and a true metric-depth vaulted stone corridor with consistent bay rhythm ending at a recessed far lancet window.
+- **Right Wall Behind the Seasonal Tree:** Permanently houses a **grand carved Gothic stone fireplace** (structural stone jambs, Tudor/segmental stone firebox arch, deep firebrick firebox + iron grate, recessed hearthstone flush with the oak floorboards, stone chimney breast rising cleanly into the right vault rib springer, flanking wrought-iron sconces, and open walkable hearthside oak floorboards).
+- **Mandatory 4-Camera Architectural Logic Gate:** Before baking any iPad runtime pack, the Blender 5.3 master build must render and pass visual inspection from **4 views**: (1) Hero Portrait, (2) Pulled-Back Wide Zoom, (3) High 3/4 Isometric Floorplan, and (4) Reverse Corridor View looking back toward the daybed & window.
+- **Orientation Parity:** Portrait (`1536×2048`) is the canonical cathedral master framing. Landscape (`2048×1536`) derives from the exact same 3D hall (same two-light Gothic window + ribbon of starry vault across the top) so rotating never changes the room.
+
+### 7.2 Year-Round Seasonal Redecoration Modules
+- Four swappable modules attach at named 3D anchors (`season_<name>_<orient>.pack`, `~6 MiB` each, strictly one resident in RAM):
+  - **`winter_yule` (Dec – early Jan):** Candlelit evergreen pine with golden stars & tapers standing in the right corner (warm hearth glow peeking behind lower boughs), holly berries in brass vases, snowy winter courtyard outside the window.
+  - **`spring_blossom` (Mar – May):** Yule tree removed revealing the carved Gothic stone fireplace + open hearthside walkable floor; gentle spring embers or blossom boughs in a stoneware crock; fresh blooms outside.
+  - **`summer_green` (Jun – Aug):** Swept unlit Gothic firebox dressed with lush potted ferns, wildflowers, and pillar candles; sunlit meadow courtyard outside; rare dusk fireflies.
+  - **`autumn_harvest` (Sep – Nov):** Crackling Mantaflow wood fire and chimney smoke in the carved stone hearth, golden maple boughs, heirloom gourds/apples, autumn foliage outside.
+- **Dynamic NavMesh Expansion:** Removing the Yule tree automatically clears its NavMesh obstacle footprint so dogs can walk onto the exposed hearthside oak floorboards with continuous shadows and reflections.
+
+### 7.3 Five-State Physical Relighting (Zero Brushwork Drift)
+- Author lighting via a **de-lit neutral-proxy Cycles scene** exported as **8 half-resolution (`768×1024`) light groups** (4 candle/hearth groups: `hearth_or_tree`, `table_candelabra`, `buffet_pair`, `corridor_sconces`; 4 window groups: `skylight`, `sun_shaft_am`, `sun_shaft_pm`, `moon_tracery_lattice`) + cropped exterior courtyard plates behind a **4×-supersampled lossless `RG8` mask (`mask_glass_oak.R` = open diamond glass, `G` = visible varnished oak sheen)**.
+- **Five Daily States:** Dawn (lavender/pink snow, low floor shaft) → Pearl Daylight (bright cool stone, moving mullion shadows) → Golden Sunset (shaft climbs the back wall until sun meets the painted Sun fresco) → Candlelit Dusk (reconstructs the approved hero portrait within `< 1/255`; candles ignite sequentially over ~8 min) → Deep Midnight (moon throws tracery lattice across oak; candles gutter top-down around 23:30).
+- **Phase-Locked Candle Registry:** Every visible flame core (`candle_emitters.json`, calibrated `≤ 1 px` against the painted flame core) drives its flame flicker (`0.7–2.3 Hz`, `≤ 1.5 px` lean), nearby dog rim light, and varnished oak reflection intensity from one deterministic signal.
+
+### 7.4 Real-Life Fluid Dynamics (Offline Mantaflow → Lightweight A12 Runtime, `≤ 0.4 ms` GPU)
+| Effect | Physical Mechanism & Runtime Budget | Restraint Cap |
+| :--- | :--- | :--- |
+| **Hearth Fire & Chimney Smoke** | Offline Mantaflow buoyant fire/smoke plume rising cleanly up the stone flue + rising sparks | Active Autumn–Spring when hearth is revealed |
+| **Candle Snuff Smoke** | Mantaflow 2 mm voxel sim → `RG` flow+density ASTC 6×6 flipbook (`0.68 MiB`) | Appears *only* at dusk lighting & 23:30/dawn snuffing (`≤ 6%` opacity, 8–12 s) |
+| **Winter Dog Breath** | Blooms an 8–12 cm **condensation fog oval on the cold leaded pane** per exhale (evaporates edge-inward over 20–30 s) + Mantaflow in-air wisp (`0.23 MiB`) | Only when sitting near frosty window (`≤ 4%` in-air wisp) |
+| **Exterior Rain & Snow** | 3-plane wind-eddy snow behind `mask_glass_oak.R` + slow sill drift & cold-edge frost ferns; diamond-pane rain beading, coalescing at lead cames & refracting sky | Flakes `≤ 2 px`; `≤ 60` beads/pane; 1 rivulet per 5–8 s |
+| **Sunbeam Convection & Swept Dust** | 40–80 thermal motes rising `1–3 cm/s` strictly inside real sun shafts + Mantaflow broom-swept floor dust (`0.23 MiB`) | Beam `≤ 5%` lift; motes `≤ 10%` opacity |
+
+*Global restraint rule: never more than two fluid events legible at once; every paused frame must read like an Old Master oil painting.*
+
+### 7.5 Enchanted Living-World Touches & Dogs (1 → 3 Family Dogs)
+- **Once-a-Day Antique Housekeeping (~45 s, mid-morning sunbeam):** Real birch besom broom (`20 s`), cotton string mop (`15 s`, writing an evaporating `512×256 R8` damp-oak sheen that dries over 30–90 s), and turned-ash ostrich feather duster (`10 s`, brushing the walnut buffet/frame). Visibly **lean quietly by the corridor arch the rest of the day**. Fully depth-occluded (`effectiveDepth16`), reflected on oak, and curving `0.6 m` around dogs. Dogs lift head, perk ears, track for ~6 s, thump tail once, and settle.
+- **Rare Summer-Dusk Fireflies:** 1–2 warm amber-gold (`2400K`, 2–3 px core, `≤ 14 px` halo, zero neon green) fireflies drifting `5–8 cm/s` at most 1 evening in 3 for 4–6 minutes with faint oak reflection.
+- **Rare Exterior Visitors:** Painted snowy owl on exterior fir at blue hour, robin on snowy sill, and heirloom-date descending vault star.
+- **Dogs (Zero-Sticker Law):** Resting stations (`daybed_cushion`, `persian_rug`, `red_chair_seat`, `window_floor/bench`, `hearth_rug`, `corridor_arch`) use region-cropped in-situ painted patches (`512×512` ASTC 4×4, with cushion dent, 4 s painted inhale breath, real sleep, and 3–5 min empty cushion-dent memory). Transit uses **un-mirrored multi-view mipmapped sprites** (left, right, toward, away, threshold-glance — `flipX` strictly forbidden!) with 2-layer paw contact shadows, planar oak reflections, and 2-tap alpha-gradient warm-candle / cool-window rim light.
+
+### 7.6 Hard Apple A12 Runtime Ceilings (iPad mini 5, 3 GB RAM, Metal 2.4)
+- **GPU Frame Budget:** `~2.65 ms` typical (`2.85 ms` peak; ceiling `< 3.5 ms`), 12 FPS idle / 24 FPS walk burst → `Nominal` 24/7 thermals.
+- **Resident RAM Budget:** `~143 MiB` steady state with 3 dogs + active season + fluids (ceiling `< 180 MiB`).
+- **Cold Boot:** `< 0.35 s` via `mmap` + two-stage `MTLBlitCommandEncoder` streaming and `maximumDrawableCount = 2`.
+- **Release Gate:** Blind side-by-side comparison (native stills and motion) against full Cycles playback on the physical iPad mini 5.
+
