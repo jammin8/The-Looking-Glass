@@ -593,6 +593,7 @@ fragment float4 roomOilPaintingFragment(
     texture2d<float> lgHearthTex [[texture(18)]],
     texture2d<float> lgCandlesTex [[texture(19)]],
     texture2d<float> lgYuleTex [[texture(20)]],
+    texture2d<float> moistureFieldTex [[texture(21)]],
     constant RoomUniforms& u [[buffer(0)]],
     constant RoamUniforms& r [[buffer(1)]],
     constant LivingHallFXUniforms& fx [[buffer(2)]],
@@ -653,6 +654,15 @@ fragment float4 roomOilPaintingFragment(
     float glassMask = hallMask.r;
     float oakSheenMask = hallMask.g;
     float vaultMask = hallMask.b;
+    float moistureVal = (moistureFieldTex.get_width() > 4) ? moistureFieldTex.sample(s, uv).r : 0.0;
+
+    // 1C. "The Room Remembers Him" — Rebounding viscoelastic velvet chaise cushion dent (~5.5 min recovery!)
+    if (r.isActive != 0 && r.padRoam1 > 0.015 && r.daybedPatchWeight < 0.5) {
+        float2 dentDelta = (uv - u.fireAnchorUV) / float2(0.068, 0.026);
+        float dentHollow = exp(-dot(dentDelta, dentDelta) * 2.2) * clamp(r.padRoam1, 0.0, 1.0);
+        // Subtle velvet nap crease shadow that rebounds softly back to flat upholstery
+        col *= mix(1.0, 0.78, dentHollow * 0.72);
+    }
 
     // 2. Pixel-locked In-Situ Dog Patch + 120 ms Painted Blink + Calm Sleep Crossfade (ZERO UV Squish & ZERO background-ratio banding!)
     float daybedWeight = (r.isActive != 0) ? clamp(r.daybedPatchWeight, 0.0, 1.0) : 1.0;
@@ -770,11 +780,14 @@ fragment float4 roomOilPaintingFragment(
             }
         }
 
-        // (c) Main hand-painted roaming / resting spotted dog sprite with per-pixel 3D depth occlusion & mipmaps
+        // (c) Main hand-painted roaming / resting spotted dog sprite with per-pixel 3D depth occlusion, mipmaps & subtle ribcage breathing!
         float2 sUV = (uv - quadBottomLeft) / sizeUV;
         if (sUV.x > 0.0 && sUV.x < 1.0 && sUV.y > 0.0 && sUV.y < 1.0) {
+            // Subtle 1-2 px upper-flank sinusoidal ribcage breathing at rest (paws remain 100% locked!)
+            float breathZone = smoothstep(0.28, 0.58, sUV.y) * invSmoothstep(0.62, 0.90, sUV.y) * smoothstep(0.22, 0.45, sUV.x) * invSmoothstep(0.55, 0.80, sUV.x);
+            float breathOffsetV = sin(u.dogBreathPhase) * 0.0045 * clamp(r.padRoam0, 0.0, 1.0) * breathZone;
             float sampleU = (r.flipX > 0.5) ? (1.0 - sUV.x) : sUV.x;
-            float sampleV = 1.0 - sUV.y; // PNG top-left origin
+            float sampleV = clamp(1.0 - sUV.y + breathOffsetV, 0.001, 0.999); // PNG top-left origin
             float4 dogA = roamingDogA.sample(dogS, float2(sampleU, sampleV));
             float4 dogSample = dogA;
             if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
@@ -842,7 +855,9 @@ fragment float4 roomOilPaintingFragment(
                 + (fx.groupFlicker.y - 1.0) * gTable * 1.05
                 + (fx.groupFlicker.z - 1.0) * gCorr * 0.90
                 + (fx.groupFlicker.w - 1.0) * gRight * 1.05;
-            col *= mix(float3(1.0), float3(floorFlicker, 1.0 + (floorFlicker - 1.0) * 0.72, 1.0 + (floorFlicker - 1.0) * 0.35), oakSheenMask);
+            // Shared evaporating moisture field: wet mopped oak floorboards visibly sharpen candle sheen & dry 2.2x faster near hearth!
+            float wetOakBoost = 1.0 + moistureVal * 0.24 * oakSheenMask;
+            col *= mix(float3(1.0), float3(floorFlicker, 1.0 + (floorFlicker - 1.0) * 0.72, 1.0 + (floorFlicker - 1.0) * 0.35) * wetOakBoost, oakSheenMask);
         }
     } else if (u.fireGlowParams.w > 0.5) {
         // Legacy hearth glow strictly for rooms with an actual hearth firebox (never fires on uncalibrated candle halls)
@@ -955,15 +970,33 @@ fragment float4 roomOilPaintingFragment(
             }
         }
 
-        // (c) Winter dog-breath condensation oval blooming on the cold Gothic pane per exhale!
-        if (fx.dogBreathPane.z > 0.01) {
+        // (c) Winter dog-breath condensation blooming on the cold Gothic pane & shrinking inward from edges via shared moisture field!
+        float fieldGlassFog = moistureVal * glassMask * 0.42;
+        if (fx.dogBreathPane.z > 0.01 || fieldGlassFog > 0.01) {
             float2 bDelta = (uv - fx.dogBreathPane.xy) * float2(aspect, 1.0);
-            float bRad = 0.038 + 0.008 * fx.dogBreathPane.w;
+            float bRad = 0.036 + 0.008 * fx.dogBreathPane.w;
             float oval = exp(-dot(bDelta / float2(bRad * 0.95, bRad * 1.25), bDelta / float2(bRad * 0.95, bRad * 1.25)) * 1.8);
             float mistNoise = 0.78 + 0.22 * valueNoise(uv * 36.0 + float2(0.0, -u.pad1 * 0.4));
-            float fogAlpha = clamp(oval * mistNoise * fx.dogBreathPane.z * glassMask * 0.34, 0.0, 0.36);
+            float analyticFog = oval * mistNoise * fx.dogBreathPane.z * glassMask * 0.26;
+            float fogAlpha = clamp(max(analyticFog, fieldGlassFog), 0.0, 0.38);
             col = mix(col, float3(0.52, 0.58, 0.68), fogAlpha);
         }
+    }
+
+    // 5A. Weekly Cold-Day "Nose Print on the Looking Glass" — subtle front-glass breath halo & lingering damp nose print!
+    if (fx.galaxyCenterAndFlags.z > 0.01) {
+        float npOp = clamp(fx.galaxyCenterAndFlags.z, 0.0, 1.0);
+        float2 npCenter = float2(0.50, 0.34);
+        float2 dNP = (uv - npCenter) * float2(aspect, 1.0);
+        // Subtle front-glass breath halo driven by shared evaporating moisture field
+        float haloFog = clamp(moistureVal * exp(-dot(dNP / 0.14, dNP / 0.14)) * 0.30, 0.0, 0.32);
+        col = mix(col, float3(0.56, 0.60, 0.66), haloFog);
+        // Delicate twin-nostril + leather-pad canine nose print silhouette lingering ~60 s as it evaporates
+        float padShape = exp(-dot(dNP / float2(0.020, 0.014), dNP / float2(0.020, 0.014)) * 2.2);
+        float nL = exp(-dot((dNP - float2(-0.007, 0.002)) / float2(0.0045, 0.0055), (dNP - float2(-0.007, 0.002)) / float2(0.0045, 0.0055)) * 2.8);
+        float nR = exp(-dot((dNP - float2( 0.007, 0.002)) / float2(0.0045, 0.0055), (dNP - float2( 0.007, 0.002)) / float2(0.0045, 0.0055)) * 2.8);
+        float printMask = clamp((padShape * 0.55 + (nL + nR) * 0.65) * npOp * 0.28, 0.0, 0.28);
+        col = mix(col, col * 0.86 + float3(0.14, 0.15, 0.17), printMask);
     }
 
     // 5B. Night-Only Real-Sky Sidereal Milky Way & Catalogue Gaussian-PSF Stars inside the Real Stone Vault Dome

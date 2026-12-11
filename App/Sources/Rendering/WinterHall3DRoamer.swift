@@ -166,6 +166,12 @@ struct RoamingDogRenderState: Sendable {
     var stridePhase: Float = 0.0
     /// True physical camera elevation angle (radians) looking down at the dog from the chamber lens.
     var elevationAngleRad: Float = 0.20
+    /// 0..1 rebounding viscoelastic velvet chaise cushion dent ("The Room Remembers Him").
+    var chaiseCushionDent: Float = 0.0
+    /// Projected chaise cushion center UV in bottom-left Metal UV space.
+    var chaiseCushionUV: SIMD2<Float> = SIMD2<Float>(0.68, 0.24)
+    /// 0..1 gentle ribcage breathing weight (1 when resting, 0 while striding/hopping).
+    var restBreathWeight: Float = 1.0
     /// Current named zone for diagnostics.
     var currentZone: String = "daybed"
 }
@@ -207,6 +213,8 @@ final class WinterHall3DRoamer {
     private var segmentProgress: Float = 1.0
     private var segmentLengthM: Float = 0.0
     private var segmentIsJump: Bool = false
+    private var segmentStartsFromRest: Bool = true
+    private var segmentControlPos: SIMD3<Float> = .zero
 
     private var worldPos: SIMD3<Float>
     private var facingRight: Bool = false
@@ -215,6 +223,8 @@ final class WinterHall3DRoamer {
     private var lastUpdateTime: Double? = nil
     private var daybedBlend: Float = 1.0
     private var restPoseBlend: Float = 1.0
+    private var currentSpriteHeightM: Float = 0.90
+    private var chaiseDentAmount: Float = 0.65
     private var visitCounter: Int = 0
 
     // Canonical resting zones (corridor nodes are pass-through only so the dog never freezes mid-stride in the hall!)
@@ -412,17 +422,45 @@ final class WinterHall3DRoamer {
         let isMoving = (segmentProgress < 1.0) || !pathQueue.isEmpty
 
         if segmentProgress < 1.0 {
-            let speedMps: Float = segmentIsJump ? 1.15 : 0.72
+            let endsAtRest = pathQueue.isEmpty && !passThroughNodes.contains(segmentEndNode)
+            // Natural ease-in/ease-out animal pacing (replaces robotic constant 0.72 m/s linear lerp!)
+            let tCur = segmentProgress
+            let easeIn: Float = segmentStartsFromRest ? min(1.0, 0.22 + 0.78 * (tCur / 0.22)) : 1.0
+            let easeOut: Float = endsAtRest ? min(1.0, 0.24 + 0.76 * ((1.0 - tCur) / 0.28)) : 1.0
+            let strideCadencePulse: Float = segmentIsJump ? 1.0 : (0.92 + 0.14 * sin(walkDistanceM * 9.8))
+            let baseSpeed: Float = segmentIsJump ? 1.08 : (isNightSleep ? 0.56 : 0.68)
+            let speedMps = baseSpeed * min(easeIn, easeOut) * strideCadencePulse
+
             let stepDist = speedMps * Float(dt)
             let dProg = segmentLengthM > 0.01 ? (stepDist / segmentLengthM) : 1.0
             segmentProgress = min(1.0, segmentProgress + dProg)
 
             let prevUV = projectWorldToUV(worldPos)
             let t = segmentProgress
-            var pos = simd_mix(segmentStartPos, segmentEndPos, SIMD3<Float>(repeating: t))
+            var pos: SIMD3<Float>
             if segmentIsJump {
-                // Gentle natural parabolic hop when stepping off/onto the 0.48m velvet daybed
-                pos.z += sin(t * .pi) * 0.24
+                // Pre-jump crouch-load (0..0.14) -> ballistic parabolic arc (0.14..0.86) -> cushion landing settle
+                if t < 0.14 {
+                    let u = t / 0.14
+                    pos = simd_mix(segmentStartPos, segmentEndPos, SIMD3<Float>(repeating: u * 0.06))
+                    pos.z -= sin(u * .pi) * 0.045
+                } else if t < 0.86 {
+                    let u = (t - 0.14) / 0.72
+                    let arcT = 0.06 + u * 0.88
+                    pos = simd_mix(segmentStartPos, segmentEndPos, SIMD3<Float>(repeating: arcT))
+                    pos.z += pow(max(0.0, sin(u * .pi)), 0.85) * 0.28
+                } else {
+                    let u = (t - 0.86) / 0.14
+                    let settleT = 0.94 + u * 0.06
+                    pos = simd_mix(segmentStartPos, segmentEndPos, SIMD3<Float>(repeating: settleT))
+                    pos.z -= sin(u * .pi) * 0.032
+                }
+            } else {
+                // Organic curved quadratic Bezier floor stroll + gentle natural gait bob (±1.2 cm)
+                let omt = 1.0 - t
+                pos = (omt * omt) * segmentStartPos + (2.0 * omt * t) * segmentControlPos + (t * t) * segmentEndPos
+                let bob = abs(sin((walkDistanceM / 0.62) * .pi * 2.0)) * 0.012 * min(easeIn, easeOut)
+                pos.z += bob
             }
             worldPos = pos
 
@@ -451,7 +489,7 @@ final class WinterHall3DRoamer {
             if segmentProgress >= 1.0 {
                 currentNode = segmentEndNode
                 worldPos = segmentEndPos
-                if !advanceToNextSegmentIfQueued() {
+                if !advanceToNextSegmentIfQueued(fromRest: false) {
                     if passThroughNodes.contains(currentNode) {
                         // Corridor nodes are strictly pass-through: never freeze mid-stride as a statue!
                         dwellRemainingSeconds = 0.0
@@ -464,7 +502,7 @@ final class WinterHall3DRoamer {
                 }
             }
         } else {
-            if !advanceToNextSegmentIfQueued() {
+            if !advanceToNextSegmentIfQueued(fromRest: true) {
                 dwellRemainingSeconds -= dt
                 if dwellRemainingSeconds <= 0 {
                     // During deep night sleep, prefer returning to the cozy velvet daybed
@@ -478,6 +516,16 @@ final class WinterHall3DRoamer {
                 }
             }
         }
+
+        // Update "The Room Remembers Him" viscoelastic velvet chaise cushion dent (~5.5 min rebound after leaving!)
+        let occupyingChaise = (!isMoving && currentNode == "daybed")
+        if occupyingChaise {
+            chaiseDentAmount = min(1.0, chaiseDentAmount + Float(dt) / 18.0)
+        } else {
+            chaiseDentAmount *= exp(-Float(dt) / 330.0)
+            if chaiseDentAmount < 0.004 { chaiseDentAmount = 0.0 }
+        }
+        let chaiseUV = nodes["daybed"].map { projectWorldToUV($0) } ?? SIMD2<Float>(0.68, 0.24)
 
         // Sequential non-overlapping transition between curled daybed oil patch and 3D roaming sprite
         // (eliminates double-dog ghosting; when no baked daybed patch exists yet, keep 3D sprite visible on chaise!)
@@ -493,13 +541,14 @@ final class WinterHall3DRoamer {
         let spriteAlpha: Float = hasDaybedPatch ? max(0.0, min(1.0, (0.5 - daybedBlend) * 2.0)) : 1.0
 
         let targetRest: Float = isMoving ? 0.0 : 1.0
+        // Crisp 0.18 s settle avoids prolonged double-exposure ghosting between standing walk and resting sphinx!
         if restPoseBlend < targetRest {
-            restPoseBlend = min(targetRest, restPoseBlend + Float(dt) * 2.2)
+            restPoseBlend = min(targetRest, restPoseBlend + Float(dt) * 5.8)
         } else {
-            restPoseBlend = max(targetRest, restPoseBlend - Float(dt) * 4.5)
+            restPoseBlend = max(targetRest, restPoseBlend - Float(dt) * 6.5)
         }
 
-        // Choose hand-painted sprite frame (12 fps "on twos" gait cycle while walking; calm pose while resting)
+        // Choose hand-painted sprite frame (smooth gait cycle while walking; calm pose while resting)
         let walkFrames: [RoamingDogPose] = [.walk1, .walk2, .walk3, .walk2]
         let strideLengthM: Float = 0.62
         let gaitStep = Int(floor((walkDistanceM / strideLengthM) * 4.0)) & 3
@@ -525,25 +574,30 @@ final class WinterHall3DRoamer {
             nextPose = walkPose
             poseCrossfade = 0.0
             poseFlipX = !facingRight
+        } else if restPoseBlend > 0.96 {
+            activePose = settledPose
+            nextPose = settledPose
+            poseCrossfade = 0.0
         } else {
-            activePose = walkPose
+            // Transition strictly from neutral stance (.walk2) into settled pose (never mid-stride ghosting!)
+            activePose = .walk2
             nextPose = settledPose
             poseCrossfade = restPoseBlend
         }
 
-        // Project exact 3D feet & head height through Blender's camera matrix!
+        // Project exact 3D feet & smoothly interpolated head height (eliminates 1.02->0.90 height pop on stop!)
         let footPos = SIMD3<Float>(worldPos.x, worldPos.y, worldPos.z)
         let footUV = projectWorldToUV(footPos)
-        // Standing herding dog scaled cleanly to match the daybed & furniture proportions at every depth
-        let spriteWorldHeightM: Float
+        let targetWorldHeightM: Float
         if !isMoving && settledPose == .sitWindow {
-            spriteWorldHeightM = 0.94
+            targetWorldHeightM = 0.94
         } else if !isMoving && (settledPose == .restSphinx || settledPose == .restAsleep) {
-            spriteWorldHeightM = 0.90
+            targetWorldHeightM = 0.90
         } else {
-            spriteWorldHeightM = 1.02
+            targetWorldHeightM = 1.02
         }
-        let topUV = projectWorldToUV(SIMD3<Float>(worldPos.x, worldPos.y, worldPos.z + spriteWorldHeightM))
+        currentSpriteHeightM += (targetWorldHeightM - currentSpriteHeightM) * min(1.0, Float(dt) * 7.0)
+        let topUV = projectWorldToUV(SIMD3<Float>(worldPos.x, worldPos.y, worldPos.z + currentSpriteHeightM))
         let heightUV = max(0.012, min(0.85, topUV.y - footUV.y))
         let widthUV = heightUV / max(0.5, drawableAspect)
 
@@ -619,11 +673,14 @@ final class WinterHall3DRoamer {
             coolIrradiance: SIMD4<Float>(probe.cool.x, probe.cool.y, probe.cool.z, rimSign),
             stridePhase: stridePhase,
             elevationAngleRad: elevAngle,
+            chaiseCushionDent: chaiseDentAmount,
+            chaiseCushionUV: chaiseUV,
+            restBreathWeight: isMoving ? 0.0 : restPoseBlend,
             currentZone: currentNode
         )
     }
 
-    private func advanceToNextSegmentIfQueued() -> Bool {
+    private func advanceToNextSegmentIfQueued(fromRest: Bool = true) -> Bool {
         guard !pathQueue.isEmpty else { return false }
         let nextNode = pathQueue.removeFirst()
         guard let nextPos = nodes[nextNode] else { return false }
@@ -633,7 +690,22 @@ final class WinterHall3DRoamer {
         segmentEndPos = nextPos
         segmentLengthM = simd_distance(segmentStartPos, segmentEndPos)
         segmentProgress = 0.0
+        segmentStartsFromRest = fromRest
         segmentIsJump = jumpPairs.contains("\(segmentStartNode)->\(segmentEndNode)")
+
+        // Compute gentle perpendicular quadratic Bezier control point so walks curve naturally
+        // instead of sliding along robotic ruler-straight rails!
+        let mid = (segmentStartPos + segmentEndPos) * 0.5
+        let deltaXY = SIMD2<Float>(segmentEndPos.x - segmentStartPos.x, segmentEndPos.y - segmentStartPos.y)
+        let dLen = simd_length(deltaXY)
+        if !segmentIsJump && dLen > 0.35 {
+            let perp = SIMD2<Float>(-deltaXY.y / dLen, deltaXY.x / dLen)
+            let curveSign: Float = ((visitCounter + nextNode.count) % 2 == 0) ? 1.0 : -1.0
+            let arcMag = min(0.24, dLen * 0.095) * curveSign
+            segmentControlPos = SIMD3<Float>(mid.x + perp.x * arcMag, mid.y + perp.y * arcMag, mid.z)
+        } else {
+            segmentControlPos = mid
+        }
         return true
     }
 

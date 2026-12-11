@@ -196,6 +196,9 @@ final class MetalPortraitRenderer {
     private var lgYuleExposure: Float = 1.0
     private var starBuffer: (any MTLBuffer)?
     private var starCount: Int = 0
+    private var moistureFieldPass: MoistureFieldPass?
+    private var rituals = LivingRitualsController()
+    private var lastDrawElapsedSeconds: Double? = nil
     private let atmosphere = LivingHallAtmosphereController()
     private var emitterBuffer: (any MTLBuffer)?
     private var roamer3D: WinterHall3DRoamer?
@@ -338,6 +341,7 @@ final class MetalPortraitRenderer {
         self.fallbackBlackTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 255])
         self.fallbackClearTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 0])
         self.paperToothTex = Self.makeColdPressPaperTexture(device: device, size: 512)
+        self.moistureFieldPass = MoistureFieldPass(device: device, library: library)
         self.buildStarCatalogueBuffer()
         print("[LookingGlass] Metal init OK on \(device.name), apple5=\(telemetry.astcSupported)")
         loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: false)
@@ -920,6 +924,7 @@ final class MetalPortraitRenderer {
             var roamTexB: any MTLTexture = clearTex
             var projectedBreathUV: SIMD2<Float>? = nil
 
+            var chaiseCushionUV = SIMD2<Float>(0.68, 0.24)
             if let roamer = roamer3D, let depthTex = activeDepthTex, roamingWalk1Tex != nil {
                 let rState = roamer.update(
                     elapsedSeconds: elapsedSeconds,
@@ -927,6 +932,7 @@ final class MetalPortraitRenderer {
                     drawableAspect: aspect
                 )
                 projectedBreathUV = roamer.projectedWindowBreathPaneUV()
+                chaiseCushionUV = rState.chaiseCushionUV
                 roamUniforms = MetalRoamUniforms(
                     footUV: rState.footUV,
                     spriteSizeUV: rState.spriteSizeUV,
@@ -948,8 +954,8 @@ final class MetalPortraitRenderer {
                     hasSpatialProbes: hasSpatialLightProbes ? 1 : 0,
                     supportElevationM: rState.supportElevationM,
                     depthBiasM: rState.depthBiasM,
-                    padRoam0: 0.0,
-                    padRoam1: 0.0
+                    padRoam0: rState.restBreathWeight,
+                    padRoam1: rState.chaiseCushionDent
                 )
                 roamTexA = textureForRoamingPose(rState.pose) ?? clearTex
                 roamTexB = textureForRoamingPose(rState.nextPose) ?? roamTexA
@@ -971,6 +977,55 @@ final class MetalPortraitRenderer {
                 projectedBreathPaneUV: projectedBreathUV,
                 hasGlassOakMask: maskGlassOakVaultTex != nil,
                 hasSeasonOverlay: seasonWinterOverlayTex != nil && oilPlateHearthDuskTex != nil
+            )
+
+            // Tier 3 Live Rituals & Shared 512x256 R8 Evaporating Moisture Field step
+            let frameDt: Double
+            if let prev = lastDrawElapsedSeconds {
+                frameDt = max(0.0, min(0.25, elapsedSeconds - prev))
+            } else {
+                frameDt = 1.0 / 30.0
+            }
+            lastDrawElapsedSeconds = elapsedSeconds
+
+            let hk = rituals.evaluateHousekeeping(localDate: localSimDate)
+            rituals.observeSeasonAndHousekeeping(season: resolvedSeason, housekeeping: hk)
+            if hk.phase == .mopGliding {
+                moistureFieldPass?.enqueueStamp(
+                    centerUV: SIMD2<Float>(Float(hk.actorUVX), Float(hk.actorUVY)),
+                    radiusUV: SIMD2<Float>(0.045, 0.025),
+                    strength: 0.65,
+                    softness: 1.4
+                )
+            }
+            if livingFX.dogBreathPane.z > 0.02 && livingFX.dogBreathPane.w > 0.55 {
+                moistureFieldPass?.enqueueStamp(
+                    centerUV: SIMD2<Float>(livingFX.dogBreathPane.x, livingFX.dogBreathPane.y),
+                    radiusUV: SIMD2<Float>(0.032, 0.044),
+                    strength: 0.35 * livingFX.dogBreathPane.w,
+                    softness: 1.7
+                )
+            }
+            let noseSnap = rituals.evaluateNosePrint(at: snapshot.timestamp)
+            if noseSnap.frontGlassFog > 0.05 {
+                moistureFieldPass?.enqueueStamp(
+                    centerUV: SIMD2<Float>(0.50, 0.34),
+                    radiusUV: SIMD2<Float>(0.085, 0.095),
+                    strength: Float(noseSnap.frontGlassFog) * 0.48,
+                    softness: 1.5
+                )
+            }
+            livingFX.galaxyCenterAndFlags.z = Float(noseSnap.nosePrintOpacity)
+            // Pass projected chaise cushion UV via pad1/pad2 so rebounding velvet cushion dent lands pixel-locked!
+            uniforms.pad2 = chaiseCushionUV.x
+            // Store chaise cushion Y cleanly inside unused lightmap/roam packing? Wait: pass via fireAnchorUV when in oil mode!
+            uniforms.fireAnchorUV = chaiseCushionUV
+
+            moistureFieldPass?.encodeStep(
+                commandBuffer: cmdBuf,
+                dtSeconds: Float(frameDt),
+                hearthHeatUV: SIMD2<Float>(livingFX.hearthArchRect.x, livingFX.hearthArchRect.y),
+                timePhase: slowDriftPhase
             )
 
             // Upload live calibrated candle emitter buffer (<= 56 * 32B = 1.8 KiB!)
@@ -1078,6 +1133,7 @@ final class MetalPortraitRenderer {
                 enc.setFragmentTexture(lgHearthTex ?? fallback, index: 18)
                 enc.setFragmentTexture(lgCandlesTex ?? fallback, index: 19)
                 enc.setFragmentTexture(lgYuleTex ?? fallback, index: 20)
+                enc.setFragmentTexture(moistureFieldPass?.currentTexture ?? fallback, index: 21)
                 enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
                 enc.setFragmentBytes(&roamUniforms, length: MemoryLayout<MetalRoamUniforms>.stride, index: 1)
                 enc.setFragmentBytes(&livingFX, length: MemoryLayout<MetalLivingHallFXUniforms>.stride, index: 2)
