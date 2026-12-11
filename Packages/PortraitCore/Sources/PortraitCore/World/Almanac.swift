@@ -16,17 +16,20 @@ public struct LiveWeatherSnapshot: Sendable, Codable, Equatable {
     public let intensity: Double // 0.0...1.0
     public let fetchedAt: PortraitTimestamp
     public let ttlSeconds: Int64
+    public let temperatureCelsius: Double?
 
     public init(
         condition: WeatherKind,
         intensity: Double,
         fetchedAt: PortraitTimestamp,
-        ttlSeconds: Int64 = 10_800 // 3 hours
+        ttlSeconds: Int64 = 10_800, // 3 hours
+        temperatureCelsius: Double? = nil
     ) {
         self.condition = condition
         self.intensity = max(0.0, min(1.0, intensity))
         self.fetchedAt = fetchedAt
         self.ttlSeconds = ttlSeconds
+        self.temperatureCelsius = temperatureCelsius
     }
 
     public func isFresh(at now: PortraitTimestamp) -> Bool {
@@ -41,6 +44,23 @@ public struct WeatherState: Sendable, Codable, Equatable {
     public let cloudCover: Double // 0.0...1.0
     public let windStrength: Double // 0.0...1.0
     public let isLiveOverride: Bool
+    public let temperatureCelsius: Double?
+
+    public init(
+        kind: WeatherKind,
+        intensity: Double,
+        cloudCover: Double,
+        windStrength: Double,
+        isLiveOverride: Bool,
+        temperatureCelsius: Double? = nil
+    ) {
+        self.kind = kind
+        self.intensity = intensity
+        self.cloudCover = cloudCover
+        self.windStrength = windStrength
+        self.isLiveOverride = isLiveOverride
+        self.temperatureCelsius = temperatureCelsius
+    }
 }
 
 /// Linear light basis weights consumed by the Metal room compositor and dog light-response pass.
@@ -144,7 +164,8 @@ public struct Almanac: Sendable {
                 intensity: live.intensity,
                 cloudCover: cloud,
                 windStrength: wind,
-                isLiveOverride: true
+                isLiveOverride: true,
+                temperatureCelsius: live.temperatureCelsius
             )
         }
 
@@ -193,12 +214,21 @@ public struct Almanac: Sendable {
             intensity = 0.1
         }
 
+        let seasonalBaseTemp: Double = switch season {
+        case .winter: kind == .snow ? -1.5 : 3.0
+        case .spring: 13.0
+        case .summer: 23.0
+        case .autumn: 10.0
+        }
+        let diurnalOffset = (date.hour >= 11 && date.hour <= 17) ? 2.5 : -2.5
+
         return WeatherState(
             kind: kind,
             intensity: intensity,
             cloudCover: cloudCover,
             windStrength: wind,
-            isLiveOverride: false
+            isLiveOverride: false,
+            temperatureCelsius: seasonalBaseTemp + diurnalOffset
         )
     }
 

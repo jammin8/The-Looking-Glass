@@ -84,6 +84,10 @@ struct MetalRoamUniforms {
     var skipDepthOcc: Float
     var stridePhase: Float
     var hasSpatialProbes: Int32
+    var supportElevationM: Float
+    var depthBiasM: Float
+    var padRoam0: Float
+    var padRoam1: Float
 }
 
 struct MetalStrokeCardInstance {
@@ -199,6 +203,8 @@ final class MetalPortraitRenderer {
     private var lastDogPoseBucket: Int64 = -1
     private var lastDrawableSize: CGSize = .zero
     private var loadedOrientationIsPortrait: Bool? = nil
+    private var pendingAsyncLoadOrientation: Bool? = nil
+    private var asyncLoadGeneration: Int = 0
 
     var roomStyle: RoomStyleID = .candlelitWinterHall {
         didSet {
@@ -295,7 +301,8 @@ final class MetalPortraitRenderer {
         layer.framebufferOnly = true
         layer.isOpaque = true
         layer.maximumDrawableCount = 2 // Saves 12 MiB unified RAM on A12 with tear-free 12-24 FPS pacing
-        layer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
+        // Tag sRGB until Tier 1 calibrated Rec.709->Display P3 matrix is baked so Cycles sRGB renders don't oversaturate.
+        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
     }
 
     func rebuildCaches() {
@@ -337,7 +344,7 @@ final class MetalPortraitRenderer {
             func loadOilStraightRGBA(_ name: String) -> (any MTLTexture)? {
                 guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: oilDir),
                       let img = UIImage(contentsOfFile: url.path)?.cgImage else { return nil }
-                return Self.uploadStraightSRGBTexture(device: device, cgImage: img)
+                return Self.uploadStraightSRGBTexture(device: device, commandQueue: commandQueue, cgImage: img, generateMipmaps: false)
             }
 
             oilPlateDayTex = loadOilRGB("plate_day")
@@ -533,7 +540,7 @@ final class MetalPortraitRenderer {
                 for name in names {
                     guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: sub),
                           let img = UIImage(contentsOfFile: url.path)?.cgImage else { continue }
-                    if let tex = Self.uploadStraightSRGBTexture(device: device, cgImage: img) {
+                    if let tex = Self.uploadStraightSRGBTexture(device: device, commandQueue: commandQueue, cgImage: img, generateMipmaps: true) {
                         return tex
                     }
                 }
@@ -550,9 +557,30 @@ final class MetalPortraitRenderer {
         roamingWalk2Tex = loadPremultiplied(["spotted_walk_right_02"])
         roamingWalk3Tex = loadPremultiplied(["spotted_walk_right_03"])
         roamingSitWindowTex = loadPremultiplied(["spotted_sit_window"])
-        roamingRestSphinxTex = loadPremultiplied(["spotted_rest_sphinx", "spotted_hearth_sphinx_sprite"])
-        roamingRestAsleepTex = loadPremultiplied(["spotted_rest_asleep", "spotted_asleep_sprite"])
-        print("[LookingGlass] Loaded hero dog sprites: loaf=\(heroDogLoafTex != nil) walk=\(roamingWalk1Tex != nil && roamingWalk2Tex != nil && roamingWalk3Tex != nil) sitWin=\(roamingSitWindowTex != nil) sphinx=\(roamingRestSphinxTex != nil) asleep=\(roamingRestAsleepTex != nil)")
+        // Deduplicate shared resting poses instead of decoding identical PNGs twice into VRAM
+        roamingRestSphinxTex = heroDogSphinxTex ?? loadPremultiplied(["spotted_rest_sphinx", "spotted_hearth_sphinx_sprite"])
+        roamingRestAsleepTex = heroDogAsleepTex ?? loadPremultiplied(["spotted_rest_asleep", "spotted_asleep_sprite"])
+        print("[LookingGlass] Loaded mipmapped hero dog sprites: loaf=\(heroDogLoafTex != nil) walk=\(roamingWalk1Tex != nil && roamingWalk2Tex != nil && roamingWalk3Tex != nil) sitWin=\(roamingSitWindowTex != nil) sphinx=\(roamingRestSphinxTex != nil) asleep=\(roamingRestAsleepTex != nil)")
+    }
+
+    private func scheduleAsyncOrientationReload(for style: RoomStyleID, isPortrait: Bool) {
+        guard pendingAsyncLoadOrientation != isPortrait else { return }
+        pendingAsyncLoadOrientation = isPortrait
+        asyncLoadGeneration &+= 1
+        let gen = asyncLoadGeneration
+        let targetStyle = style
+        // Offload PNG/EXR orientation switch off the synchronous draw() path to prevent frame hitches on rotation.
+        Task.detached(priority: .userInitiated) { [weak self] in
+            // Yield off the current draw turn so the previous orientation presents cleanly before texture swap.
+            await Task.yield()
+            await MainActor.run { [weak self] in
+                guard let self, self.asyncLoadGeneration == gen else { return }
+                self.pendingAsyncLoadOrientation = nil
+                if self.loadedOrientationIsPortrait != isPortrait {
+                    self.loadBakedRoomTexturesIfAvailable(for: targetStyle, isPortrait: isPortrait)
+                }
+            }
+        }
     }
 
     func handleTapToRoam(normalizedX: Double, normalizedYBottomUp: Double) {
@@ -584,8 +612,10 @@ final class MetalPortraitRenderer {
         guard size.width >= 64, size.height >= 64 else { return }
 
         let isPortrait = size.height > size.width
-        if loadedOrientationIsPortrait != isPortrait {
+        if loadedOrientationIsPortrait == nil {
             loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: isPortrait)
+        } else if loadedOrientationIsPortrait != isPortrait {
+            scheduleAsyncOrientationReload(for: roomStyle, isPortrait: isPortrait)
         }
 
         guard let fallback = fallbackBlackTex,
@@ -663,6 +693,13 @@ final class MetalPortraitRenderer {
         case .candlelitWinterHall: 3
         }
 
+        // Exact 2000*pi (6283.1853s) wrap aligns with all 0.1 rad/s shader oscillators for C-infinity continuity
+        // and sub-millisecond Float32 precision over 24/7 operation; pad0 carries continuous galaxy spin angle.
+        let twoPiThousand = 2.0 * Double.pi * 1000.0
+        let wrappedTime = Float(elapsedSeconds.truncatingRemainder(dividingBy: twoPiThousand))
+        let galaxySpinRad = Float((elapsedSeconds * 0.028).truncatingRemainder(dividingBy: 2.0 * Double.pi))
+        let slowDriftPhase = Float(elapsedSeconds.truncatingRemainder(dividingBy: 1000.0))
+
         var uniforms = MetalRoomUniforms(
             resolution: SIMD2<Float>(Float(size.width), Float(size.height)),
             fireAnchorUV: fireAnchorUV,
@@ -678,7 +715,7 @@ final class MetalPortraitRenderer {
             windowRect: oilWindowRect,
             sunbeamDir: oilSunbeamDir,
             dogPoseBlend: smoothedSleepBlend,
-            timeSeconds: Float(elapsedSeconds.truncatingRemainder(dividingBy: 10_000.0)),
+            timeSeconds: wrappedTime,
             fireFlicker: flicker,
             windowSun: Float(snapshot.lighting.windowSun),
             exteriorSky: Float(snapshot.lighting.exteriorSky),
@@ -692,19 +729,21 @@ final class MetalPortraitRenderer {
             blackFloor: 0.012,
             roomStyle: styleIndex,
             owlVisibility: owlVis,
-            dogBreathPhase: Float(elapsedSeconds * breathRate),
+            dogBreathPhase: Float((elapsedSeconds * breathRate).truncatingRemainder(dividingBy: 2.0 * Double.pi)),
             dogAttention: firstDogAttention,
             dogBlinkAmount: blinkAmt,
             hasHeroDogSprite: activeDogTex != nil ? 1 : 0,
-            pad0: 0,
-            pad1: 0,
+            pad0: galaxySpinRad,
+            pad1: slowDriftPhase,
             pad2: 0
         )
 
         // Fast 1-pass museum oil-painting path (zero drift, zero UV squish, + 1:1 3D roaming + Living Hall FX!)
         if usingOilPaintingMode, let defaultDuskTex = oilPlateDuskTex {
-            let comps = Calendar.current.dateComponents([.month, .day], from: Date())
-            let resolvedSeason = seasonMode.resolvedSeason(month: comps.month ?? 12, day: comps.day ?? 10)
+            let utcOffset = Int64(TimeZone.current.secondsFromGMT())
+            let resolvedSeason = seasonMode.resolvedSeason(at: snapshot.timestamp, utcOffsetSeconds: utcOffset)
+            let localSimDate = CivilDate(timestamp: snapshot.timestamp, utcOffsetSeconds: utcOffset)
+            let showYuleTree = seasonMode.isYuleTreeVisible(month: localSimDate.month, day: localSimDate.day)
             telemetry.activeSeason = resolvedSeason
 
             // Select permanent carved-stone-fireplace base when seasonal hearth plates are present!
@@ -726,7 +765,7 @@ final class MetalPortraitRenderer {
             }
 
             // Use cleared-corner depth map when the Yule tree is removed so dogs roam freely to the fireplace!
-            let activeDepthTex = (resolvedSeason == .winterYule)
+            let activeDepthTex = showYuleTree
                 ? (sceneWinterDepth16Tex ?? sceneDepth16Tex)
                 : (sceneBaseDepth16Tex ?? sceneDepth16Tex)
 
@@ -748,10 +787,15 @@ final class MetalPortraitRenderer {
                 isActive: 0,
                 skipDepthOcc: 0.0,
                 stridePhase: 0.0,
-                hasSpatialProbes: 0
+                hasSpatialProbes: 0,
+                supportElevationM: 0.0,
+                depthBiasM: 0.0,
+                padRoam0: 0.0,
+                padRoam1: 0.0
             )
             var roamTexA: any MTLTexture = clearTex
             var roamTexB: any MTLTexture = clearTex
+            var projectedBreathUV: SIMD2<Float>? = nil
 
             if let roamer = roamer3D, let depthTex = activeDepthTex, roamingWalk1Tex != nil {
                 let rState = roamer.update(
@@ -759,6 +803,7 @@ final class MetalPortraitRenderer {
                     isNightSleep: isSleeping,
                     drawableAspect: aspect
                 )
+                projectedBreathUV = roamer.projectedWindowBreathPaneUV()
                 roamUniforms = MetalRoamUniforms(
                     footUV: rState.footUV,
                     spriteSizeUV: rState.spriteSizeUV,
@@ -777,7 +822,11 @@ final class MetalPortraitRenderer {
                     isActive: 1,
                     skipDepthOcc: rState.skipDepthOcclusion ? 1.0 : 0.0,
                     stridePhase: rState.stridePhase,
-                    hasSpatialProbes: hasSpatialLightProbes ? 1 : 0
+                    hasSpatialProbes: hasSpatialLightProbes ? 1 : 0,
+                    supportElevationM: rState.supportElevationM,
+                    depthBiasM: rState.depthBiasM,
+                    padRoam0: 0.0,
+                    padRoam1: 0.0
                 )
                 roamTexA = textureForRoamingPose(rState.pose) ?? clearTex
                 roamTexB = textureForRoamingPose(rState.nextPose) ?? roamTexA
@@ -793,8 +842,10 @@ final class MetalPortraitRenderer {
                 elapsedSeconds: elapsedSeconds,
                 snapshot: snapshot,
                 resolvedSeason: resolvedSeason,
+                isYuleTreeVisible: showYuleTree,
                 isPortrait: isPortrait,
                 roamingZone: telemetry.roamingZone,
+                projectedBreathPaneUV: projectedBreathUV,
                 hasGlassOakMask: maskGlassOakVaultTex != nil,
                 hasSeasonOverlay: seasonWinterOverlayTex != nil && oilPlateHearthDuskTex != nil
             )
@@ -1066,7 +1117,12 @@ final class MetalPortraitRenderer {
         return tex
     }
 
-    private static func uploadStraightSRGBTexture(device: any MTLDevice, cgImage img: CGImage) -> (any MTLTexture)? {
+    private static func uploadStraightSRGBTexture(
+        device: any MTLDevice,
+        commandQueue: any MTLCommandQueue,
+        cgImage img: CGImage,
+        generateMipmaps: Bool = false
+    ) -> (any MTLTexture)? {
         let w = img.width
         let h = img.height
         guard w > 0, h > 0 else { return nil }
@@ -1074,7 +1130,12 @@ final class MetalPortraitRenderer {
         var buf = [UInt8](repeating: 0, count: bytesPerRow * h)
         let cs = CGColorSpaceCreateDeviceRGB()
         let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: w, height: h, mipmapped: false)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm_srgb,
+            width: w,
+            height: h,
+            mipmapped: generateMipmaps
+        )
         desc.usage = .shaderRead
         guard let tex = device.makeTexture(descriptor: desc) else { return nil }
 
@@ -1107,7 +1168,15 @@ final class MetalPortraitRenderer {
             tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: bytesPerRow)
             return true
         }
-        return ok ? tex : nil
+        guard ok else { return nil }
+        if generateMipmaps && tex.mipmapLevelCount > 1,
+           let cmdBuf = commandQueue.makeCommandBuffer(),
+           let blit = cmdBuf.makeBlitCommandEncoder() {
+            blit.generateMipmaps(for: tex)
+            blit.endEncoding()
+            cmdBuf.commit()
+        }
+        return tex
     }
 
     private static func make1x1Texture(device: any MTLDevice, rgba: [UInt8]) -> (any MTLTexture)? {

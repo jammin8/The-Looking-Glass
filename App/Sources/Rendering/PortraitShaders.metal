@@ -60,6 +60,10 @@ struct RoamUniforms {
     float skipDepthOcc;       // 1.0 during daybed hop-off/hop-on so daybed bolster never clips leaping dog
     float stridePhase;        // 0..1 continuous gait phase modulating paw contact lift
     int hasSpatialProbes;     // 1 when 3D spatial_light_probes.json drives directional rim & cast shadows
+    float supportElevationM;  // Support-surface Z in meters (0.0 floor, ~0.50 chaise) for true hopFade
+    float depthBiasM;         // Targeted chaise-rim depth bias replacing blanket occlusion disable
+    float padRoam0;
+    float padRoam1;           // Explicit 128-byte (8 x 16) alignment
 };
 
 struct CandleEmitterGPU {
@@ -73,11 +77,14 @@ struct CandleEmitterGPU {
 };
 
 struct LivingHallFXUniforms {
-    float4 groupFlicker;      // x=buffet, y=table, z=corridor, w=tree_or_hearth
-    float4 hearthArchRect;    // (centerU, centerV, halfW, halfH) carved Gothic fireplace firebox
-    float4 dogBreathPane;     // (paneU, paneV, fogAmount 0..1, exhalePulse 0..1)
-    float seasonOverlayAlpha; // 1.0 Winter Yule tree up, 0.0 cleared carved stone fireplace
-    float hearthFireLive;     // 1.0 lit carved Gothic fireplace, 0.0 unlit/summer/hidden
+    float4 groupFlicker;        // x=buffet, y=table, z=corridor, w=tree_or_hearth
+    float4 hearthArchRect;      // (centerU, centerV, halfW, halfH) carved Gothic fireplace firebox
+    float4 dogBreathPane;       // (paneU, paneV, fogAmount 0..1, exhalePulse 0..1)
+    float4 reflZoneCenterX;     // Baked per-orientation oak reflection band X centers
+    float4 reflZoneWidthX;      // Baked per-orientation oak reflection band X half-widths
+    float4 galaxyCenterAndFlags;// (galaxyU, galaxyV, 0, snowFalling 0/1)
+    float seasonOverlayAlpha;   // 1.0 Winter Yule tree up, 0.0 cleared carved stone fireplace
+    float hearthFireLive;       // 0..1 Almanac hearth fire intensity (respects banked embers & summer)
     float summerFirefliesWeight;
     float vaultGoldGlint;
     int emitterCount;
@@ -351,6 +358,7 @@ fragment float4 roomFinalCompositeFragment(
     constant RoomUniforms& u [[buffer(0)]]
 ) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
+    constexpr sampler dogS(filter::linear, mip_filter::linear, address::clamp_to_edge);
     constexpr sampler tileS(filter::linear, address::repeat);
     float2 uv = in.uv;
     float2 texUV = float2(uv.x, 1.0 - uv.y);
@@ -567,6 +575,7 @@ fragment float4 roomOilPaintingFragment(
     const device CandleEmitterGPU* emitters [[buffer(3)]]
 ) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
+    constexpr sampler dogS(filter::linear, mip_filter::linear, address::clamp_to_edge);
     constexpr sampler tileS(filter::linear, address::repeat);
     float2 uv = in.uv;
     float2 texUV = float2(uv.x, 1.0 - uv.y);
@@ -642,12 +651,14 @@ fragment float4 roomOilPaintingFragment(
     }
 
     // 2B. True 3D Depth-Occluded, Oak-Floor-Reflected Roaming Dog (1:1 Candlelit Winter Hall)
+    float roomDepthM = (sceneDepth16.get_width() > 4)
+        ? mix(r.depthMinM, r.depthMaxM, sceneDepth16.sample(s, texUV).r)
+        : 10.0;
     if (r.isActive != 0 && r.spriteWeight > 0.005 && roamingDogA.get_width() > 4) {
-        float roomDepthM = mix(r.depthMinM, r.depthMaxM, sceneDepth16.sample(s, texUV).r);
         // Smooth anti-aliased depth occlusion behind foreground furniture (chaise, armchair, dining table, arch jambs).
-        // Floor pixels right at paw contact (`roomDepthM == dogDepthM`) MUST evaluate to 1.0 (fully opaque, never ghosted!);
-        // only true foreground occluders strictly closer than `dogDepthM - 0.08 m` hide the dog.
-        float rawDepthVis = smoothstep(r.dogDepthM - 0.24, r.dogDepthM - 0.06, roomDepthM);
+        // Apply targeted chaise-rim depth bias instead of blanket occlusion bypass.
+        float effectiveDogDepth = max(r.depthMinM, r.dogDepthM - r.depthBiasM);
+        float rawDepthVis = smoothstep(effectiveDogDepth - 0.24, effectiveDogDepth - 0.06, roomDepthM);
         float depthVis = mix(rawDepthVis, 1.0, clamp(r.skipDepthOcc, 0.0, 1.0));
         float oakMask = sceneFloorMask.sample(s, texUV).r;
 
@@ -664,15 +675,14 @@ fragment float4 roomOilPaintingFragment(
 
         // Paws live at y = 0.9192 down from top of the square 1024x1024 sprite (0.0808 above bottom edge)
         const float kGroundOffset = 0.0808;
-        float2 sizeUV = max(r.spriteSizeUV, float2(0.02));
+        float2 sizeUV = max(r.spriteSizeUV, float2(0.012));
         float2 quadBottomLeft = float2(r.footUV.x - sizeUV.x * 0.5, r.footUV.y - sizeUV.y * kGroundOffset);
 
         // (a) Three-layer physically grounded shadow:
-        //     1. Stride-modulated tight per-paw contact occlusion
-        //     2. Soft ambient belly shadow
-        //     3. Directional cast shadow projected away from the dominant 3D light (NE baronial fire or NW moonlight!)
-        float hopFade = invSmoothstep(0.0, 0.36, r.elevationM);
-        float shadowOcc = mix(smoothstep(r.dogDepthM - 0.28, r.dogDepthM + 0.08, roomDepthM), 1.0, clamp(r.skipDepthOcc, 0.0, 1.0));
+        // Measure height ABOVE support surface (floor=0, chaise=0.50m) so resting on the chaise keeps full contact shadows!
+        float heightAboveSurface = max(0.0, r.elevationM - r.supportElevationM);
+        float hopFade = invSmoothstep(0.0, 0.36, heightAboveSurface);
+        float shadowOcc = mix(smoothstep(effectiveDogDepth - 0.28, effectiveDogDepth + 0.08, roomDepthM), 1.0, clamp(r.skipDepthOcc, 0.0, 1.0));
         float strideBob = 0.88 + 0.12 * cos(r.stridePhase * 12.56637);
         float2 tightD = (uv - float2(r.footUV.x, r.footUV.y - sizeUV.y * 0.008)) / float2(sizeUV.x * 0.33, sizeUV.y * 0.022);
         float tightShadow = exp(-dot(tightD, tightD) * 2.0) * 0.80 * strideBob * hopFade * r.spriteWeight;
@@ -687,8 +697,9 @@ fragment float4 roomOilPaintingFragment(
         float combinedShadow = clamp(max(max(tightShadow, softShadow), castShadow), 0.0, 0.85) * shadowOcc;
         col *= mix(float3(1.0), float3(0.09, 0.062, 0.046), combinedShadow);
 
-        // (b) Real polished oak floor reflection (strictly masked to Hall_OakFloor — zero reflection on Persian rug!)
-        if (oakMask > 0.06 && uv.y < r.footUV.y && hopFade > 0.05) {
+        // (b) Real polished oak floor reflection (strictly masked to Hall_OakFloor & floor-level dogs — zero reflection from chaise!)
+        float floorReflFade = invSmoothstep(0.0, 0.32, r.elevationM);
+        if (oakMask > 0.06 && uv.y < r.footUV.y && floorReflFade > 0.05) {
             float belowFoot = r.footUV.y - uv.y;
             float reflHeight = sizeUV.y * 0.78;
             if (belowFoot < reflHeight) {
@@ -701,19 +712,17 @@ fragment float4 roomOilPaintingFragment(
                     float plankBreak = 0.80 + 0.20 * sin(uv.y * 380.0 + valueNoise(uv * 32.0) * 5.0);
                     float blurDv = 0.014;
                     float blurDu = 0.008;
-                    float4 r0 = roamingDogA.sample(s, float2(sampleU, reflV));
-                    float4 r1 = roamingDogA.sample(s, float2(clamp(sampleU - blurDu, 0.0, 1.0), clamp(reflV - blurDv, 0.0, 1.0)));
-                    float4 r2 = roamingDogA.sample(s, float2(clamp(sampleU + blurDu, 0.0, 1.0), clamp(reflV + blurDv, 0.0, 1.0)));
+                    float4 r0 = roamingDogA.sample(dogS, float2(sampleU, reflV));
+                    float4 r1 = roamingDogA.sample(dogS, float2(clamp(sampleU - blurDu, 0.0, 1.0), clamp(reflV - blurDv, 0.0, 1.0)));
+                    float4 r2 = roamingDogA.sample(dogS, float2(clamp(sampleU + blurDu, 0.0, 1.0), clamp(reflV + blurDv, 0.0, 1.0)));
                     float4 rSample = (r0 * 0.5 + r1 * 0.25 + r2 * 0.25);
                     if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
-                        float4 rb = roamingDogB.sample(s, float2(sampleU, reflV));
+                        float4 rb = roamingDogB.sample(dogS, float2(sampleU, reflV));
                         rSample = mix(rSample, rb, clamp(r.poseCrossfade, 0.0, 1.0));
                     }
                     float distFade = exp(-reflNorm * 1.55);
-                    // oakMask > 0.06 ALREADY guarantees unobstructed visible oak floorboards (furniture & rug are 0 in floor_mask).
-                    // Floor pixels below paws are closer to camera than dogDepthM, so only guard against far background floor behind dog!
                     float reflBehindGuard = invSmoothstep(r.dogDepthM + 0.15, r.dogDepthM + 0.55, roomDepthM);
-                    float reflAlpha = rSample.a * oakMask * distFade * plankBreak * hopFade * reflBehindGuard * r.spriteWeight * 0.42;
+                    float reflAlpha = rSample.a * oakMask * distFade * plankBreak * floorReflFade * reflBehindGuard * r.spriteWeight * 0.42;
                     float3 reflLin = pow(max(rSample.rgb, float3(0.0)), float3(1.12));
                     float3 reflRGB = reflLin * dogTint * float3(1.14, 0.90, 0.64);
                     col = mix(col, reflRGB, clamp(reflAlpha, 0.0, 0.44));
@@ -721,15 +730,15 @@ fragment float4 roomOilPaintingFragment(
             }
         }
 
-        // (c) Main hand-painted roaming / resting spotted dog sprite with per-pixel 3D depth occlusion
+        // (c) Main hand-painted roaming / resting spotted dog sprite with per-pixel 3D depth occlusion & mipmaps
         float2 sUV = (uv - quadBottomLeft) / sizeUV;
         if (sUV.x > 0.0 && sUV.x < 1.0 && sUV.y > 0.0 && sUV.y < 1.0) {
             float sampleU = (r.flipX > 0.5) ? (1.0 - sUV.x) : sUV.x;
             float sampleV = 1.0 - sUV.y; // PNG top-left origin
-            float4 dogA = roamingDogA.sample(s, float2(sampleU, sampleV));
+            float4 dogA = roamingDogA.sample(dogS, float2(sampleU, sampleV));
             float4 dogSample = dogA;
             if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
-                float4 dogB = roamingDogB.sample(s, float2(sampleU, sampleV));
+                float4 dogB = roamingDogB.sample(dogS, float2(sampleU, sampleV));
                 dogSample = mix(dogA, dogB, clamp(r.poseCrossfade, 0.0, 1.0));
             }
             float finalAlpha = dogSample.a * depthVis * r.spriteWeight;
@@ -754,9 +763,9 @@ fragment float4 roomOilPaintingFragment(
         }
     }
 
-    // 3. Calibrated Beeswax Candle Emitters & Phase-Locked Varnished Oak Reflections (Council Spec — Zero Fake Hearth Pump!)
+    // 3. Calibrated Beeswax Candle Emitters & Phase-Locked Varnished Oak Reflections (Smooth continuous motion!)
     float aspect = u.resolution.x / max(1.0, u.resolution.y);
-    float qTime10 = floor(u.timeSeconds * 10.0) / 10.0;
+    float smoothT = u.timeSeconds;
     if (fx.emitterCount > 0) {
         int count = min(fx.emitterCount, 56);
         for (int i = 0; i < count; ++i) {
@@ -766,10 +775,12 @@ fragment float4 roomOilPaintingFragment(
             float rad = max(0.006, em.radiusUV);
             if (abs(dUV.x) > rad * 2.2 || abs(dUV.y) > rad * 2.4) continue;
 
-            // Independent band-limited 0.7-2.3 Hz organic beeswax flame breath + subtle ≤1.5 px tip lean
-            float osc = 0.60 * sin(qTime10 * (4.4 + fract(em.phaseSeed) * 3.8) + em.phaseSeed)
-                      + 0.40 * sin(qTime10 * (9.1 + fract(em.phaseSeed * 2.3) * 4.5) + em.phaseSeed * 1.9);
-            float leanX = sin(qTime10 * 3.1 + em.phaseSeed) * 0.0007 * clamp((dUV.y + rad * 0.3) / rad, 0.0, 1.0);
+            // Smooth 0.1-rad/s quantized frequencies ensure zero discontinuity across 2000*pi wrap!
+            float f1 = floor((4.4 + fract(em.phaseSeed) * 3.8) * 10.0) * 0.1;
+            float f2 = floor((9.1 + fract(em.phaseSeed * 2.3) * 4.5) * 10.0) * 0.1;
+            float osc = 0.60 * sin(smoothT * f1 + em.phaseSeed)
+                      + 0.40 * sin(smoothT * f2 + em.phaseSeed * 1.9);
+            float leanX = sin(smoothT * 3.1 + em.phaseSeed) * 0.0007 * clamp((dUV.y + rad * 0.3) / rad, 0.0, 1.0);
             float dist = length(float2((dUV.x - leanX) * aspect, dUV.y * 0.85)) / rad;
             if (dist < 1.8) {
                 float core = exp(-dist * dist * 4.2);
@@ -780,12 +791,12 @@ fragment float4 roomOilPaintingFragment(
             }
         }
 
-        // Phase-locked varnished oak floor reflection shimmer (strictly masked to Hall_OakFloor — zero spill onto rug!)
+        // Phase-locked varnished oak floor reflection shimmer driven by baked per-orientation reflectionZones!
         if (oakSheenMask > 0.05) {
-            float gBuffet = exp(-pow((uv.x - 0.17) / 0.11, 2.0));
-            float gTable = exp(-pow((uv.x - 0.39) / 0.10, 2.0));
-            float gCorr = exp(-pow((uv.x - 0.56) / 0.08, 2.0));
-            float gRight = exp(-pow((uv.x - 0.68) / 0.14, 2.0));
+            float gBuffet = exp(-pow((uv.x - fx.reflZoneCenterX.x) / max(0.05, fx.reflZoneWidthX.x), 2.0));
+            float gTable = exp(-pow((uv.x - fx.reflZoneCenterX.y) / max(0.05, fx.reflZoneWidthX.y), 2.0));
+            float gCorr = exp(-pow((uv.x - fx.reflZoneCenterX.z) / max(0.05, fx.reflZoneWidthX.z), 2.0));
+            float gRight = exp(-pow((uv.x - fx.reflZoneCenterX.w) / max(0.05, fx.reflZoneWidthX.w), 2.0));
             float floorFlicker = 1.0
                 + (fx.groupFlicker.x - 1.0) * gBuffet * 1.15
                 + (fx.groupFlicker.y - 1.0) * gTable * 1.05
@@ -795,7 +806,7 @@ fragment float4 roomOilPaintingFragment(
         }
     } else if (u.fireGlowParams.w > 0.5) {
         // Legacy hearth glow strictly for rooms with an actual hearth firebox (never fires on uncalibrated candle halls)
-        float slowOctave = 0.55 * sin(u.timeSeconds * 2.1) + 0.45 * sin(u.timeSeconds * 4.7 + 1.3);
+        float slowOctave = 0.55 * sin(smoothT * 2.1) + 0.45 * sin(smoothT * 4.7 + 1.3);
         float warmPulse = 1.0 + slowOctave * 0.055 * u.hearthFire;
         float2 glowCenter = u.fireGlowParams.xy;
         float glowRadius = max(0.12, u.fireGlowParams.z);
@@ -804,59 +815,62 @@ fragment float4 roomOilPaintingFragment(
         col *= mix(float3(1.0), float3(warmPulse, 1.0 + (warmPulse - 1.0) * 0.65, 1.0 + (warmPulse - 1.0) * 0.25), fireFalloff);
     }
 
-    // 4. Live Carved Gothic Stone Fireplace Flames & Rising Buoyant Embers (Active when tree is removed in Autumn/Spring!)
+    // 4. Live Carved Gothic Stone Fireplace Flames & Rising Buoyant Embers
     bool activeGothicHearth = (fx.hearthFireLive > 0.06);
     if (activeGothicHearth || (u.fireGlowParams.w > 0.5 && u.hearthFire > 0.06)) {
-        float qTime = floor(u.timeSeconds * 12.0) / 12.0;
         float2 fbCenter = activeGothicHearth ? fx.hearthArchRect.xy : u.fireboxRect.xy;
         float2 fbHalf = max(activeGothicHearth ? fx.hearthArchRect.zw : u.fireboxRect.zw, float2(0.01));
         float fireAmt = activeGothicHearth ? fx.hearthFireLive : u.hearthFire;
 
         // Live organic firelight modulation & rising hot ember sparks over the real Mantaflow hearth fire
-        // (ZERO flat posterized cartoon flame blobs overlaid on the real 3D photographic fire!)
         if (activeGothicHearth) {
-            float hearthBreath = 0.52 * sin(qTime * 3.1) + 0.30 * sin(qTime * 6.8 + 1.4) + 0.18 * sin(qTime * 11.3 + 0.7);
+            float hearthBreath = 0.52 * sin(smoothT * 3.1) + 0.30 * sin(smoothT * 6.8 + 1.4) + 0.18 * sin(smoothT * 11.3 + 0.7);
             float hDist = length((uv - fbCenter) / float2(0.30, 0.24));
             float hFall = exp(-hDist * hDist * 1.75);
             col *= mix(float3(1.0), float3(1.0 + hearthBreath * 0.075 * fireAmt, 1.0 + hearthBreath * 0.048 * fireAmt, 1.0 + hearthBreath * 0.018 * fireAmt), hFall);
         }
 
         float2 fUV = (uv - fbCenter) / fbHalf;
-        if (abs(fUV.x) < 1.05 && abs(fUV.y) < 1.08) {
+        if (abs(fUV.x) < 1.05 && abs(fUV.y) < 1.05) {
             // Subtle continuous turbulent shimmer strictly modulating the real Mantaflow flame luminance (no opaque blob!)
-            float boxMask = invSmoothstep(0.55, 1.02, abs(fUV.x)) * invSmoothstep(0.60, 1.05, abs(fUV.y));
-            float sway = sin(qTime * 4.2 + fUV.y * 4.0) * 0.10 * max(0.0, fUV.y + 0.5);
-            float turb = valueNoise(float2((fUV.x + sway) * 5.2, (fUV.y + 0.5) * 5.6 - qTime * 5.8)) - 0.5;
+            float boxMask = invSmoothstep(0.55, 1.02, abs(fUV.x)) * invSmoothstep(0.60, 1.02, abs(fUV.y));
+            float sway = sin(smoothT * 4.2 + fUV.y * 4.0) * 0.10 * max(0.0, fUV.y + 0.5);
+            float turb = valueNoise(float2((fUV.x + sway) * 5.2, (fUV.y + 0.5) * 5.6 - u.pad1 * 5.8)) - 0.5;
             float flameLum = dot(col, float3(0.299, 0.587, 0.114));
             float fireHot = smoothstep(0.14, 0.55, flameLum);
             col *= (1.0 + float3(0.22, 0.14, 0.05) * turb * boxMask * fireHot * fireAmt);
         }
-        // 6 delicate buoyant glowing ember sparks curling upward toward the stone flue
-        for (int e = 0; e < 6; ++e) {
-            float ef = float(e);
-            float phase = fract(u.timeSeconds * (0.14 + ef * 0.029) + ef * 0.31);
-            float ex = fbCenter.x + (fract(sin(ef * 91.3) * 43758.5) - 0.5) * fbHalf.x * 0.85 + sin(phase * 6.28 + ef * 1.7) * 0.008;
-            float ey = fbCenter.y - fbHalf.y * 0.32 + phase * fbHalf.y * 1.48;
-            float d = length((uv - float2(ex, ey)) * float2(1.0, u.resolution.y / max(1.0, u.resolution.x)));
-            float spark = invSmoothstep(0.0005, 0.0020, d) * (1.0 - phase) * smoothstep(0.0, 0.12, phase);
-            col += float3(1.85, 0.78, 0.18) * spark * fireAmt * 0.78;
+        // 6 delicate buoyant glowing ember sparks clipped strictly BELOW the stone firebox lintel!
+        float lintelTopY = fbCenter.y + fbHalf.y * 0.86;
+        if (uv.y < lintelTopY) {
+            float lintelFade = invSmoothstep(lintelTopY - fbHalf.y * 0.20, lintelTopY, uv.y);
+            for (int e = 0; e < 6; ++e) {
+                float ef = float(e);
+                float rate = 0.14 + ef * 0.03;
+                float phase = fract(u.pad1 * rate + ef * 0.31);
+                float ex = fbCenter.x + (fract(sin(ef * 91.3) * 43758.5) - 0.5) * fbHalf.x * 0.85 + sin(phase * 6.283185 + ef * 1.7) * 0.008;
+                float ey = fbCenter.y - fbHalf.y * 0.38 + phase * fbHalf.y * 1.22;
+                float d = length((uv - float2(ex, ey)) * float2(1.0, u.resolution.y / max(1.0, u.resolution.x)));
+                float spark = invSmoothstep(0.0005, 0.0020, d) * (1.0 - phase) * smoothstep(0.0, 0.12, phase) * lintelFade;
+                col += float3(1.85, 0.78, 0.18) * spark * fireAmt * 0.78;
+            }
         }
     }
 
     // 5. Real Exterior Weather STRICTLY Behind Diamond-Lead Gothic Glass (Zero Stone/Mullion Spill!)
     if (glassMask > 0.04) {
-        // (a) 3-depth-plane wind-eddy winter snow (always gently active in snow weather OR subtle winter flurry)
-        bool snowActive = (u.weatherKind == 3 && u.weatherIntensity > 0.05) || (fx.isWinterWeather != 0 && u.weatherKind != 2);
+        // (a) 3-depth-plane wind-eddy winter snow — strictly gated on actual snowy precipitation!
+        bool snowActive = (fx.galaxyCenterAndFlags.w > 0.5);
         if (snowActive) {
-            float snowStrength = (u.weatherKind == 3) ? max(0.35, u.weatherIntensity) : 0.32;
+            float snowStrength = max(0.35, u.weatherIntensity);
             float snowSum = 0.0;
             for (int layer = 0; layer < 3; ++layer) {
                 float lf = float(layer);
                 float scale = 58.0 + lf * 36.0;
                 float speed = 0.048 - lf * 0.011;
                 float slant = 0.14 + lf * 0.04;
-                float eddy = sin(uv.y * (14.0 + lf * 6.0) + u.timeSeconds * (0.7 + lf * 0.3) + lf * 2.1) * 0.012;
-                float2 p = float2(uv.x * aspect + uv.y * slant + eddy, uv.y + u.timeSeconds * speed) * scale;
+                float eddy = sin(uv.y * (14.0 + lf * 6.0) + smoothT * (0.7 + lf * 0.3) + lf * 2.1) * 0.012;
+                float2 p = float2(uv.x * aspect + uv.y * slant + eddy, uv.y + u.pad1 * speed) * scale;
                 float2 cell = floor(p);
                 float2 local = fract(p) - 0.5;
                 float rnd = hash21(cell + lf * 31.7);
@@ -875,12 +889,12 @@ fragment float4 roomOilPaintingFragment(
         // (b) Diamond-pane rain beading & gravity rivulets strictly inside leaded panes
         if (u.weatherKind == 2 && u.weatherIntensity > 0.06) {
             float rainAmt = clamp(u.weatherIntensity, 0.0, 1.0);
-            float2 paneGrid = float2(uv.x * aspect * 46.0, uv.y * 46.0 + u.timeSeconds * 0.55);
+            float2 paneGrid = float2(uv.x * aspect * 46.0, uv.y * 46.0 + u.pad1 * 0.55);
             float2 rc = floor(paneGrid);
             float2 rf = fract(paneGrid) - 0.5;
             float rSeed = hash21(rc + 4.2);
             if (rSeed > (0.86 - 0.08 * rainAmt)) {
-                float dropY = sin(u.timeSeconds * 1.4 + rSeed * 19.0) * 0.12;
+                float dropY = sin(smoothT * 1.4 + rSeed * 19.0) * 0.12;
                 float bead = invSmoothstep(0.05, 0.16, length(float2(rf.x * 1.3, rf.y - dropY)));
                 float streak = invSmoothstep(0.02, 0.07, abs(rf.x)) * smoothstep(-0.4, 0.35, rf.y) * 0.35;
                 col += float3(0.45, 0.58, 0.78) * (bead + streak) * glassMask * rainAmt * 0.42;
@@ -892,7 +906,7 @@ fragment float4 roomOilPaintingFragment(
             float2 bDelta = (uv - fx.dogBreathPane.xy) * float2(aspect, 1.0);
             float bRad = 0.038 + 0.008 * fx.dogBreathPane.w;
             float oval = exp(-dot(bDelta / float2(bRad * 0.95, bRad * 1.25), bDelta / float2(bRad * 0.95, bRad * 1.25)) * 1.8);
-            float mistNoise = 0.78 + 0.22 * valueNoise(uv * 36.0 + float2(0.0, -u.timeSeconds * 0.4));
+            float mistNoise = 0.78 + 0.22 * valueNoise(uv * 36.0 + float2(0.0, -u.pad1 * 0.4));
             float fogAlpha = clamp(oval * mistNoise * fx.dogBreathPane.z * glassMask * 0.34, 0.0, 0.36);
             col = mix(col, float3(0.52, 0.58, 0.68), fogAlpha);
         }
@@ -902,8 +916,8 @@ fragment float4 roomOilPaintingFragment(
     // Strictly masked by vaultMask (B channel of mask_glass_oak_vault.png, zero spill over stone ribs) & 0.0 in daylight!
     if (vaultMask > 0.04 && fx.vaultGoldGlint > 0.02) {
         float galaxyAmt = clamp(fx.vaultGoldGlint, 0.0, 1.0) * vaultMask;
-        // Center suspended gracefully beneath the central Gothic roof boss
-        float2 gCenter = float2(0.50, 0.875);
+        // Per-orientation vault dome center from manifest (fixes landscape off-axis drift!)
+        float2 gCenter = fx.galaxyCenterAndFlags.xy;
         float2 gPos = (uv - gCenter) * float2(aspect * 1.05, 1.42);
         // Gentle 12-degree perspective tilt so the floating spiral reads in 3D depth inside the dome
         float ct = cos(0.21);
@@ -911,7 +925,7 @@ fragment float4 roomOilPaintingFragment(
         float2 gTilt = float2(gPos.x * ct - gPos.y * st, (gPos.x * st + gPos.y * ct) * 1.38);
         float rDist = length(gTilt);
         float angle = atan2(gTilt.y, gTilt.x);
-        float spin = u.timeSeconds * 0.028;
+        float spin = u.pad0;
 
         // Two gossamer logarithmic spiral stardust arms + soft warm galactic core
         float spiralPhase = angle * 2.0 - log(max(rDist, 0.015)) * 4.4 - spin;
@@ -930,34 +944,35 @@ fragment float4 roomOilPaintingFragment(
         if (sSeed > 0.935 && rDist < 0.46) {
             float2 sOff = float2(hash21(sc + 3.1) - 0.5, hash21(sc + 9.7) - 0.5) * 0.55;
             float sd = length(sf - sOff);
-            float twinkle = 0.55 + 0.45 * sin(u.timeSeconds * (1.2 + fract(sSeed * 13.0) * 2.1) + sSeed * 42.0);
+            float twFreq = floor((1.2 + fract(sSeed * 13.0) * 2.1) * 10.0) * 0.1;
+            float twinkle = 0.55 + 0.45 * sin(smoothT * twFreq + sSeed * 42.0);
             float mote = invSmoothstep(0.04, 0.16, sd) * exp(-rDist * rDist * 5.5) * twinkle;
             float3 moteCol = mix(float3(1.15, 0.96, 0.70), float3(0.82, 0.90, 1.15), fract(sSeed * 7.3));
             col += moteCol * mote * galaxyAmt * 0.58;
         }
     }
 
-    // 6. Rare Summer-Dusk Fireflies (1-2 Warm 2400K Lantern-Gold Fireflies — Zero Neon Green!)
-    if (fx.summerFirefliesWeight > 0.05) {
+    // 6. Rare Summer-Dusk Fireflies (1-2 Warm 2400K Lantern-Gold Fireflies, Depth-Occluded behind Foreground Furniture!)
+    if (fx.summerFirefliesWeight > 0.05 && roomDepthM > 2.4) {
+        float fireflyDepthVis = smoothstep(2.4, 3.2, roomDepthM);
         for (int f = 0; f < 2; ++f) {
             float ff = float(f);
-            float t = u.timeSeconds;
             // Slow organic 5-8 cm/s figure-eight meander over the right oak floor & hearthstone
-            float fxU = 0.62 + ff * 0.14 + 0.075 * sin(t * (0.21 + ff * 0.05) + ff * 2.4) + 0.03 * cos(t * 0.37 + ff);
-            float fxV = 0.34 + ff * 0.11 + 0.055 * cos(t * (0.17 + ff * 0.04) + ff * 1.7) + 0.02 * sin(t * 0.43);
+            float fxU = 0.62 + ff * 0.14 + 0.075 * sin(smoothT * (0.2 + ff * 0.1) + ff * 2.4) + 0.03 * cos(smoothT * 0.4 + ff);
+            float fxV = 0.34 + ff * 0.11 + 0.055 * cos(smoothT * (0.2 + ff * 0.1) + ff * 1.7) + 0.02 * sin(smoothT * 0.4);
             // Natural bioluminescent pulse: 0.3s rise, 0.6s hold, 2-5s dark
-            float pCycle = fract(t / (4.4 + ff * 1.7) + ff * 0.47);
+            float pCycle = fract(u.pad1 * (0.20 + ff * 0.05) + ff * 0.47);
             float pulse = smoothstep(0.05, 0.12, pCycle) * invSmoothstep(0.24, 0.36, pCycle);
             if (pulse > 0.01) {
                 float d = length((uv - float2(fxU, fxV)) * float2(aspect, 1.0));
                 float core = invSmoothstep(0.0007, 0.0022, d);
                 float halo = exp(-d * d / 0.000045);
                 float3 warmGold = float3(1.45, 0.96, 0.28);
-                col += warmGold * (core * 0.95 + halo * 0.22) * pulse * fx.summerFirefliesWeight;
+                col += warmGold * (core * 0.95 + halo * 0.22) * pulse * fx.summerFirefliesWeight * fireflyDepthVis;
                 // Faint oak floor reflection directly below the firefly
                 if (oakSheenMask > 0.08 && uv.y < fxV) {
                     float dRefl = length((uv - float2(fxU, max(0.05, fxV - 0.14))) * float2(aspect * 0.9, 0.45));
-                    col += warmGold * exp(-dRefl * dRefl / 0.00012) * oakSheenMask * pulse * fx.summerFirefliesWeight * 0.09;
+                    col += warmGold * exp(-dRefl * dRefl / 0.00012) * oakSheenMask * pulse * fx.summerFirefliesWeight * fireflyDepthVis * 0.09;
                 }
             }
         }

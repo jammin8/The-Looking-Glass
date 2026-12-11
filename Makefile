@@ -1,4 +1,4 @@
-.PHONY: setup hygiene test sim verify
+.PHONY: setup hygiene test sim verify verify-pack
 
 setup:
 	./tools/hooks/install.sh
@@ -12,5 +12,8 @@ test:
 
 sim:
 	swift run -c release --package-path Packages/PortraitCore PortraitSimCLI --days 365 --seeds 5 --verify
+
+verify-pack:
+	python3 tools/art/validate_room_pack.py $(PACK_DIR)
 
 verify: hygiene test sim

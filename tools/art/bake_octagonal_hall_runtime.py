@@ -377,8 +377,35 @@ def render_auxiliary_passes(scene, cam_obj, width: int, height: int, out_dir: Pa
         cam_obj.data.dof.use_dof = orig_dof
 
 
-def bake_floor_lightmap_and_probes(measurements: dict, out_dir: Path):
-    """Bake top-down physical floor irradiance map + 16x16 spatial dog light probes from v4 real emitters."""
+def is_line_of_sight_clear(scene, depsgraph, origin: Vector, target: Vector, margin: float = 0.22) -> bool:
+    """Test whether a ray from origin toward target is unobstructed (ignoring glass/flame meshes)."""
+    delta = target - origin
+    dist = float(delta.length)
+    if dist <= margin + 0.05:
+        return True
+    direction = delta / dist
+    max_dist = dist - margin
+    cur_origin = origin + direction * 0.05
+    remaining = max_dist - 0.05
+    for _ in range(4):
+        if remaining <= 0.02:
+            return True
+        hit, loc, _norm, _idx, obj, _mat = scene.ray_cast(depsgraph, cur_origin, direction, distance=remaining)
+        if not hit:
+            return True
+        name = (obj.name if obj else "").lower()
+        # Allow rays through leaded glass panes, flames, VDB fire, or light-emitter bulbs
+        if any(tok in name for tok in ("glass", "pane", "flame", "wick", "fire", "vdb", "candle", "lantern")):
+            stepped = float((loc - cur_origin).length) + 0.04
+            cur_origin = cur_origin + direction * stepped
+            remaining -= stepped
+            continue
+        return False
+    return True
+
+
+def bake_floor_lightmap_and_probes(scene, depsgraph, measurements: dict, out_dir: Path):
+    """Bake top-down physical floor irradiance map + 16x16 occlusion-tested spatial dog light probes."""
     min_x, max_x, min_y, max_y = FLOOR_BOUNDS
     sources = []
     light_groups = measurements.get("blender", {}).get("light_sources", {})
@@ -401,25 +428,27 @@ def bake_floor_lightmap_and_probes(measurements: dict, out_dir: Path):
                 }
             )
 
-    # Ensure explicit physical hearth fire core & NW window moonlight pool are represented even if VDB volume has no lamp power
-    sources.append(
-        {
-            "pos": np.array([3.62, 3.62, 0.72], dtype=np.float32),
-            "rgb": kelvin_to_rgb(1900.0),
-            "power": 380.0,
-            "is_cool": False,
-            "is_fire": True,
-        }
-    )
-    sources.append(
-        {
-            "pos": np.array([-3.75, 3.75, 2.20], dtype=np.float32),
-            "rgb": kelvin_to_rgb(10000.0),
-            "power": 115.0,
-            "is_cool": True,
-            "is_fire": False,
-        }
-    )
+    # Append fallback hearth/moon sources ONLY when no measured fire/cool emitter exists (avoids 380 W double-count!)
+    if not any(s["is_fire"] for s in sources):
+        sources.append(
+            {
+                "pos": np.array([3.62, 3.62, 0.72], dtype=np.float32),
+                "rgb": kelvin_to_rgb(1900.0),
+                "power": 380.0,
+                "is_cool": False,
+                "is_fire": True,
+            }
+        )
+    if not any(s["is_cool"] for s in sources):
+        sources.append(
+            {
+                "pos": np.array([-3.75, 3.75, 2.20], dtype=np.float32),
+                "rgb": kelvin_to_rgb(10000.0),
+                "power": 115.0,
+                "is_cool": True,
+                "is_fire": False,
+            }
+        )
 
     # 1. Top-down 256x256 lightmap PNG (row 0 = maxY matching Metal shader convention!)
     lm_w, lm_h = 256, 256
@@ -442,21 +471,24 @@ def bake_floor_lightmap_and_probes(measurements: dict, out_dir: Path):
     lm_u8 = np.clip(np.round(lm_norm * 255.0), 0, 255).astype(np.uint8)
     write_clean_png(out_dir / "winter_hall_lightmap.png", lm_u8)
 
-    # 2. Compact 16x16 spatial light probes for physically-relit dog coats & directional cast shadows
+    # 2. Compact 16x16 occlusion-tested spatial light probes for physically-relit dog coats & directional cast shadows
     grid_n = 16
     pxs = np.linspace(min_x, max_x, grid_n)
     pys = np.linspace(min_y, max_y, grid_n)
     probes = []
     for y in pys:
         for x in pxs:
+            probe_pt = Vector((float(x), float(y), 0.42))
             warm = np.zeros(3, dtype=np.float32)
             cool = np.zeros(3, dtype=np.float32)
             dom_vec = np.zeros(2, dtype=np.float32)
             fire_w = 0.0
             for src in sources:
+                src_pt = Vector((float(src["pos"][0]), float(src["pos"][1]), float(src["pos"][2])))
+                vis = 1.0 if is_line_of_sight_clear(scene, depsgraph, probe_pt, src_pt, margin=0.30) else 0.14
                 v = src["pos"] - np.array([x, y, 0.42], dtype=np.float32)
                 d2 = float(np.dot(v, v)) + 0.80
-                contrib = (src["power"] * 0.012) / d2
+                contrib = ((src["power"] * 0.012) / d2) * vis
                 if src["is_cool"]:
                     cool += src["rgb"] * contrib
                 else:
@@ -555,8 +587,18 @@ def build_navmesh_from_measurements(measurements: dict) -> dict:
     }
 
 
-def export_emitters(vp_mat: Matrix, measurements: dict, orientation: str, width: int, height: int, out_dir: Path):
-    """Project all real visible v4 candles & hearth lanterns into Metal bottom-left UV space."""
+def export_emitters(
+    scene,
+    depsgraph,
+    cam_pos: Vector,
+    vp_mat: Matrix,
+    measurements: dict,
+    orientation: str,
+    width: int,
+    height: int,
+    out_dir: Path,
+):
+    """Project all real camera-visible v4 candles, hearth rect, oak reflection zones, breath pane, and galaxy anchor."""
     group_map = {
         "buffet": 0,
         "table": 1,
@@ -570,6 +612,7 @@ def export_emitters(vp_mat: Matrix, measurements: dict, orientation: str, width:
         "yule": 3,
     }
     emitters = []
+    occluded_count = 0
     light_groups = measurements.get("blender", {}).get("light_sources", {})
     idx = 0
     for gname, items in light_groups.items():
@@ -582,6 +625,9 @@ def export_emitters(vp_mat: Matrix, measurements: dict, orientation: str, width:
                 continue
             u, v, ndc_z, in_front = project_world_to_metal_uv(vp_mat, xyz)
             if not in_front or ndc_z > 1.0 or not (0.01 <= u <= 0.99 and 0.02 <= v <= 0.98):
+                continue
+            if not is_line_of_sight_clear(scene, depsgraph, cam_pos, Vector(xyz), margin=0.20):
+                occluded_count += 1
                 continue
             power = float(entry.get("power", 12.0))
             rad = 0.015 if gname == "lantern" else (0.0085 if gname == "yule" else 0.0115)
@@ -620,6 +666,40 @@ def export_emitters(vp_mat: Matrix, measurements: dict, orientation: str, width:
     half_w = max(0.055, abs(fb_right[0] - fb_left[0]) * 0.45)
     half_h = max(0.045, abs(fb_top[1] - fb_bot[1]) * 0.48)
 
+    # Project exact canine window-seat nose position onto cold leaded NW glass & vault dome zenith for night galaxy
+    breath_u, breath_v, _, _ = project_world_to_metal_uv(vp_mat, (-3.03, 2.73, 0.92))
+    gal_u, gal_v, _, _ = project_world_to_metal_uv(vp_mat, (0.0, 0.0, 8.65))
+    gal_v = min(0.98, max(0.76, gal_v))
+
+    # Build baked per-orientation oak floor reflection zones from real projected emitter groups (0..3)
+    group_names = {0: "buffet", 1: "table", 2: "corridor", 3: "hearth_right"}
+    fallback_x = (
+        {0: 0.18, 1: 0.18, 2: 0.45, 3: 0.73}
+        if orientation == "portrait"
+        else {0: 0.09, 1: 0.29, 2: 0.50, 3: 0.74}
+    )
+    reflection_zones = []
+    for gid in range(4):
+        us = [e["uv"][0] for e in emitters if e["groupId"] == gid]
+        if gid == 3:
+            us.append(fb_center[0])
+        if us:
+            cx = float(np.mean(us))
+            hw = max(0.075, min(0.18, (max(us) - min(us)) * 0.65 + 0.06))
+        else:
+            cx = fallback_x[gid]
+            hw = 0.09
+        reflection_zones.append(
+            {
+                "id": f"refl_{group_names[gid]}",
+                "groupId": gid,
+                "group": group_names[gid],
+                "centerUV": [round(cx, 4), 0.22],
+                "halfSizeUV": [round(hw, 4), 0.18],
+                "tint": [1.0, 0.76, 0.42],
+            }
+        )
+
     manifest = {
         "orientation": orientation,
         "width": width,
@@ -631,10 +711,16 @@ def export_emitters(vp_mat: Matrix, measurements: dict, orientation: str, width:
             round(half_w, 5),
             round(half_h, 5),
         ],
+        "breathPaneUV": [round(breath_u, 5), round(breath_v, 5)],
+        "galaxyCenterUV": [round(gal_u, 5), round(gal_v, 5)],
+        "reflectionZones": reflection_zones,
         "emitters": emitters,
     }
     (out_dir / "candle_emitters.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"[BAKE] {orientation}: projected {len(emitters)} live candle/lantern emitters; hearthArchRect={manifest['hearthArchRect']}")
+    print(
+        f"[BAKE] {orientation}: projected {len(emitters)} visible emitters (culled {occluded_count} occluded); "
+        f"hearthArchRect={manifest['hearthArchRect']} breathPaneUV={manifest['breathPaneUV']} galaxyCenterUV={manifest['galaxyCenterUV']}"
+    )
 
 
 def main():
@@ -659,6 +745,7 @@ def main():
 
     navmesh = build_navmesh_from_measurements(measurements)
 
+    depsgraph = bpy.context.evaluated_depsgraph_get()
     for orientation, width, height, cam_tokens in specs:
         cam_obj = find_camera(scene, cam_tokens)
         out_dir = args.out_root / orientation
@@ -668,11 +755,10 @@ def main():
             scene, cam_obj, width, height
         )
 
-        render_auxiliary_passes(scene, cam_obj, width, height, out_dir)
-        bake_floor_lightmap_and_probes(measurements, out_dir)
-        export_emitters(vp_mat, measurements, orientation, width, height, out_dir)
-
         cam_pos = cam_obj.matrix_world.translation
+        render_auxiliary_passes(scene, cam_obj, width, height, out_dir)
+        bake_floor_lightmap_and_probes(scene, depsgraph, measurements, out_dir)
+        export_emitters(scene, depsgraph, cam_pos, vp_mat, measurements, orientation, width, height, out_dir)
         scene_doc = {
             "viewMatrix": view_cm,
             "projectionMatrix": proj_cm,

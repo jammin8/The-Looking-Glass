@@ -1,6 +1,9 @@
 import CoreLocation
 import Foundation
 import PortraitCore
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Coarse location & optional Wi-Fi local weather service.
 /// - Requests reduced-accuracy When-In-Use location ONLY when explicitly requested in onboarding/settings.
@@ -15,6 +18,10 @@ final class LocalWeatherService: NSObject {
 
     private(set) var lastKnownLocation: CoarseLocation
     private(set) var lastStatusSummary: String = "Offline Almanac"
+    var onLocationUpdated: ((CoarseLocation) -> Void)?
+
+    nonisolated(unsafe) private var tzObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var significantTimeObserver: NSObjectProtocol?
 
     private static let latKey = "lg_coarse_lat"
     private static let lonKey = "lg_coarse_lon"
@@ -39,6 +46,49 @@ final class LocalWeatherService: NSObject {
         super.init()
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyReduced
+        subscribeToTimeZoneChanges()
+    }
+
+    deinit {
+        if let tzObserver { NotificationCenter.default.removeObserver(tzObserver) }
+        if let significantTimeObserver { NotificationCenter.default.removeObserver(significantTimeObserver) }
+    }
+
+    @discardableResult
+    func refreshTimeZoneOffset() -> Bool {
+        let liveOffset = Int64(TimeZone.current.secondsFromGMT())
+        guard liveOffset != lastKnownLocation.utcOffsetSeconds else { return false }
+        let updated = CoarseLocation(
+            latitudeDegrees: lastKnownLocation.latitudeDegrees,
+            longitudeDegrees: lastKnownLocation.longitudeDegrees,
+            utcOffsetSeconds: liveOffset
+        )
+        self.lastKnownLocation = updated
+        onLocationUpdated?(updated)
+        return true
+    }
+
+    private func subscribeToTimeZoneChanges() {
+        tzObserver = NotificationCenter.default.addObserver(
+            forName: .NSSystemTimeZoneDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshTimeZoneOffset()
+            }
+        }
+        #if canImport(UIKit)
+        significantTimeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.significantTimeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshTimeZoneOffset()
+            }
+        }
+        #endif
     }
 
     func setManualCity(latitude: Double, longitude: Double, label: String) {
@@ -82,7 +132,7 @@ final class LocalWeatherService: NSObject {
 
         let lat = String(format: "%.1f", lastKnownLocation.latitudeDegrees)
         let lon = String(format: "%.1f", lastKnownLocation.longitudeDegrees)
-        guard let url = URL(string: "https://api.open-meteo.com/v1/forecast?latitude=\(lat)&longitude=\(lon)&current=weather_code,cloud_cover,wind_speed_10m") else {
+        guard let url = URL(string: "https://api.open-meteo.com/v1/forecast?latitude=\(lat)&longitude=\(lon)&current=weather_code,cloud_cover,wind_speed_10m,temperature_2m") else {
             return nil
         }
 
@@ -106,7 +156,8 @@ final class LocalWeatherService: NSObject {
                 condition: kind,
                 intensity: intensity,
                 fetchedAt: PortraitTimestamp(unixSeconds: Int64(Date().timeIntervalSince1970)),
-                ttlSeconds: 10_800
+                ttlSeconds: 10_800,
+                temperatureCelsius: decoded.current.temperature_2m
             )
         } catch {
             lastStatusSummary = "Offline Almanac active"
@@ -184,6 +235,7 @@ private struct OpenMeteoResponse: Decodable {
         let weather_code: Int
         let cloud_cover: Double
         let wind_speed_10m: Double
+        let temperature_2m: Double?
     }
     let current: Current
 }

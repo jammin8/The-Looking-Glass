@@ -267,9 +267,9 @@ public struct SimulationDiagnostics: Sendable, Codable, Equatable {
 /// Evaluates decisions only at `nextDecisionTime` or upon an accepted `WorldObservation`.
 public struct WorldEngine: Sendable {
     public let worldSeed: UInt64
-    public let room: RoomGraph
+    public private(set) var room: RoomGraph
     public let profiles: [DogProfile]
-    public let almanac: Almanac
+    public private(set) var almanac: Almanac
     public let rareScheduler: RareEventScheduler
     public let maxOffscreenSeconds: Int64
 
@@ -372,6 +372,41 @@ public struct WorldEngine: Sendable {
 
     public mutating func setMaxSensorTier(_ tier: SensorPrivacyTier) {
         debouncer.maxEnabledTier = tier
+    }
+
+    /// Updates coarse location (including DST UTC offset) in place without resetting dogs,
+    /// props, RNG state, or the rare-event consumption ledger.
+    public mutating func updateLocation(_ location: CoarseLocation) {
+        almanac = Almanac(worldSeed: worldSeed, location: location, nightDim: almanac.nightDim)
+    }
+
+    /// Updates the UTC timezone offset in place (e.g., across a Daylight Saving Time transition)
+    /// while preserving all simulated entity and ledger state.
+    public mutating func updateUtcOffsetSeconds(_ utcOffsetSeconds: Int64) {
+        let updated = CoarseLocation(
+            latitudeDegrees: almanac.location.latitudeDegrees,
+            longitudeDegrees: almanac.location.longitudeDegrees,
+            utcOffsetSeconds: utcOffsetSeconds
+        )
+        updateLocation(updated)
+    }
+
+    /// Updates the overnight dimming schedule in place without wiping world state.
+    public mutating func updateNightDim(_ nightDim: NightDimSchedule) {
+        almanac = Almanac(worldSeed: worldSeed, location: almanac.location, nightDim: nightDim)
+    }
+
+    /// Updates the room navigation graph in place while preserving dogs, props, RNG, and ledger.
+    public mutating func updateRoomGraph(_ newRoom: RoomGraph) {
+        room = newRoom
+        let fallbackSpot = newRoom.spots.first?.id ?? "hearth_rug_center"
+        for i in dogs.indices {
+            if newRoom.spot(id: dogs[i].currentSpotID) == nil {
+                dogs[i].currentSpotID = fallbackSpot
+                dogs[i].targetSpotID = nil
+                dogs[i].pathRemaining = []
+            }
+        }
     }
 
     /// Developer / owner preview of the rare manifestation. Never mutates `ledger` or normal history.

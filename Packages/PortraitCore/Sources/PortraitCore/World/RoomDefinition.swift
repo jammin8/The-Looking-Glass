@@ -15,16 +15,47 @@ public enum HallSeasonMode: String, Sendable, Codable, Equatable, CaseIterable {
     case summerGreen
     case autumnHarvest
 
-    public func resolvedSeason(month: Int, day: Int) -> HallSeasonMode {
+    public func resolvedSeason(month: Int, day: Int, northernHemisphere: Bool = true) -> HallSeasonMode {
         guard self == .autoCalendar else { return self }
-        if month == 12 || (month == 1 && day <= 15) {
-            return .winterYule
-        } else if (3...5).contains(month) {
-            return .springBlossom
-        } else if (6...8).contains(month) {
-            return .summerGreen
+        if northernHemisphere {
+            if month == 12 || month == 1 || month == 2 {
+                return .winterYule
+            } else if (3...5).contains(month) {
+                return .springBlossom
+            } else if (6...8).contains(month) {
+                return .summerGreen
+            }
+            return .autumnHarvest
+        } else {
+            if (6...8).contains(month) {
+                return .winterYule
+            } else if (9...11).contains(month) {
+                return .springBlossom
+            } else if month == 12 || month == 1 || month == 2 {
+                return .summerGreen
+            }
+            return .autumnHarvest
         }
-        return .autumnHarvest
+    }
+
+    public func resolvedSeason(
+        at timestamp: PortraitTimestamp,
+        utcOffsetSeconds: Int64 = 0,
+        northernHemisphere: Bool = true
+    ) -> HallSeasonMode {
+        guard self == .autoCalendar else { return self }
+        let localDate = CivilDate(timestamp: timestamp, utcOffsetSeconds: utcOffsetSeconds)
+        return resolvedSeason(month: localDate.month, day: localDate.day, northernHemisphere: northernHemisphere)
+    }
+
+    /// Yule evergreen tree is dressed Dec 1 through Jan 6 (Twelfth Night);
+    /// Jan 7 through Feb 29 stays in winter season with bare stone hearth dressing.
+    public func isYuleTreeVisible(month: Int, day: Int) -> Bool {
+        if self == .winterYule {
+            return true
+        }
+        guard self == .autoCalendar else { return false }
+        return month == 12 || (month == 1 && day <= 6)
     }
 }
 
