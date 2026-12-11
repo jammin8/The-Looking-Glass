@@ -53,9 +53,10 @@ final class AmbientRoomAudioEngine {
         observers.append(center.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main
         ) { [weak self] note in
-            let source = note.object as AnyObject?
+            // ObjectIdentifier is Sendable; the engine object itself must not cross isolation.
+            let sourceID = (note.object as AnyObject?).map(ObjectIdentifier.init)
             MainActor.assumeIsolated {
-                guard let self, source === self.engine else { return }
+                guard let self, sourceID == ObjectIdentifier(self.engine) else { return }
                 self.restartIfEnabled()
             }
         })
