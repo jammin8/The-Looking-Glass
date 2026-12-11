@@ -100,6 +100,38 @@ struct MetalStrokeCardInstance {
     var baseColor: SIMD4<Float>
 }
 
+/// GPU-aligned 160-byte uniform block for Tier 1 Real-Sky Sidereal Vault Galaxy,
+/// Living Sundial 5-group linear compositing, 24 fps Mantaflow fire flipbook, and IPS LCD night toe.
+struct MetalSiderealGalaxyUniforms {
+    var eqFromHorizCol0: SIMD4<Float>       // xyz = col0 of EQ<-Horiz (LST), w = galaxyPeakLuminance (<= 0.06)
+    var eqFromHorizCol1: SIMD4<Float>       // xyz = col1, w = constellationGlint (0..1)
+    var eqFromHorizCol2: SIMD4<Float>       // xyz = col2, w = hasMilkyWayTex (0/1)
+    var camRightAndTanX: SIMD4<Float>       // xyz = world camera right, w = tanHalfFovX
+    var camUpAndTanY: SIMD4<Float>          // xyz = world camera up, w = tanHalfFovY
+    var camForwardAndFireFrame: SIMD4<Float>// xyz = world camera forward, w = continuous 24fps fire frame (0..<64)
+    var lightGroupGains0: SIMD4<Float>      // x=sky, y=key, z=hearth, w=candles
+    var lightGroupExposures0: SIMD4<Float>  // x=skyExp, y=keyExp, z=hearthExp, w=candlesExp
+    var keyTintAndYuleGain: SIMD4<Float>    // xyz = Living Sundial keyTint RGB, w = yuleGain * yuleExp
+    var fireFlagsAndToe: SIMD4<Float>       // x=hasLightGroups, y=hasFireFlipbook, z=fireExpScale, w=lcdNightToeLinear
+}
+
+/// GPU-aligned 32-byte J2000 bright star record for smooth Gaussian PSF vault stars.
+struct MetalStarGPU {
+    var eqDirAndFlux: SIMD4<Float>
+    var rgbAndStarCount: SIMD4<Float>
+}
+
+private struct LightGroupsManifest: Decodable {
+    let exposureScales: [String: Float]?
+}
+
+private struct FireFlipbookManifest: Decodable {
+    let fps: Double?
+    let frameCount: Int?
+    let exposureScale: Float?
+    let luminanceCurve: [Float]?
+}
+
 struct RendererTelemetry: Sendable {
     var rollingFrameMs: Double = 0
     var rollingGPUMs: Double = 0
@@ -148,6 +180,22 @@ final class MetalPortraitRenderer {
     private var seasonWinterOverlayTex: (any MTLTexture)?
     private var oilPlateHearthDuskTex: (any MTLTexture)?
     private var oilPlateSummerDuskTex: (any MTLTexture)?
+    // Tier 1 Real-Sky Milky Way equirect, 24fps Mantaflow fire flipbook, and 5-group linear light layers
+    private var milkyWayEquirectTex: (any MTLTexture)?
+    private var fireFlipbookTex: (any MTLTexture)?
+    private var fireFlipbookFPS: Double = 24.0
+    private var fireFlipbookFrames: Int = 64
+    private var fireFlipbookExposure: Float = 1.0
+    private var fireLuminanceCurve: [Float] = []
+    private var lgSkyTex: (any MTLTexture)?
+    private var lgKeyTex: (any MTLTexture)?
+    private var lgHearthTex: (any MTLTexture)?
+    private var lgCandlesTex: (any MTLTexture)?
+    private var lgYuleTex: (any MTLTexture)?
+    private var lgExposures = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
+    private var lgYuleExposure: Float = 1.0
+    private var starBuffer: (any MTLBuffer)?
+    private var starCount: Int = 0
     private let atmosphere = LivingHallAtmosphereController()
     private var emitterBuffer: (any MTLBuffer)?
     private var roamer3D: WinterHall3DRoamer?
@@ -290,9 +338,37 @@ final class MetalPortraitRenderer {
         self.fallbackBlackTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 255])
         self.fallbackClearTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 0])
         self.paperToothTex = Self.makeColdPressPaperTexture(device: device, size: 512)
+        self.buildStarCatalogueBuffer()
         print("[LookingGlass] Metal init OK on \(device.name), apple5=\(telemetry.astcSupported)")
         loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: false)
         loadHeroDogSpriteIfAvailable()
+    }
+
+    private func buildStarCatalogueBuffer() {
+        let stars = SiderealSky.brightStars
+        var gpuStars: [MetalStarGPU] = []
+        gpuStars.reserveCapacity(stars.count)
+        let countF = Float(stars.count)
+        for st in stars {
+            let v = st.equatorialUnitVector
+            let c = st.linearRGB
+            // Compress wide Sirius-to-mag-3 dynamic range gently into 0.25..1.5 PSF energy
+            let flux = Float(min(1.6, max(0.18, pow(st.relativeFlux, 0.36))))
+            gpuStars.append(MetalStarGPU(
+                eqDirAndFlux: SIMD4<Float>(Float(v.x), Float(v.y), Float(v.z), flux),
+                rgbAndStarCount: SIMD4<Float>(Float(c.r), Float(c.g), Float(c.b), countF)
+            ))
+        }
+        starCount = gpuStars.count
+        let byteLen = max(MemoryLayout<MetalStarGPU>.stride, gpuStars.count * MemoryLayout<MetalStarGPU>.stride)
+        if let buf = device.makeBuffer(length: byteLen, options: .storageModeShared) {
+            gpuStars.withUnsafeBytes { raw in
+                if let src = raw.baseAddress {
+                    buf.contents().copyMemory(from: src, byteCount: raw.count)
+                }
+            }
+            starBuffer = buf
+        }
     }
 
     func configureLayer(_ layer: CAMetalLayer) {
@@ -356,6 +432,53 @@ final class MetalPortraitRenderer {
             oilDogBlinkPatchTex = loadOilStraightRGBA("dog_chair_blink_patch") ?? loadOilStraightRGBA("dog_blink_patch")
             oilDogAsleepPatchTex = loadOilStraightRGBA("dog_asleep_patch")
             seasonWinterOverlayTex = loadOilStraightRGBA("season_winter_yule_tree_overlay")
+
+            // Optional Tier 1 Real-Sky Milky Way equirectangular map, 24fps Mantaflow fire flipbook, & 5 light groups
+            func loadSharedRGB(_ name: String) -> (any MTLTexture)? {
+                for sub in [oilDir, baseFolder] {
+                    if let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: sub),
+                       let tex = try? textureLoader.newTexture(URL: url, options: opts) {
+                        return tex
+                    }
+                }
+                return nil
+            }
+            milkyWayEquirectTex = loadSharedRGB("milky_way_equirect")
+            fireFlipbookTex = loadSharedRGB("hearth_fire_flipbook")
+            fireLuminanceCurve = []
+            fireFlipbookFPS = 24.0
+            fireFlipbookFrames = 64
+            fireFlipbookExposure = 1.0
+            for sub in [oilDir, baseFolder] {
+                if let fURL = Bundle.main.url(forResource: "hearth_fire_luminance", withExtension: "json", subdirectory: sub),
+                   let fData = try? Data(contentsOf: fURL),
+                   let fm = try? JSONDecoder().decode(FireFlipbookManifest.self, from: fData) {
+                    fireFlipbookFPS = fm.fps ?? 24.0
+                    fireFlipbookFrames = max(1, fm.frameCount ?? 64)
+                    fireFlipbookExposure = fm.exposureScale ?? 1.0
+                    fireLuminanceCurve = fm.luminanceCurve ?? []
+                    break
+                }
+            }
+            lgSkyTex = loadOilRGB("lg_sky")
+            lgKeyTex = loadOilRGB("lg_key")
+            lgHearthTex = loadOilRGB("lg_hearth")
+            lgCandlesTex = loadOilRGB("lg_candles")
+            lgYuleTex = loadOilRGB("lg_yule")
+            lgExposures = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
+            lgYuleExposure = 1.0
+            if let lgURL = Bundle.main.url(forResource: "light_groups_manifest", withExtension: "json", subdirectory: oilDir),
+               let lgData = try? Data(contentsOf: lgURL),
+               let lgm = try? JSONDecoder().decode(LightGroupsManifest.self, from: lgData),
+               let sc = lgm.exposureScales {
+                lgExposures = SIMD4<Float>(
+                    sc["sky"] ?? 1.0,
+                    sc["key"] ?? 1.0,
+                    sc["hearth"] ?? 1.0,
+                    sc["candles"] ?? 1.0
+                )
+                lgYuleExposure = sc["yule"] ?? 1.0
+            }
 
             var linearMaskOpts = opts
             linearMaskOpts[.SRGB] = false
@@ -725,7 +848,7 @@ final class MetalPortraitRenderer {
             weatherIntensity: Float(snapshot.weather.intensity),
             weatherKind: wKindInt,
             spectralIntensity: Float(snapshot.spectralIntensity),
-            grainStrength: 0.015,
+            grainStrength: 0.008,
             blackFloor: 0.012,
             roomStyle: styleIndex,
             owlVisibility: owlVis,
@@ -863,6 +986,70 @@ final class MetalPortraitRenderer {
                 }
             }
 
+            // Tier 1 Real-Sky Sidereal Vault Galaxy + Living Sundial Ephemeris + 24fps Mantaflow Fire Uniforms
+            let simLocation = CoarseLocation(
+                latitudeDegrees: CoarseLocation.fictionalStorybookDefault.latitudeDegrees,
+                longitudeDegrees: CoarseLocation.fictionalStorybookDefault.longitudeDegrees,
+                utcOffsetSeconds: utcOffset
+            )
+            let sundial = SiderealSky.evaluateSundial(
+                timestamp: snapshot.timestamp,
+                location: simLocation,
+                candlelight: snapshot.lighting.candlelight,
+                cloudCover: snapshot.weather.cloudCover
+            )
+            let eqMat = SiderealSky.equatorialFromHorizontalMatrix(timestamp: snapshot.timestamp, location: simLocation)
+            // Extract camera world basis & FOV tangents from baked Blender view/projection matrices
+            var camRight = SIMD3<Float>(1, 0, 0)
+            var camUp = SIMD3<Float>(0, 0, 1)
+            var camForward = SIMD3<Float>(0, 1, 0)
+            var tanHalfX: Float = isPortrait ? 0.56 : 0.78
+            var tanHalfY: Float = isPortrait ? 0.75 : 0.58
+            if let roamer = roamer3D {
+                let vm = roamer.sceneMetadata.simdViewMatrix
+                let pm = roamer.sceneMetadata.simdProjectionMatrix
+                // Rows 0, 1, -2 of view matrix give camera Right, Up, Forward in world space
+                camRight = simd_normalize(SIMD3<Float>(vm.columns.0.x, vm.columns.1.x, vm.columns.2.x))
+                camUp = simd_normalize(SIMD3<Float>(vm.columns.0.y, vm.columns.1.y, vm.columns.2.y))
+                camForward = simd_normalize(SIMD3<Float>(-vm.columns.0.z, -vm.columns.1.z, -vm.columns.2.z))
+                if abs(pm.columns.0.x) > 0.1 { tanHalfX = 1.0 / abs(pm.columns.0.x) }
+                if abs(pm.columns.1.y) > 0.1 { tanHalfY = 1.0 / abs(pm.columns.1.y) }
+            }
+            let fireContFrame = Float((elapsedSeconds * fireFlipbookFPS).truncatingRemainder(dividingBy: Double(max(1, fireFlipbookFrames))))
+            let fireIdx = Int(fireContFrame) % max(1, fireLuminanceCurve.count)
+            let firePhaseGain: Float = fireLuminanceCurve.isEmpty ? livingFX.groupFlicker.w : fireLuminanceCurve[fireIdx]
+            let hasLightGroups = (lgSkyTex != nil && lgKeyTex != nil && lgHearthTex != nil && lgCandlesTex != nil)
+            let hasFireFlip = (fireFlipbookTex != nil)
+            let yuleLiveGain: Float = showYuleTree ? Float(snapshot.lighting.candlelight) : 0.0
+
+            var siderealUniforms = MetalSiderealGalaxyUniforms(
+                eqFromHorizCol0: SIMD4<Float>(Float(eqMat[0]), Float(eqMat[3]), Float(eqMat[6]), Float(sundial.galaxyPeakLuminance)),
+                eqFromHorizCol1: SIMD4<Float>(Float(eqMat[1]), Float(eqMat[4]), Float(eqMat[7]), Float(sundial.constellationGlint)),
+                eqFromHorizCol2: SIMD4<Float>(Float(eqMat[2]), Float(eqMat[5]), Float(eqMat[8]), milkyWayEquirectTex != nil ? 1.0 : 0.0),
+                camRightAndTanX: SIMD4<Float>(camRight.x, camRight.y, camRight.z, tanHalfX),
+                camUpAndTanY: SIMD4<Float>(camUp.x, camUp.y, camUp.z, tanHalfY),
+                camForwardAndFireFrame: SIMD4<Float>(camForward.x, camForward.y, camForward.z, fireContFrame),
+                lightGroupGains0: SIMD4<Float>(
+                    Float(snapshot.lighting.exteriorSky),
+                    Float(sundial.keyGain),
+                    livingFX.hearthFireLive * firePhaseGain,
+                    Float(snapshot.lighting.candlelight)
+                ),
+                lightGroupExposures0: lgExposures,
+                keyTintAndYuleGain: SIMD4<Float>(
+                    Float(sundial.keyTintR),
+                    Float(sundial.keyTintG),
+                    Float(sundial.keyTintB),
+                    yuleLiveGain * lgYuleExposure
+                ),
+                fireFlagsAndToe: SIMD4<Float>(
+                    hasLightGroups ? 1.0 : 0.0,
+                    hasFireFlip ? 1.0 : 0.0,
+                    fireFlipbookExposure,
+                    0.0036 // 12/255 sRGB IPS LCD night toe
+                )
+            )
+
             let finalPass = MTLRenderPassDescriptor()
             finalPass.colorAttachments[0].texture = drawable.texture
             finalPass.colorAttachments[0].loadAction = .clear
@@ -884,11 +1071,22 @@ final class MetalPortraitRenderer {
                 enc.setFragmentTexture(roamTexB, index: 11)
                 enc.setFragmentTexture(maskGlassOakVaultTex ?? fallback, index: 12)
                 enc.setFragmentTexture(seasonWinterOverlayTex ?? clearTex, index: 13)
+                enc.setFragmentTexture(milkyWayEquirectTex ?? fallback, index: 14)
+                enc.setFragmentTexture(fireFlipbookTex ?? fallback, index: 15)
+                enc.setFragmentTexture(lgSkyTex ?? fallback, index: 16)
+                enc.setFragmentTexture(lgKeyTex ?? fallback, index: 17)
+                enc.setFragmentTexture(lgHearthTex ?? fallback, index: 18)
+                enc.setFragmentTexture(lgCandlesTex ?? fallback, index: 19)
+                enc.setFragmentTexture(lgYuleTex ?? fallback, index: 20)
                 enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
                 enc.setFragmentBytes(&roamUniforms, length: MemoryLayout<MetalRoamUniforms>.stride, index: 1)
                 enc.setFragmentBytes(&livingFX, length: MemoryLayout<MetalLivingHallFXUniforms>.stride, index: 2)
                 if let eBuf = emitterBuffer {
                     enc.setFragmentBuffer(eBuf, offset: 0, index: 3)
+                }
+                enc.setFragmentBytes(&siderealUniforms, length: MemoryLayout<MetalSiderealGalaxyUniforms>.stride, index: 4)
+                if let sBuf = starBuffer {
+                    enc.setFragmentBuffer(sBuf, offset: 0, index: 5)
                 }
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 enc.endEncoding()
