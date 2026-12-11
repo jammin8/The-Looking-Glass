@@ -93,6 +93,25 @@ struct LivingHallFXUniforms {
     int isWinterWeather;
 };
 
+struct SiderealGalaxyUniforms {
+    float4 eqFromHorizCol0;        // xyz = col0 (EQ<-Horiz LST), w = galaxyPeakLuminance (<= 0.06)
+    float4 eqFromHorizCol1;        // xyz = col1, w = constellationGlint
+    float4 eqFromHorizCol2;        // xyz = col2, w = hasMilkyWayTex
+    float4 camRightAndTanX;        // xyz = world camera right, w = tanHalfFovX
+    float4 camUpAndTanY;           // xyz = world camera up, w = tanHalfFovY
+    float4 camForwardAndFireFrame; // xyz = world camera forward, w = continuous 24fps fire frame
+    float4 lightGroupGains0;       // x=sky, y=key, z=hearth, w=candles
+    float4 lightGroupExposures0;   // x=skyExp, y=keyExp, z=hearthExp, w=candlesExp
+    float4 keyTintAndYuleGain;     // xyz = Living Sundial keyTint RGB, w = yuleGain * yuleExp
+    float4 fireFlagsAndToe;        // x=hasLightGroups, y=hasFireFlipbook, z=fireExpScale, w=lcdNightToeLinear
+    float4 displayWhitePoint;      // xyz = ambient warm white-point linear multiplier (AmbientDisplayMath), w unused
+};
+
+struct StarGPU {
+    float4 eqDirAndFlux;           // xyz = J2000 equatorial unit dir, w = visual flux
+    float4 rgbAndStarCount;        // xyz = B-V linear RGB, w = starCount
+};
+
 struct StrokeCardInstance {
     float2 center;        // Normalized 0...1 canvas position
     float2 size;          // Normalized card half-extents
@@ -568,22 +587,29 @@ fragment float4 roomOilPaintingFragment(
     texture2d<float> roamingDogB [[texture(11)]],
     texture2d<float> maskGlassOakVault [[texture(12)]],
     texture2d<float> seasonOverlayTex [[texture(13)]],
+    texture2d<float> milkyWayEquirect [[texture(14)]],
+    texture2d<float> fireFlipbookTex [[texture(15)]],
+    texture2d<float> lgSkyTex [[texture(16)]],
+    texture2d<float> lgKeyTex [[texture(17)]],
+    texture2d<float> lgHearthTex [[texture(18)]],
+    texture2d<float> lgCandlesTex [[texture(19)]],
+    texture2d<float> lgYuleTex [[texture(20)]],
+    texture2d<float> moistureFieldTex [[texture(21)]],
     constant RoomUniforms& u [[buffer(0)]],
     constant RoamUniforms& r [[buffer(1)]],
     constant LivingHallFXUniforms& fx [[buffer(2)]],
-    const device CandleEmitterGPU* emitters [[buffer(3)]]
+    const device CandleEmitterGPU* emitters [[buffer(3)]],
+    constant SiderealGalaxyUniforms& sg [[buffer(4)]],
+    const device StarGPU* stars [[buffer(5)]]
 ) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     constexpr sampler dogS(filter::linear, mip_filter::linear, address::clamp_to_edge);
     constexpr sampler tileS(filter::linear, address::repeat);
+    constexpr sampler equirectS(filter::linear, s_address::repeat, t_address::clamp_to_edge);
     float2 uv = in.uv;
     float2 texUV = float2(uv.x, 1.0 - uv.y);
 
-    // 1. Continuous 0-drift Display-P3 linear crossfade across Day <-> Dusk <-> Night plates
-    float3 dayCol = plateDay.sample(s, texUV).rgb;
-    float3 duskCol = plateDusk.sample(s, texUV).rgb;
-    float3 nightCol = plateNight.sample(s, texUV).rgb;
-
+    // 1. True 5-Group Linear Cycles Compositor (when baked light groups exist) OR Day/Dusk/Night plate crossfade
     float daylight = clamp(u.windowSun * 0.65 + u.exteriorSky * 0.55, 0.0, 1.0);
     float nightness = clamp(1.0 - daylight * 1.45, 0.0, 1.0);
     float duskPeak = clamp(1.0 - abs(daylight - 0.42) * 2.2, 0.0, 1.0);
@@ -593,8 +619,25 @@ fragment float4 roomOilPaintingFragment(
     float wDusk = max(0.08, duskPeak * (1.0 - 0.45 * wDay) * (1.0 - 0.45 * wNight));
     float wSum = max(0.001, wDay + wDusk + wNight);
 
-    float3 col = (dayCol * wDay + duskCol * wDusk + nightCol * wNight) / wSum;
-    float3 patchTodTint = (float3(1.06, 1.08, 1.14) * wDay + float3(1.0, 1.0, 1.0) * wDusk + float3(0.36, 0.32, 0.36) * wNight) / wSum;
+    float3 col;
+    float3 patchTodTint;
+    if (sg.fireFlagsAndToe.x > 0.5 && lgSkyTex.get_width() > 4) {
+        float3 linSky = lgSkyTex.sample(s, texUV).rgb * sg.lightGroupExposures0.x * sg.lightGroupGains0.x;
+        float3 linKey = lgKeyTex.sample(s, texUV).rgb * sg.lightGroupExposures0.y * sg.lightGroupGains0.y * sg.keyTintAndYuleGain.xyz;
+        float3 linHearth = lgHearthTex.sample(s, texUV).rgb * sg.lightGroupExposures0.z * sg.lightGroupGains0.z;
+        float3 linCandles = lgCandlesTex.sample(s, texUV).rgb * sg.lightGroupExposures0.w * sg.lightGroupGains0.w;
+        float3 linYule = lgYuleTex.sample(s, texUV).rgb * sg.keyTintAndYuleGain.w;
+        float3 hdr = linSky + linKey + linHearth + linCandles + linYule;
+        // Soft shoulder Reinhard preserving glowing candle/fire emitters while ambient dims at night
+        col = hdr / (1.0 + hdr * 0.82);
+        patchTodTint = float3(1.0);
+    } else {
+        float3 dayCol = plateDay.sample(s, texUV).rgb;
+        float3 duskCol = plateDusk.sample(s, texUV).rgb;
+        float3 nightCol = plateNight.sample(s, texUV).rgb;
+        col = (dayCol * wDay + duskCol * wDusk + nightCol * wNight) / wSum;
+        patchTodTint = (float3(1.06, 1.08, 1.14) * wDay + float3(1.0, 1.0, 1.0) * wDusk + float3(0.36, 0.32, 0.36) * wNight) / wSum;
+    }
 
     // 1B. Swappable Seasonal Overlay (e.g. Winter Yule Pine over Permanent Carved Gothic Stone Fireplace)
     if (fx.hasSeasonOverlay != 0 && fx.seasonOverlayAlpha > 0.005 && seasonOverlayTex.get_width() > 4) {
@@ -612,6 +655,15 @@ fragment float4 roomOilPaintingFragment(
     float glassMask = hallMask.r;
     float oakSheenMask = hallMask.g;
     float vaultMask = hallMask.b;
+    float moistureVal = (moistureFieldTex.get_width() > 4) ? moistureFieldTex.sample(s, uv).r : 0.0;
+
+    // 1C. "The Room Remembers Him" — Rebounding viscoelastic velvet chaise cushion dent (~5.5 min recovery!)
+    if (r.isActive != 0 && r.padRoam1 > 0.015 && r.daybedPatchWeight < 0.5) {
+        float2 dentDelta = (uv - u.fireAnchorUV) / float2(0.068, 0.026);
+        float dentHollow = exp(-dot(dentDelta, dentDelta) * 2.2) * clamp(r.padRoam1, 0.0, 1.0);
+        // Subtle velvet nap crease shadow that rebounds softly back to flat upholstery
+        col *= mix(1.0, 0.78, dentHollow * 0.72);
+    }
 
     // 2. Pixel-locked In-Situ Dog Patch + 120 ms Painted Blink + Calm Sleep Crossfade (ZERO UV Squish & ZERO background-ratio banding!)
     float daybedWeight = (r.isActive != 0) ? clamp(r.daybedPatchWeight, 0.0, 1.0) : 1.0;
@@ -729,11 +781,14 @@ fragment float4 roomOilPaintingFragment(
             }
         }
 
-        // (c) Main hand-painted roaming / resting spotted dog sprite with per-pixel 3D depth occlusion & mipmaps
+        // (c) Main hand-painted roaming / resting spotted dog sprite with per-pixel 3D depth occlusion, mipmaps & subtle ribcage breathing!
         float2 sUV = (uv - quadBottomLeft) / sizeUV;
         if (sUV.x > 0.0 && sUV.x < 1.0 && sUV.y > 0.0 && sUV.y < 1.0) {
+            // Subtle 1-2 px upper-flank sinusoidal ribcage breathing at rest (paws remain 100% locked!)
+            float breathZone = smoothstep(0.28, 0.58, sUV.y) * invSmoothstep(0.62, 0.90, sUV.y) * smoothstep(0.22, 0.45, sUV.x) * invSmoothstep(0.55, 0.80, sUV.x);
+            float breathOffsetV = sin(u.dogBreathPhase) * 0.0045 * clamp(r.padRoam0, 0.0, 1.0) * breathZone;
             float sampleU = (r.flipX > 0.5) ? (1.0 - sUV.x) : sUV.x;
-            float sampleV = 1.0 - sUV.y; // PNG top-left origin
+            float sampleV = clamp(1.0 - sUV.y + breathOffsetV, 0.001, 0.999); // PNG top-left origin
             float4 dogA = roamingDogA.sample(dogS, float2(sampleU, sampleV));
             float4 dogSample = dogA;
             if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
@@ -801,7 +856,9 @@ fragment float4 roomOilPaintingFragment(
                 + (fx.groupFlicker.y - 1.0) * gTable * 1.05
                 + (fx.groupFlicker.z - 1.0) * gCorr * 0.90
                 + (fx.groupFlicker.w - 1.0) * gRight * 1.05;
-            col *= mix(float3(1.0), float3(floorFlicker, 1.0 + (floorFlicker - 1.0) * 0.72, 1.0 + (floorFlicker - 1.0) * 0.35), oakSheenMask);
+            // Shared evaporating moisture field: wet mopped oak floorboards visibly sharpen candle sheen & dry 2.2x faster near hearth!
+            float wetOakBoost = 1.0 + moistureVal * 0.24 * oakSheenMask;
+            col *= mix(float3(1.0), float3(floorFlicker, 1.0 + (floorFlicker - 1.0) * 0.72, 1.0 + (floorFlicker - 1.0) * 0.35) * wetOakBoost, oakSheenMask);
         }
     } else if (u.fireGlowParams.w > 0.5) {
         // Legacy hearth glow strictly for rooms with an actual hearth firebox (never fires on uncalibrated candle halls)
@@ -831,13 +888,27 @@ fragment float4 roomOilPaintingFragment(
 
         float2 fUV = (uv - fbCenter) / fbHalf;
         if (abs(fUV.x) < 1.05 && abs(fUV.y) < 1.05) {
-            // Subtle continuous turbulent shimmer strictly modulating the real Mantaflow flame luminance (no opaque blob!)
             float boxMask = invSmoothstep(0.55, 1.02, abs(fUV.x)) * invSmoothstep(0.60, 1.02, abs(fUV.y));
-            float sway = sin(smoothT * 4.2 + fUV.y * 4.0) * 0.10 * max(0.0, fUV.y + 0.5);
-            float turb = valueNoise(float2((fUV.x + sway) * 5.2, (fUV.y + 0.5) * 5.6 - u.pad1 * 5.8)) - 0.5;
-            float flameLum = dot(col, float3(0.299, 0.587, 0.114));
-            float fireHot = smoothstep(0.14, 0.55, flameLum);
-            col *= (1.0 + float3(0.22, 0.14, 0.05) * turb * boxMask * fireHot * fireAmt);
+            if (sg.fireFlagsAndToe.y > 0.5 && fireFlipbookTex.get_width() > 4) {
+                // 24 fps 8x8 Mantaflow fire flipbook crossfade phase-locked to hearth light group!
+                float fCont = sg.camForwardAndFireFrame.w;
+                int f0 = int(floor(fCont)) & 63;
+                int f1 = (f0 + 1) & 63;
+                float fracF = fract(fCont);
+                float2 localTile = clamp(fUV * 0.5 + 0.5, float2(0.01), float2(0.99));
+                localTile.y = 1.0 - localTile.y;
+                float2 uv0 = (float2(float(f0 & 7), float(f0 >> 3)) + localTile) / 8.0;
+                float2 uv1 = (float2(float(f1 & 7), float(f1 >> 3)) + localTile) / 8.0;
+                float3 flipCol = mix(fireFlipbookTex.sample(s, uv0).rgb, fireFlipbookTex.sample(s, uv1).rgb, fracF);
+                col += flipCol * sg.fireFlagsAndToe.z * boxMask * fireAmt * 0.85;
+            } else {
+                // Subtle continuous turbulent shimmer strictly modulating the real Mantaflow flame luminance
+                float sway = sin(smoothT * 4.2 + fUV.y * 4.0) * 0.10 * max(0.0, fUV.y + 0.5);
+                float turb = valueNoise(float2((fUV.x + sway) * 5.2, (fUV.y + 0.5) * 5.6 - u.pad1 * 5.8)) - 0.5;
+                float flameLum = dot(col, float3(0.299, 0.587, 0.114));
+                float fireHot = smoothstep(0.14, 0.55, flameLum);
+                col *= (1.0 + float3(0.22, 0.14, 0.05) * turb * boxMask * fireHot * fireAmt);
+            }
         }
         // 6 delicate buoyant glowing ember sparks clipped strictly BELOW the stone firebox lintel!
         float lintelTopY = fbCenter.y + fbHalf.y * 0.86;
@@ -900,55 +971,91 @@ fragment float4 roomOilPaintingFragment(
             }
         }
 
-        // (c) Winter dog-breath condensation oval blooming on the cold Gothic pane per exhale!
-        if (fx.dogBreathPane.z > 0.01) {
+        // (c) Winter dog-breath condensation blooming on the cold Gothic pane & shrinking inward from edges via shared moisture field!
+        float fieldGlassFog = moistureVal * glassMask * 0.42;
+        if (fx.dogBreathPane.z > 0.01 || fieldGlassFog > 0.01) {
             float2 bDelta = (uv - fx.dogBreathPane.xy) * float2(aspect, 1.0);
-            float bRad = 0.038 + 0.008 * fx.dogBreathPane.w;
+            float bRad = 0.036 + 0.008 * fx.dogBreathPane.w;
             float oval = exp(-dot(bDelta / float2(bRad * 0.95, bRad * 1.25), bDelta / float2(bRad * 0.95, bRad * 1.25)) * 1.8);
             float mistNoise = 0.78 + 0.22 * valueNoise(uv * 36.0 + float2(0.0, -u.pad1 * 0.4));
-            float fogAlpha = clamp(oval * mistNoise * fx.dogBreathPane.z * glassMask * 0.34, 0.0, 0.36);
+            float analyticFog = oval * mistNoise * fx.dogBreathPane.z * glassMask * 0.26;
+            float fogAlpha = clamp(max(analyticFog, fieldGlassFog), 0.0, 0.38);
             col = mix(col, float3(0.52, 0.58, 0.68), fogAlpha);
         }
     }
 
-    // 5B. Night-Only Floating Holographic Spiral Galaxy inside the Real Carved Limestone Gothic Vault Dome
-    // Strictly masked by vaultMask (B channel of mask_glass_oak_vault.png, zero spill over stone ribs) & 0.0 in daylight!
-    if (vaultMask > 0.04 && fx.vaultGoldGlint > 0.02) {
-        float galaxyAmt = clamp(fx.vaultGoldGlint, 0.0, 1.0) * vaultMask;
-        // Per-orientation vault dome center from manifest (fixes landscape off-axis drift!)
-        float2 gCenter = fx.galaxyCenterAndFlags.xy;
-        float2 gPos = (uv - gCenter) * float2(aspect * 1.05, 1.42);
-        // Gentle 12-degree perspective tilt so the floating spiral reads in 3D depth inside the dome
-        float ct = cos(0.21);
-        float st = sin(0.21);
-        float2 gTilt = float2(gPos.x * ct - gPos.y * st, (gPos.x * st + gPos.y * ct) * 1.38);
-        float rDist = length(gTilt);
-        float angle = atan2(gTilt.y, gTilt.x);
-        float spin = u.pad0;
+    // 5A. Weekly Cold-Day "Nose Print on the Looking Glass" — subtle front-glass breath halo & lingering damp nose print!
+    if (fx.galaxyCenterAndFlags.z > 0.01) {
+        float npOp = clamp(fx.galaxyCenterAndFlags.z, 0.0, 1.0);
+        float2 npCenter = float2(0.50, 0.34);
+        float2 dNP = (uv - npCenter) * float2(aspect, 1.0);
+        // Subtle front-glass breath halo driven by shared evaporating moisture field
+        float haloFog = clamp(moistureVal * exp(-dot(dNP / 0.14, dNP / 0.14)) * 0.30, 0.0, 0.32);
+        col = mix(col, float3(0.56, 0.60, 0.66), haloFog);
+        // Delicate twin-nostril + leather-pad canine nose print silhouette lingering ~60 s as it evaporates
+        float padShape = exp(-dot(dNP / float2(0.020, 0.014), dNP / float2(0.020, 0.014)) * 2.2);
+        float nL = exp(-dot((dNP - float2(-0.007, 0.002)) / float2(0.0045, 0.0055), (dNP - float2(-0.007, 0.002)) / float2(0.0045, 0.0055)) * 2.8);
+        float nR = exp(-dot((dNP - float2( 0.007, 0.002)) / float2(0.0045, 0.0055), (dNP - float2( 0.007, 0.002)) / float2(0.0045, 0.0055)) * 2.8);
+        float printMask = clamp((padShape * 0.55 + (nL + nR) * 0.65) * npOp * 0.28, 0.0, 0.28);
+        col = mix(col, col * 0.86 + float3(0.14, 0.15, 0.17), printMask);
+    }
 
-        // Two gossamer logarithmic spiral stardust arms + soft warm galactic core
-        float spiralPhase = angle * 2.0 - log(max(rDist, 0.015)) * 4.4 - spin;
-        float armMask = pow(0.5 + 0.5 * cos(spiralPhase), 2.8);
-        float dustNoise = 0.60 + 0.40 * valueNoise(gTilt * 14.0 + float2(spin * 0.8, -spin * 0.5));
-        float radialEnv = smoothstep(0.01, 0.08, rDist) * exp(-rDist * rDist * 9.5);
-        float coreGlow = exp(-rDist * rDist * 38.0);
-        float3 armColor = mix(float3(0.95, 0.84, 0.62), float3(0.68, 0.78, 0.98), smoothstep(0.06, 0.34, rDist));
-        col += armColor * (armMask * radialEnv * dustNoise * 0.22 + coreGlow * 0.14) * galaxyAmt;
+    // 5B. Night-Only Real-Sky Sidereal Milky Way & Catalogue Gaussian-PSF Stars inside the Real Stone Vault Dome
+    // Anchored to tonight's Local Sidereal Time across both orientations, eroded 2 px behind stone ribs & bosses!
+    float galaxyPeak = sg.eqFromHorizCol0.w;
+    float galaxyActive = (sg.eqFromHorizCol2.w > 0.5) ? max(galaxyPeak, fx.vaultGoldGlint * 0.055) : (fx.vaultGoldGlint * 0.055);
+    if (vaultMask > 0.02 && galaxyActive > 0.002) {
+        // 2-pixel erosion keeps the cosmos strictly between ribs & behind bosses/chandelier,
+        // while `ribRim` gives a whisper-subtle 2.5% cool celestial catchlight along the carved stone rib edges!
+        float2 pxStep = float2(2.0, 2.0) / max(u.resolution, float2(1.0));
+        float vL = maskGlassOakVault.sample(s, texUV - float2(pxStep.x, 0.0)).b;
+        float vR = maskGlassOakVault.sample(s, texUV + float2(pxStep.x, 0.0)).b;
+        float vU = maskGlassOakVault.sample(s, texUV - float2(0.0, pxStep.y)).b;
+        float vD = maskGlassOakVault.sample(s, texUV + float2(0.0, pxStep.y)).b;
+        float erodedVault = min(vaultMask, min(min(vL, vR), min(vU, vD)));
+        float ribRim = clamp(vaultMask - erodedVault, 0.0, 1.0);
 
-        // Delicate floating starlight motes drifting along the spiral inside the stone vault
-        float2 starGrid = gTilt * 48.0 + float2(spin * 1.4, -spin * 0.9);
-        float2 sc = floor(starGrid);
-        float2 sf = fract(starGrid) - 0.5;
-        float sSeed = hash21(sc + 17.3);
-        if (sSeed > 0.935 && rDist < 0.46) {
-            float2 sOff = float2(hash21(sc + 3.1) - 0.5, hash21(sc + 9.7) - 0.5) * 0.55;
-            float sd = length(sf - sOff);
-            float twFreq = floor((1.2 + fract(sSeed * 13.0) * 2.1) * 10.0) * 0.1;
-            float twinkle = 0.55 + 0.45 * sin(smoothT * twFreq + sSeed * 42.0);
-            float mote = invSmoothstep(0.04, 0.16, sd) * exp(-rDist * rDist * 5.5) * twinkle;
-            float3 moteCol = mix(float3(1.15, 0.96, 0.70), float3(0.82, 0.90, 1.15), fract(sSeed * 7.3));
-            col += moteCol * mote * galaxyAmt * 0.58;
+        // Reconstruct world-space ray from camera basis + screen NDC, then rotate into J2000 Equatorial (tonight's sky!)
+        float2 ndc = uv * 2.0 - 1.0;
+        float3 worldRay = normalize(
+            sg.camForwardAndFireFrame.xyz
+            + sg.camRightAndTanX.xyz * (ndc.x * sg.camRightAndTanX.w)
+            + sg.camUpAndTanY.xyz * (ndc.y * sg.camUpAndTanY.w)
+        );
+        // Hall +X = East, +Y = North, +Z = Up -> apply EQ<-Horiz orthogonal LST matrix
+        float3 eqDir = normalize(
+            sg.eqFromHorizCol0.xyz * worldRay.x
+            + sg.eqFromHorizCol1.xyz * worldRay.y
+            + sg.eqFromHorizCol2.xyz * worldRay.z
+        );
+
+        float3 skyContrib = float3(0.0);
+        if (sg.eqFromHorizCol2.w > 0.5 && milkyWayEquirect.get_width() > 4) {
+            float ra = atan2(eqDir.y, eqDir.x);
+            float uEq = fract((ra / 6.2831853) + 1.0);
+            float vEq = clamp(0.5 - asin(clamp(eqDir.z, -1.0, 1.0)) / 3.14159265, 0.002, 0.998);
+            float3 mw = milkyWayEquirect.sample(equirectS, float2(uEq, vEq)).rgb;
+            skyContrib += mw * 1.15;
         }
+
+        // Real J2000 bright catalogue stars rendered as smooth anti-aliased Gaussian PSFs (zero dead-pixel dots!)
+        int sCount = min(56, int(stars[0].rgbAndStarCount.w + 0.5));
+        const float invTwoSigma2 = 1.0 / (2.0 * 0.0028 * 0.0028);
+        for (int i = 0; i < sCount; ++i) {
+            StarGPU st = stars[i];
+            float cosAng = dot(eqDir, st.eqDirAndFlux.xyz);
+            if (cosAng > 0.99975) {
+                float ang2 = max(0.0, 2.0 * (1.0 - cosAng));
+                float psf = exp(-ang2 * invTwoSigma2);
+                float tw = 0.88 + 0.12 * sin(smoothT * 1.3 + float(i) * 2.17);
+                skyContrib += st.rgbAndStarCount.xyz * st.eqDirAndFlux.w * psf * tw * 1.85;
+            }
+        }
+
+        // Strict Round-2 museum restraint: cap peak vault cosmos <= 6% white luminance + subtle 2.5% cool rib rim
+        float3 clampedSky = min(skyContrib * galaxyActive, float3(0.06));
+        col += clampedSky * erodedVault;
+        col += float3(0.42, 0.56, 0.88) * ribRim * galaxyActive * 0.42;
     }
 
     // 6. Rare Summer-Dusk Fireflies (1-2 Warm 2400K Lantern-Gold Fireflies, Depth-Occluded behind Foreground Furniture!)
@@ -977,9 +1084,15 @@ fragment float4 roomOilPaintingFragment(
         }
     }
 
-    // 7. One shared unifying fine-linen canvas grain + gentle gallery vignette + exact sRGB encode + dither
+    // 7. IPS LCD Night Toe (>= 12/255 sRGB), film-level grain, gentle vignette, sRGB encode + dither
     float vig = invSmoothstep(0.56, 1.32, length((uv - 0.5) * float2(1.18, 1.04)));
-    col *= mix(0.82, 1.0, vig);
+    col *= mix(0.84, 1.0, vig);
+
+    // Ambient 6500 K -> 4800 K white-point slew so the 24/7 LCD never glares blue-white in a dark room.
+    col *= sg.displayWhitePoint.xyz;
+
+    float nightToe = sg.fireFlagsAndToe.w * (wNight / wSum);
+    col = max(col, float3(nightToe * 1.0, nightToe * 0.88, nightToe * 0.78));
 
     float2 paperUV = (uv * u.resolution) / 512.0;
     float paperHeight = paperTexture.sample(tileS, paperUV).r;

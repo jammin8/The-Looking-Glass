@@ -100,6 +100,36 @@ struct MetalStrokeCardInstance {
     var baseColor: SIMD4<Float>
 }
 
+struct MetalSiderealGalaxyUniforms {
+    var eqFromHorizCol0: SIMD4<Float>
+    var eqFromHorizCol1: SIMD4<Float>
+    var eqFromHorizCol2: SIMD4<Float>
+    var camRightAndTanX: SIMD4<Float>
+    var camUpAndTanY: SIMD4<Float>
+    var camForwardAndFireFrame: SIMD4<Float>
+    var lightGroupGains0: SIMD4<Float>
+    var lightGroupExposures0: SIMD4<Float>
+    var keyTintAndYuleGain: SIMD4<Float>
+    var fireFlagsAndToe: SIMD4<Float>
+    var displayWhitePoint: SIMD4<Float>
+}
+
+struct MetalStarGPU {
+    var eqDirAndFlux: SIMD4<Float>
+    var rgbAndStarCount: SIMD4<Float>
+}
+
+private struct LightGroupsManifest: Decodable {
+    let exposureScales: [String: Float]?
+}
+
+private struct FireFlipbookManifest: Decodable {
+    let fps: Double?
+    let frameCount: Int?
+    let exposureScale: Float?
+    let luminanceCurve: [Float]?
+}
+
 struct RendererTelemetry: Sendable {
     var rollingFrameMs: Double = 0
     var rollingGPUMs: Double = 0
@@ -116,12 +146,14 @@ struct RendererTelemetry: Sendable {
     var roamingZone: String = "daybed"
 }
 
-/// Thin Metal 2D/2.5D compositor targeting Apple GPU Family 5 (A12 Bionic, Display P3).
-/// Supports BOTH real baked 2048x1536 linear light-pass room textures (from Blender / .lppkg)
-/// and procedural fallback, plus 4x MSAA alpha-to-coverage dog layers, live fire flicker,
-/// extended Reinhard tonemapping with warm Ink Umber floor, and static paper grain.
 @MainActor
 final class MetalPortraitRenderer {
+    private static let sRGBTextureOptions: [MTKTextureLoader.Option: Any] = [
+        .SRGB: true,
+        .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
+        .textureStorageMode: NSNumber(value: MTLStorageMode.private.rawValue)
+    ]
+
     let device: any MTLDevice
     private let commandQueue: any MTLCommandQueue
     private let textureLoader: MTKTextureLoader
@@ -131,14 +163,12 @@ final class MetalPortraitRenderer {
     private let dogCardPipeline: any MTLRenderPipelineState
     private let compositePipeline: any MTLRenderPipelineState
 
-    // Cohesive Oil-Painting multi-state plates (0-drift day/dusk/night + in-situ dog/blink/sleep patches)
     private var oilPlateDayTex: (any MTLTexture)?
     private var oilPlateDuskTex: (any MTLTexture)?
     private var oilPlateNightTex: (any MTLTexture)?
     private var oilDogAwakePatchTex: (any MTLTexture)?
     private var oilDogBlinkPatchTex: (any MTLTexture)?
     private var oilDogAsleepPatchTex: (any MTLTexture)?
-    // True 1:1 3D Winter Hall depth occlusion, oak floor reflection mask, spatial lightmap, and NavMesh roamer
     private var sceneDepth16Tex: (any MTLTexture)?
     private var sceneBaseDepth16Tex: (any MTLTexture)?
     private var sceneWinterDepth16Tex: (any MTLTexture)?
@@ -148,6 +178,24 @@ final class MetalPortraitRenderer {
     private var seasonWinterOverlayTex: (any MTLTexture)?
     private var oilPlateHearthDuskTex: (any MTLTexture)?
     private var oilPlateSummerDuskTex: (any MTLTexture)?
+    private var milkyWayEquirectTex: (any MTLTexture)?
+    private var fireFlipbookTex: (any MTLTexture)?
+    private var fireFlipbookFPS: Double = 24.0
+    private var fireFlipbookFrames: Int = 64
+    private var fireFlipbookExposure: Float = 1.0
+    private var fireLuminanceCurve: [Float] = []
+    private var lgSkyTex: (any MTLTexture)?
+    private var lgKeyTex: (any MTLTexture)?
+    private var lgHearthTex: (any MTLTexture)?
+    private var lgCandlesTex: (any MTLTexture)?
+    private var lgYuleTex: (any MTLTexture)?
+    private var lgExposures = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
+    private var lgYuleExposure: Float = 1.0
+    private var starBuffer: (any MTLBuffer)?
+    private var starCount: Int = 0
+    private var moistureFieldPass: MoistureFieldPass?
+    private var rituals = LivingRitualsController()
+    private var lastDrawElapsedSeconds: Double? = nil
     private let atmosphere = LivingHallAtmosphereController()
     private var emitterBuffer: (any MTLBuffer)?
     private var roamer3D: WinterHall3DRoamer?
@@ -164,6 +212,8 @@ final class MetalPortraitRenderer {
     private var oilWindowRect = SIMD4<Float>(0.87, 0.62, 0.11, 0.28)
     private var oilSunbeamDir = SIMD2<Float>(-0.72, -0.68)
     private var smoothedSleepBlend: Float = 0.0
+    private var dogBreathPhase: Double = 0.0
+    private var lastBreathFrameTime: Double?
 
     private var slowRoomCache: (any MTLTexture)?
     private var dogMSAATexture: (any MTLTexture)?
@@ -171,7 +221,6 @@ final class MetalPortraitRenderer {
     private var dogDepthMSAATexture: (any MTLTexture)?
     private var cardBuffer: (any MTLBuffer)?
 
-    // Optional baked 2048x1536 room light passes loaded from app bundle or imported .lppkg
     private var bakedSunTex: (any MTLTexture)?
     private var bakedSkyTex: (any MTLTexture)?
     private var bakedFireTex: (any MTLTexture)?
@@ -188,7 +237,6 @@ final class MetalPortraitRenderer {
     private var lastCardCount: Int = 0
     static var lastInitError: String? = nil
 
-    // Decoded from pass_manifest.json for the active room & orientation
     private var activePassPeaks = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
     private var fireAnchorUV = SIMD2<Float>(0.195, 0.365)
     private var candleLAnchorUV = SIMD2<Float>(0.135, 0.78)
@@ -218,8 +266,6 @@ final class MetalPortraitRenderer {
 
     var seasonMode: HallSeasonMode = .autoCalendar
 
-    /// Placeholder dot-cloud stress test is OFF by default so the room painting reads cleanly
-    /// until the real sculpted spotted-dog mesh lands (toggleable in Phase 0A diagnostics).
     var cardsPerDog: Int = 0 {
         didSet { lastDogPoseBucket = -1 }
     }
@@ -290,9 +336,37 @@ final class MetalPortraitRenderer {
         self.fallbackBlackTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 255])
         self.fallbackClearTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 0])
         self.paperToothTex = Self.makeColdPressPaperTexture(device: device, size: 512)
+        self.moistureFieldPass = MoistureFieldPass(device: device, library: library)
+        self.buildStarCatalogueBuffer()
         print("[LookingGlass] Metal init OK on \(device.name), apple5=\(telemetry.astcSupported)")
         loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: false)
         loadHeroDogSpriteIfAvailable()
+    }
+
+    private func buildStarCatalogueBuffer() {
+        let stars = SiderealSky.brightStars
+        var gpuStars: [MetalStarGPU] = []
+        gpuStars.reserveCapacity(stars.count)
+        let countF = Float(stars.count)
+        for st in stars {
+            let v = st.equatorialUnitVector
+            let c = st.linearRGB
+            let flux = Float(min(1.6, max(0.18, pow(st.relativeFlux, 0.36))))
+            gpuStars.append(MetalStarGPU(
+                eqDirAndFlux: SIMD4<Float>(Float(v.x), Float(v.y), Float(v.z), flux),
+                rgbAndStarCount: SIMD4<Float>(Float(c.r), Float(c.g), Float(c.b), countF)
+            ))
+        }
+        starCount = gpuStars.count
+        let byteLen = max(MemoryLayout<MetalStarGPU>.stride, gpuStars.count * MemoryLayout<MetalStarGPU>.stride)
+        if let buf = device.makeBuffer(length: byteLen, options: .storageModeShared) {
+            gpuStars.withUnsafeBytes { raw in
+                if let src = raw.baseAddress {
+                    buf.contents().copyMemory(from: src, byteCount: raw.count)
+                }
+            }
+            starBuffer = buf
+        }
     }
 
     func configureLayer(_ layer: CAMetalLayer) {
@@ -300,8 +374,7 @@ final class MetalPortraitRenderer {
         layer.pixelFormat = .bgra8Unorm
         layer.framebufferOnly = true
         layer.isOpaque = true
-        layer.maximumDrawableCount = 2 // Saves 12 MiB unified RAM on A12 with tear-free 12-24 FPS pacing
-        // Tag sRGB until Tier 1 calibrated Rec.709->Display P3 matrix is baked so Cycles sRGB renders don't oversaturate.
+        layer.maximumDrawableCount = 2
         layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
     }
 
@@ -325,26 +398,19 @@ final class MetalPortraitRenderer {
         let orientSubdir = isPortrait ? "\(baseFolder)/portrait" : "\(baseFolder)/landscape"
         loadedOrientationIsPortrait = isPortrait
 
-        let opts: [MTKTextureLoader.Option: Any] = [
-            .SRGB: true,
-            .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
-            .textureStorageMode: NSNumber(value: MTLStorageMode.private.rawValue)
-        ]
+        let opts = Self.sRGBTextureOptions
 
-        // 1. Prefer Fable's Cohesive Oil-Painting multi-state plates (plate_day / plate_dusk / plate_night)
-        let hasOilOrient = Bundle.main.url(forResource: "plate_dusk", withExtension: "png", subdirectory: orientSubdir) != nil
-        let hasOilBase = Bundle.main.url(forResource: "plate_dusk", withExtension: "png", subdirectory: baseFolder) != nil
-        let hasOilFallbackLandscape = Bundle.main.url(forResource: "plate_dusk", withExtension: "png", subdirectory: "\(baseFolder)/landscape") != nil
+        let hasOilOrient = Self.bundledImageURL("plate_dusk", subdirectory: orientSubdir) != nil
+        let hasOilBase = Self.bundledImageURL("plate_dusk", subdirectory: baseFolder) != nil
+        let hasOilFallbackLandscape = Self.bundledImageURL("plate_dusk", subdirectory: "\(baseFolder)/landscape") != nil
         if hasOilOrient || hasOilBase || hasOilFallbackLandscape {
             let oilDir = hasOilOrient ? orientSubdir : (hasOilBase ? baseFolder : "\(baseFolder)/landscape")
             func loadOilRGB(_ name: String) -> (any MTLTexture)? {
-                guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: oilDir) else { return nil }
+                guard let url = Self.bundledImageURL(name, subdirectory: oilDir) else { return nil }
                 return try? textureLoader.newTexture(URL: url, options: opts)
             }
             func loadOilStraightRGBA(_ name: String) -> (any MTLTexture)? {
-                guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: oilDir),
-                      let img = UIImage(contentsOfFile: url.path)?.cgImage else { return nil }
-                return Self.uploadStraightSRGBTexture(device: device, commandQueue: commandQueue, cgImage: img, generateMipmaps: false)
+                loadBundledStraightRGBA(name, subdirectory: oilDir)
             }
 
             oilPlateDayTex = loadOilRGB("plate_day")
@@ -357,9 +423,55 @@ final class MetalPortraitRenderer {
             oilDogAsleepPatchTex = loadOilStraightRGBA("dog_asleep_patch")
             seasonWinterOverlayTex = loadOilStraightRGBA("season_winter_yule_tree_overlay")
 
+            func loadSharedRGB(_ name: String) -> (any MTLTexture)? {
+                for sub in [oilDir, baseFolder] {
+                    if let url = Self.bundledImageURL(name, subdirectory: sub),
+                       let tex = try? textureLoader.newTexture(URL: url, options: opts) {
+                        return tex
+                    }
+                }
+                return nil
+            }
+            milkyWayEquirectTex = loadSharedRGB("milky_way_equirect")
+            fireFlipbookTex = loadSharedRGB("hearth_fire_flipbook")
+            fireLuminanceCurve = []
+            fireFlipbookFPS = 24.0
+            fireFlipbookFrames = 64
+            fireFlipbookExposure = 1.0
+            for sub in [oilDir, baseFolder] {
+                if let fURL = Bundle.main.url(forResource: "hearth_fire_luminance", withExtension: "json", subdirectory: sub),
+                   let fData = try? Data(contentsOf: fURL),
+                   let fm = try? JSONDecoder().decode(FireFlipbookManifest.self, from: fData) {
+                    fireFlipbookFPS = fm.fps ?? 24.0
+                    fireFlipbookFrames = max(1, fm.frameCount ?? 64)
+                    fireFlipbookExposure = fm.exposureScale ?? 1.0
+                    fireLuminanceCurve = fm.luminanceCurve ?? []
+                    break
+                }
+            }
+            lgSkyTex = loadOilRGB("lg_sky")
+            lgKeyTex = loadOilRGB("lg_key")
+            lgHearthTex = loadOilRGB("lg_hearth")
+            lgCandlesTex = loadOilRGB("lg_candles")
+            lgYuleTex = loadOilRGB("lg_yule")
+            lgExposures = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
+            lgYuleExposure = 1.0
+            if let lgURL = Bundle.main.url(forResource: "light_groups_manifest", withExtension: "json", subdirectory: oilDir),
+               let lgData = try? Data(contentsOf: lgURL),
+               let lgm = try? JSONDecoder().decode(LightGroupsManifest.self, from: lgData),
+               let sc = lgm.exposureScales {
+                lgExposures = SIMD4<Float>(
+                    sc["sky"] ?? 1.0,
+                    sc["key"] ?? 1.0,
+                    sc["hearth"] ?? 1.0,
+                    sc["candles"] ?? 1.0
+                )
+                lgYuleExposure = sc["yule"] ?? 1.0
+            }
+
             var linearMaskOpts = opts
             linearMaskOpts[.SRGB] = false
-            if let maskURL = Bundle.main.url(forResource: "mask_glass_oak_vault", withExtension: "png", subdirectory: oilDir) {
+            if let maskURL = Self.bundledImageURL("mask_glass_oak_vault", subdirectory: oilDir) {
                 maskGlassOakVaultTex = try? textureLoader.newTexture(URL: maskURL, options: linearMaskOpts)
             } else {
                 maskGlassOakVaultTex = nil
@@ -370,7 +482,6 @@ final class MetalPortraitRenderer {
                 atmosphere.clear()
             }
 
-            // Decode painted_manifest.json anchors for restrained fire/sunbeam/window atmosphere
             oilFireboxRect = SIMD4<Float>(0.375, 0.355, 0.075, 0.115)
             oilFireGlowParams = SIMD4<Float>(0.40, 0.42, 0.48, (style == .enchantedStoneHearth) ? 1.0 : 0.0)
             oilWindowRect = SIMD4<Float>(0.87, 0.62, 0.11, 0.28)
@@ -394,7 +505,6 @@ final class MetalPortraitRenderer {
 
             usingOilPaintingMode = (oilPlateDuskTex != nil)
             if usingOilPaintingMode {
-                // Preserve roaming zone/route across Landscape <-> Portrait orientation switches!
                 let preservedNavState = (style == .candlelitWinterHall) ? roamer3D?.exportNavigationState() : nil
                 sceneDepth16Tex = nil
                 sceneBaseDepth16Tex = nil
@@ -449,7 +559,6 @@ final class MetalPortraitRenderer {
                     telemetry.roamingZone = "static"
                 }
 
-                // Release legacy Cycles room passes & unused 24 MiB slowRoomCache to keep A12 RAM ultra-low
                 slowRoomCache = nil; dogMSAATexture = nil; dogResolveTexture = nil; dogDepthMSAATexture = nil
                 bakedSunTex = nil; bakedSkyTex = nil; bakedFireTex = nil; bakedCandleTex = nil; bakedWindowMaskTex = nil
                 telemetry.usingBakedRoomTextures = true
@@ -470,7 +579,6 @@ final class MetalPortraitRenderer {
         telemetry.has3DRoaming = false
         telemetry.roamingZone = "static"
 
-        // 2. Legacy baked-pass fallback (when oil-painting plates are not yet present)
         let hasOrientDir = Bundle.main.url(forResource: "room_sky", withExtension: "png", subdirectory: orientSubdir) != nil
             || Bundle.main.url(forResource: "room_sky", withExtension: "ktx", subdirectory: orientSubdir) != nil
         let chosenDir = hasOrientDir ? orientSubdir : baseFolder
@@ -494,7 +602,6 @@ final class MetalPortraitRenderer {
         bakedCandleTex = loadTex("room_candle")
         bakedWindowMaskTex = loadTex("mask_window", srgb: false)
 
-        // Reset defaults, then override with exact camera-projected peaks & anchors from pass_manifest.json
         activePassPeaks = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
         fireAnchorUV = SIMD2<Float>(0.195, 0.365)
         candleLAnchorUV = SIMD2<Float>(0.135, 0.78)
@@ -535,12 +642,12 @@ final class MetalPortraitRenderer {
     }
 
     func loadHeroDogSpriteIfAvailable() {
-        func loadPremultiplied(_ names: [String]) -> (any MTLTexture)? {
-            for sub in ["Dogs/spotted", "Dogs"] {
+        let thunderBundled = Self.bundledImageURL("thunder_rest_loaf", subdirectory: "Dogs/thunder") != nil
+        let dogFolders = thunderBundled ? ["Dogs/thunder"] : ["Dogs/spotted", "Dogs"]
+        func loadSprite(_ names: [String]) -> (any MTLTexture)? {
+            for sub in dogFolders {
                 for name in names {
-                    guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: sub),
-                          let img = UIImage(contentsOfFile: url.path)?.cgImage else { continue }
-                    if let tex = Self.uploadStraightSRGBTexture(device: device, commandQueue: commandQueue, cgImage: img, generateMipmaps: true) {
+                    if let tex = loadBundledStraightRGBA(name, subdirectory: sub, generatePNGMipmaps: true) {
                         return tex
                     }
                 }
@@ -548,19 +655,31 @@ final class MetalPortraitRenderer {
             return nil
         }
 
-        heroDogLoafTex = loadPremultiplied(["spotted_loaf_chair_sprite", "spotted_rest_loaf", "loaf_chair_sprite"])
-        heroDogLoafBlinkTex = loadPremultiplied(["spotted_loaf_chair_blink_sprite", "spotted_rest_loaf_blink", "loaf_chair_blink_sprite"])
-        heroDogSphinxTex = loadPremultiplied(["spotted_hearth_sphinx_sprite", "spotted_rest_sphinx", "hearth_sphinx_sprite"])
-        heroDogAsleepTex = loadPremultiplied(["spotted_asleep_sprite", "spotted_rest_asleep", "asleep_sprite"])
+        if thunderBundled {
+            heroDogLoafTex = loadSprite(["thunder_rest_loaf"])
+            heroDogLoafBlinkTex = loadSprite(["thunder_rest_loaf_blink"])
+            heroDogSphinxTex = heroDogLoafTex
+            heroDogAsleepTex = heroDogLoafBlinkTex
+            roamingWalk1Tex = loadSprite(["thunder_walk_right_01"])
+            roamingWalk2Tex = loadSprite(["thunder_walk_right_02"])
+            roamingWalk3Tex = loadSprite(["thunder_walk_right_03"])
+            roamingSitWindowTex = loadSprite(["thunder_sit_window"])
+            roamingRestSphinxTex = heroDogSphinxTex
+            roamingRestAsleepTex = heroDogAsleepTex
+        } else {
+            heroDogLoafTex = loadSprite(["spotted_loaf_chair_sprite", "spotted_rest_loaf", "loaf_chair_sprite"])
+            heroDogLoafBlinkTex = loadSprite(["spotted_loaf_chair_blink_sprite", "spotted_rest_loaf_blink", "loaf_chair_blink_sprite"])
+            heroDogSphinxTex = loadSprite(["spotted_hearth_sphinx_sprite", "spotted_rest_sphinx", "hearth_sphinx_sprite"])
+            heroDogAsleepTex = loadSprite(["spotted_asleep_sprite", "spotted_rest_asleep", "asleep_sprite"])
 
-        roamingWalk1Tex = loadPremultiplied(["spotted_walk_right_01"])
-        roamingWalk2Tex = loadPremultiplied(["spotted_walk_right_02"])
-        roamingWalk3Tex = loadPremultiplied(["spotted_walk_right_03"])
-        roamingSitWindowTex = loadPremultiplied(["spotted_sit_window"])
-        // Deduplicate shared resting poses instead of decoding identical PNGs twice into VRAM
-        roamingRestSphinxTex = heroDogSphinxTex ?? loadPremultiplied(["spotted_rest_sphinx", "spotted_hearth_sphinx_sprite"])
-        roamingRestAsleepTex = heroDogAsleepTex ?? loadPremultiplied(["spotted_rest_asleep", "spotted_asleep_sprite"])
-        print("[LookingGlass] Loaded mipmapped hero dog sprites: loaf=\(heroDogLoafTex != nil) walk=\(roamingWalk1Tex != nil && roamingWalk2Tex != nil && roamingWalk3Tex != nil) sitWin=\(roamingSitWindowTex != nil) sphinx=\(roamingRestSphinxTex != nil) asleep=\(roamingRestAsleepTex != nil)")
+            roamingWalk1Tex = loadSprite(["spotted_walk_right_01"])
+            roamingWalk2Tex = loadSprite(["spotted_walk_right_02"])
+            roamingWalk3Tex = loadSprite(["spotted_walk_right_03"])
+            roamingSitWindowTex = loadSprite(["spotted_sit_window"])
+            roamingRestSphinxTex = heroDogSphinxTex ?? loadSprite(["spotted_rest_sphinx", "spotted_hearth_sphinx_sprite"])
+            roamingRestAsleepTex = heroDogAsleepTex ?? loadSprite(["spotted_rest_asleep", "spotted_asleep_sprite"])
+        }
+        print("[LookingGlass] Loaded hero dog sprites (\(thunderBundled ? "thunder" : "spotted")): loaf=\(heroDogLoafTex != nil) walk=\(roamingWalk1Tex != nil && roamingWalk2Tex != nil && roamingWalk3Tex != nil) sitWin=\(roamingSitWindowTex != nil) sphinx=\(roamingRestSphinxTex != nil) asleep=\(roamingRestAsleepTex != nil)")
     }
 
     private func scheduleAsyncOrientationReload(for style: RoomStyleID, isPortrait: Bool) {
@@ -569,9 +688,7 @@ final class MetalPortraitRenderer {
         asyncLoadGeneration &+= 1
         let gen = asyncLoadGeneration
         let targetStyle = style
-        // Offload PNG/EXR orientation switch off the synchronous draw() path to prevent frame hitches on rotation.
         Task.detached(priority: .userInitiated) { [weak self] in
-            // Yield off the current draw turn so the previous orientation presents cleanly before texture swap.
             await Task.yield()
             await MainActor.run { [weak self] in
                 guard let self, self.asyncLoadGeneration == gen else { return }
@@ -601,6 +718,8 @@ final class MetalPortraitRenderer {
         case .restAsleep: return roamingRestAsleepTex ?? heroDogAsleepTex ?? roamingRestSphinxTex
         }
     }
+
+    var displayWhitePoint = SIMD3<Float>(1, 1, 1)
 
     func draw(
         into layer: CAMetalLayer,
@@ -639,10 +758,8 @@ final class MetalPortraitRenderer {
         case .mist: 4
         }
 
-        // Fable: defer snowy owl while focusing on the hero spotted dog so attention never splits
         let owlVis: Float = 0.0
 
-        // Select active spotted-dog pose & room anchor from PortraitCore simulation
         let aspect = Float(size.width / max(1.0, size.height))
         let firstDog = snapshot.dogs.first
         let firstDogPose = firstDog?.pose
@@ -674,15 +791,18 @@ final class MetalPortraitRenderer {
         let dogCenter = SIMD2<Float>(baseAnchor.x, baseAnchor.y + dogHeightUV * 0.22)
         let firstDogAttention: Float = (firstDogPose == .watchingWindow || firstDogPose == .sniffing || firstDogPose == .sitting || firstDogPose == .playing) ? 1.0 : 0.0
 
-        // Fable: natural 4-9s irregular blink cadence with occasional double-blink (~120 ms crossfade)
         let blinkCycle = elapsedSeconds.truncatingRemainder(dividingBy: 6.4)
         let blink1 = max(0.0, 1.0 - abs(blinkCycle - 5.20) / 0.09)
         let isDoubleCycle = Int(elapsedSeconds / 6.4) % 3 == 0
         let blink2 = isDoubleCycle ? max(0.0, 1.0 - abs(blinkCycle - 5.52) / 0.09) : 0.0
         let blinkAmt = Float(min(1.0, max(blink1, blink2)))
-        let breathRate: Double = isSleeping ? 1.57 : 2.51 // 0.25 Hz asleep, 0.40 Hz awake
+        let breathRateHz = isSleeping ? 0.25 : 0.40
+        let breathDeltaSeconds = max(0.0, elapsedSeconds - (lastBreathFrameTime ?? elapsedSeconds))
+        lastBreathFrameTime = elapsedSeconds
+        let radiansPerCycle = 2.0 * Double.pi
+        dogBreathPhase = (dogBreathPhase + radiansPerCycle * breathRateHz * breathDeltaSeconds)
+            .truncatingRemainder(dividingBy: radiansPerCycle)
 
-        // Smooth calm crossfade between awake & curled-asleep poses (~2.5s transition, zero rubber squish!)
         let targetSleep: Float = isSleeping ? 1.0 : 0.0
         smoothedSleepBlend += (targetSleep - smoothedSleepBlend) * 0.04
 
@@ -693,8 +813,6 @@ final class MetalPortraitRenderer {
         case .candlelitWinterHall: 3
         }
 
-        // Exact 2000*pi (6283.1853s) wrap aligns with all 0.1 rad/s shader oscillators for C-infinity continuity
-        // and sub-millisecond Float32 precision over 24/7 operation; pad0 carries continuous galaxy spin angle.
         let twoPiThousand = 2.0 * Double.pi * 1000.0
         let wrappedTime = Float(elapsedSeconds.truncatingRemainder(dividingBy: twoPiThousand))
         let galaxySpinRad = Float((elapsedSeconds * 0.028).truncatingRemainder(dividingBy: 2.0 * Double.pi))
@@ -725,11 +843,11 @@ final class MetalPortraitRenderer {
             weatherIntensity: Float(snapshot.weather.intensity),
             weatherKind: wKindInt,
             spectralIntensity: Float(snapshot.spectralIntensity),
-            grainStrength: 0.015,
+            grainStrength: 0.008,
             blackFloor: 0.012,
             roomStyle: styleIndex,
             owlVisibility: owlVis,
-            dogBreathPhase: Float((elapsedSeconds * breathRate).truncatingRemainder(dividingBy: 2.0 * Double.pi)),
+            dogBreathPhase: Float(dogBreathPhase),
             dogAttention: firstDogAttention,
             dogBlinkAmount: blinkAmt,
             hasHeroDogSprite: activeDogTex != nil ? 1 : 0,
@@ -738,7 +856,6 @@ final class MetalPortraitRenderer {
             pad2: 0
         )
 
-        // Fast 1-pass museum oil-painting path (zero drift, zero UV squish, + 1:1 3D roaming + Living Hall FX!)
         if usingOilPaintingMode, let defaultDuskTex = oilPlateDuskTex {
             let utcOffset = Int64(TimeZone.current.secondsFromGMT())
             let resolvedSeason = seasonMode.resolvedSeason(at: snapshot.timestamp, utcOffsetSeconds: utcOffset)
@@ -746,7 +863,6 @@ final class MetalPortraitRenderer {
             let showYuleTree = seasonMode.isYuleTreeVisible(month: localSimDate.month, day: localSimDate.day)
             telemetry.activeSeason = resolvedSeason
 
-            // Select permanent carved-stone-fireplace base when seasonal hearth plates are present!
             let activeBaseDusk: any MTLTexture
             let activeBaseDay: any MTLTexture
             let activeBaseNight: any MTLTexture
@@ -764,7 +880,6 @@ final class MetalPortraitRenderer {
                 activeBaseNight = oilPlateNightTex ?? defaultDuskTex
             }
 
-            // Use cleared-corner depth map when the Yule tree is removed so dogs roam freely to the fireplace!
             let activeDepthTex = showYuleTree
                 ? (sceneWinterDepth16Tex ?? sceneDepth16Tex)
                 : (sceneBaseDepth16Tex ?? sceneDepth16Tex)
@@ -797,6 +912,7 @@ final class MetalPortraitRenderer {
             var roamTexB: any MTLTexture = clearTex
             var projectedBreathUV: SIMD2<Float>? = nil
 
+            var chaiseCushionUV = SIMD2<Float>(0.68, 0.24)
             if let roamer = roamer3D, let depthTex = activeDepthTex, roamingWalk1Tex != nil {
                 let rState = roamer.update(
                     elapsedSeconds: elapsedSeconds,
@@ -804,6 +920,7 @@ final class MetalPortraitRenderer {
                     drawableAspect: aspect
                 )
                 projectedBreathUV = roamer.projectedWindowBreathPaneUV()
+                chaiseCushionUV = rState.chaiseCushionUV
                 roamUniforms = MetalRoamUniforms(
                     footUV: rState.footUV,
                     spriteSizeUV: rState.spriteSizeUV,
@@ -825,8 +942,8 @@ final class MetalPortraitRenderer {
                     hasSpatialProbes: hasSpatialLightProbes ? 1 : 0,
                     supportElevationM: rState.supportElevationM,
                     depthBiasM: rState.depthBiasM,
-                    padRoam0: 0.0,
-                    padRoam1: 0.0
+                    padRoam0: rState.restBreathWeight,
+                    padRoam1: rState.chaiseCushionDent
                 )
                 roamTexA = textureForRoamingPose(rState.pose) ?? clearTex
                 roamTexB = textureForRoamingPose(rState.nextPose) ?? roamTexA
@@ -850,7 +967,52 @@ final class MetalPortraitRenderer {
                 hasSeasonOverlay: seasonWinterOverlayTex != nil && oilPlateHearthDuskTex != nil
             )
 
-            // Upload live calibrated candle emitter buffer (<= 56 * 32B = 1.8 KiB!)
+            let frameDt: Double
+            if let prev = lastDrawElapsedSeconds {
+                frameDt = max(0.0, min(0.25, elapsedSeconds - prev))
+            } else {
+                frameDt = 1.0 / 30.0
+            }
+            lastDrawElapsedSeconds = elapsedSeconds
+
+            let hk = rituals.evaluateHousekeeping(localDate: localSimDate)
+            rituals.observeSeasonAndHousekeeping(season: resolvedSeason, housekeeping: hk)
+            if hk.phase == .mopGliding {
+                moistureFieldPass?.enqueueStamp(
+                    centerUV: SIMD2<Float>(Float(hk.actorUVX), Float(hk.actorUVY)),
+                    radiusUV: SIMD2<Float>(0.045, 0.025),
+                    strength: 0.65,
+                    softness: 1.4
+                )
+            }
+            if livingFX.dogBreathPane.z > 0.02 && livingFX.dogBreathPane.w > 0.55 {
+                moistureFieldPass?.enqueueStamp(
+                    centerUV: SIMD2<Float>(livingFX.dogBreathPane.x, livingFX.dogBreathPane.y),
+                    radiusUV: SIMD2<Float>(0.032, 0.044),
+                    strength: 0.35 * livingFX.dogBreathPane.w,
+                    softness: 1.7
+                )
+            }
+            let noseSnap = rituals.evaluateNosePrint(at: snapshot.timestamp)
+            if noseSnap.frontGlassFog > 0.05 {
+                moistureFieldPass?.enqueueStamp(
+                    centerUV: SIMD2<Float>(0.50, 0.34),
+                    radiusUV: SIMD2<Float>(0.085, 0.095),
+                    strength: Float(noseSnap.frontGlassFog) * 0.48,
+                    softness: 1.5
+                )
+            }
+            livingFX.galaxyCenterAndFlags.z = Float(noseSnap.nosePrintOpacity)
+            uniforms.pad2 = chaiseCushionUV.x
+            uniforms.fireAnchorUV = chaiseCushionUV
+
+            moistureFieldPass?.encodeStep(
+                commandBuffer: cmdBuf,
+                dtSeconds: Float(frameDt),
+                hearthHeatUV: SIMD2<Float>(livingFX.hearthArchRect.x, livingFX.hearthArchRect.y),
+                timePhase: slowDriftPhase
+            )
+
             let emitterBytes = max(1, atmosphere.gpuEmitters.count) * MemoryLayout<MetalCandleEmitterGPU>.stride
             if emitterBuffer == nil || (emitterBuffer?.length ?? 0) < emitterBytes {
                 emitterBuffer = device.makeBuffer(length: max(emitterBytes, 64 * MemoryLayout<MetalCandleEmitterGPU>.stride), options: .storageModeShared)
@@ -862,6 +1024,68 @@ final class MetalPortraitRenderer {
                     }
                 }
             }
+
+            let simLocation = CoarseLocation(
+                latitudeDegrees: CoarseLocation.fictionalStorybookDefault.latitudeDegrees,
+                longitudeDegrees: CoarseLocation.fictionalStorybookDefault.longitudeDegrees,
+                utcOffsetSeconds: utcOffset
+            )
+            let sundial = SiderealSky.evaluateSundial(
+                timestamp: snapshot.timestamp,
+                location: simLocation,
+                candlelight: snapshot.lighting.candlelight,
+                cloudCover: snapshot.weather.cloudCover
+            )
+            let eqMat = SiderealSky.equatorialFromHorizontalMatrix(timestamp: snapshot.timestamp, location: simLocation)
+            var camRight = SIMD3<Float>(1, 0, 0)
+            var camUp = SIMD3<Float>(0, 0, 1)
+            var camForward = SIMD3<Float>(0, 1, 0)
+            var tanHalfX: Float = isPortrait ? 0.56 : 0.78
+            var tanHalfY: Float = isPortrait ? 0.75 : 0.58
+            if let roamer = roamer3D {
+                let vm = roamer.sceneMetadata.simdViewMatrix
+                let pm = roamer.sceneMetadata.simdProjectionMatrix
+                camRight = simd_normalize(SIMD3<Float>(vm.columns.0.x, vm.columns.1.x, vm.columns.2.x))
+                camUp = simd_normalize(SIMD3<Float>(vm.columns.0.y, vm.columns.1.y, vm.columns.2.y))
+                camForward = simd_normalize(SIMD3<Float>(-vm.columns.0.z, -vm.columns.1.z, -vm.columns.2.z))
+                if abs(pm.columns.0.x) > 0.1 { tanHalfX = 1.0 / abs(pm.columns.0.x) }
+                if abs(pm.columns.1.y) > 0.1 { tanHalfY = 1.0 / abs(pm.columns.1.y) }
+            }
+            let fireContFrame = Float((elapsedSeconds * fireFlipbookFPS).truncatingRemainder(dividingBy: Double(max(1, fireFlipbookFrames))))
+            let fireIdx = Int(fireContFrame) % max(1, fireLuminanceCurve.count)
+            let firePhaseGain: Float = fireLuminanceCurve.isEmpty ? livingFX.groupFlicker.w : fireLuminanceCurve[fireIdx]
+            let hasLightGroups = (lgSkyTex != nil && lgKeyTex != nil && lgHearthTex != nil && lgCandlesTex != nil)
+            let hasFireFlip = (fireFlipbookTex != nil)
+            let yuleLiveGain: Float = showYuleTree ? Float(snapshot.lighting.candlelight) : 0.0
+
+            var siderealUniforms = MetalSiderealGalaxyUniforms(
+                eqFromHorizCol0: SIMD4<Float>(Float(eqMat[0]), Float(eqMat[3]), Float(eqMat[6]), Float(sundial.galaxyPeakLuminance)),
+                eqFromHorizCol1: SIMD4<Float>(Float(eqMat[1]), Float(eqMat[4]), Float(eqMat[7]), Float(sundial.constellationGlint)),
+                eqFromHorizCol2: SIMD4<Float>(Float(eqMat[2]), Float(eqMat[5]), Float(eqMat[8]), milkyWayEquirectTex != nil ? 1.0 : 0.0),
+                camRightAndTanX: SIMD4<Float>(camRight.x, camRight.y, camRight.z, tanHalfX),
+                camUpAndTanY: SIMD4<Float>(camUp.x, camUp.y, camUp.z, tanHalfY),
+                camForwardAndFireFrame: SIMD4<Float>(camForward.x, camForward.y, camForward.z, fireContFrame),
+                lightGroupGains0: SIMD4<Float>(
+                    Float(snapshot.lighting.exteriorSky),
+                    Float(sundial.keyGain),
+                    livingFX.hearthFireLive * firePhaseGain,
+                    Float(snapshot.lighting.candlelight)
+                ),
+                lightGroupExposures0: lgExposures,
+                keyTintAndYuleGain: SIMD4<Float>(
+                    Float(sundial.keyTintR),
+                    Float(sundial.keyTintG),
+                    Float(sundial.keyTintB),
+                    yuleLiveGain * lgYuleExposure
+                ),
+                fireFlagsAndToe: SIMD4<Float>(
+                    hasLightGroups ? 1.0 : 0.0,
+                    hasFireFlip ? 1.0 : 0.0,
+                    fireFlipbookExposure,
+                    0.0036
+                ),
+                displayWhitePoint: SIMD4<Float>(displayWhitePoint, 0.0)
+            )
 
             let finalPass = MTLRenderPassDescriptor()
             finalPass.colorAttachments[0].texture = drawable.texture
@@ -884,11 +1108,23 @@ final class MetalPortraitRenderer {
                 enc.setFragmentTexture(roamTexB, index: 11)
                 enc.setFragmentTexture(maskGlassOakVaultTex ?? fallback, index: 12)
                 enc.setFragmentTexture(seasonWinterOverlayTex ?? clearTex, index: 13)
+                enc.setFragmentTexture(milkyWayEquirectTex ?? fallback, index: 14)
+                enc.setFragmentTexture(fireFlipbookTex ?? fallback, index: 15)
+                enc.setFragmentTexture(lgSkyTex ?? fallback, index: 16)
+                enc.setFragmentTexture(lgKeyTex ?? fallback, index: 17)
+                enc.setFragmentTexture(lgHearthTex ?? fallback, index: 18)
+                enc.setFragmentTexture(lgCandlesTex ?? fallback, index: 19)
+                enc.setFragmentTexture(lgYuleTex ?? fallback, index: 20)
+                enc.setFragmentTexture(moistureFieldPass?.currentTexture ?? fallback, index: 21)
                 enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
                 enc.setFragmentBytes(&roamUniforms, length: MemoryLayout<MetalRoamUniforms>.stride, index: 1)
                 enc.setFragmentBytes(&livingFX, length: MemoryLayout<MetalLivingHallFXUniforms>.stride, index: 2)
                 if let eBuf = emitterBuffer {
                     enc.setFragmentBuffer(eBuf, offset: 0, index: 3)
+                }
+                enc.setFragmentBytes(&siderealUniforms, length: MemoryLayout<MetalSiderealGalaxyUniforms>.stride, index: 4)
+                if let sBuf = starBuffer {
+                    enc.setFragmentBuffer(sBuf, offset: 0, index: 5)
                 }
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 enc.endEncoding()
@@ -992,7 +1228,6 @@ final class MetalPortraitRenderer {
         if let enc = cmdBuf.makeRenderCommandEncoder(descriptor: finalPass) {
             enc.setRenderPipelineState(compositePipeline)
             enc.setFragmentTexture(slowCache, index: 0)
-            // CRITICAL: never sample uncleared dogResolve when cardsPerDog == 0 (bind transparent clearTex!)
             let activeCardTex = (lastCardCount > 0 ? dogResolveTexture : nil) ?? clearTex
             enc.setFragmentTexture(activeCardTex, index: 1)
             enc.setFragmentTexture(bakedFireTex ?? fallback, index: 2)
@@ -1044,7 +1279,6 @@ final class MetalPortraitRenderer {
             slowDesc.storageMode = .private
             slowRoomCache = device.makeTexture(descriptor: slowDesc)
 
-            // Release old card targets on resize; reallocate lazily only if cardsPerDog > 0 (saves ~24 MiB VRAM!)
             dogResolveTexture = nil
             dogMSAATexture = nil
             dogDepthMSAATexture = nil
@@ -1117,6 +1351,34 @@ final class MetalPortraitRenderer {
         return tex
     }
 
+    static func bundledImageURL(_ name: String, subdirectory: String) -> URL? {
+        Bundle.main.url(forResource: name, withExtension: "ktx", subdirectory: subdirectory)
+            ?? Bundle.main.url(forResource: name, withExtension: "png", subdirectory: subdirectory)
+    }
+
+    private func loadBundledStraightRGBA(
+        _ name: String,
+        subdirectory: String,
+        generatePNGMipmaps: Bool = false
+    ) -> (any MTLTexture)? {
+        guard let url = Self.bundledImageURL(name, subdirectory: subdirectory) else { return nil }
+        if url.pathExtension == "ktx",
+           let texture = try? textureLoader.newTexture(URL: url, options: Self.sRGBTextureOptions) {
+            return texture
+        }
+
+        let pngURL = url.pathExtension == "png"
+            ? url
+            : Bundle.main.url(forResource: name, withExtension: "png", subdirectory: subdirectory)
+        guard let pngURL, let image = UIImage(contentsOfFile: pngURL.path)?.cgImage else { return nil }
+        return Self.uploadStraightSRGBTexture(
+            device: device,
+            commandQueue: commandQueue,
+            cgImage: image,
+            generateMipmaps: generatePNGMipmaps
+        )
+    }
+
     private static func uploadStraightSRGBTexture(
         device: any MTLDevice,
         commandQueue: any MTLCommandQueue,
@@ -1187,14 +1449,12 @@ final class MetalPortraitRenderer {
         return tex
     }
 
-    /// Generates a deterministic 512x512 seamless cold-pressed cotton paper height texture (Fable §0 & §4).
     private static func makeColdPressPaperTexture(device: any MTLDevice, size: Int) -> (any MTLTexture)? {
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: size, height: size, mipmapped: false)
         desc.usage = .shaderRead
         guard let tex = device.makeTexture(descriptor: desc) else { return nil }
 
         var rng = SplitMix64(seed: 0x5041_5045_5235_3132)
-        // Base coarse grid (64x64) + fine tooth (512x512) for organic cold-press cotton grain
         let coarseN = 64
         var coarse = [Double](repeating: 0.5, count: coarseN * coarseN)
         for i in 0..<coarse.count {
@@ -1233,9 +1493,9 @@ final class MetalPortraitRenderer {
         instances.reserveCapacity(visibleDogs.count * cardsPerDog)
 
         let demoPalettes: [SIMD3<Float>] = [
-            SIMD3<Float>(0.025, 0.022, 0.020), // Archetype A: Jet Gloss warm black
-            SIMD3<Float>(0.68, 0.65, 0.59),    // Archetype B: Piebald Ticked warm ivory
-            SIMD3<Float>(0.36, 0.22, 0.12)     // Neutral Fawn demo
+            SIMD3<Float>(0.025, 0.022, 0.020),
+            SIMD3<Float>(0.68, 0.65, 0.59),
+            SIMD3<Float>(0.36, 0.22, 0.12)
         ]
 
         for (idx, dog) in visibleDogs.enumerated() {

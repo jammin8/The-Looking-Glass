@@ -27,7 +27,14 @@ final class PortraitSessionController {
     private var lastSaveUptime: TimeInterval = 0
     private var lastTickUptime: TimeInterval = 0
     private var lastSoftRebuildUptime: TimeInterval = -1000
+    private var lastFootprintLogUptime: TimeInterval = -1000
     private var hasCheckedInitialBrightness = false
+    private var displaySlew: AmbientDisplaySlewState?
+    private var lastDisplaySlewUptime: TimeInterval = 0
+    private var lastAppliedBrightness: CGFloat = -1
+
+    /// Warm white-point multiplier for the renderer; neutral when night-dim is off.
+    private(set) var displayWhitePoint = SIMD3<Float>(1, 1, 1)
 
     var previewHourOffset: Double = 0.0
     var selectedRoomStyle: RoomStyleID {
@@ -223,6 +230,10 @@ final class PortraitSessionController {
             sensors.updateDeviceMetrics(screen: screen)
 
             let mem = Self.residentMemoryMiB()
+            if uptime - lastFootprintLogUptime >= 60.0 {
+                lastFootprintLogUptime = uptime
+                print(String(format: "[LookingGlass] footprint=%.1f MiB thermal=%@", mem, String(describing: currentThermalLevel())))
+            }
             if mem > memoryWatermarkMiB && (uptime - lastSoftRebuildUptime) >= 60.0 {
                 lastSoftRebuildUptime = uptime
                 onSoftRebuildRequested?()
@@ -256,11 +267,34 @@ final class PortraitSessionController {
                     displayTimestampOverride: nil
                 ).lighting
             }
-            let desired = CGFloat(realLighting.displayBrightness)
-            if !hasCheckedInitialBrightness || abs(screen.brightness - desired) > 0.03 {
+            // Slew brightness and white point with a 45 s exponential filter instead of stepping the
+            // backlight, so dawn/dusk transitions are invisible on a wall-hung 24/7 frame.
+            let target = realLighting.displayBrightness
+            var slew = displaySlew ?? AmbientDisplaySlewState(
+                initialBrightness: target,
+                initialWhitePointKelvin: AmbientDisplaySlewState.targetDisplayState(
+                    ambientEV: nil, almanacTargetBrightness: target, isNightDimWindow: false
+                ).whitePointKelvin
+            )
+            let dt = displaySlew == nil ? 0 : uptime - lastDisplaySlewUptime
+            slew.step(dtSeconds: dt, ambientEV: nil, almanacTargetBrightness: target, isNightDimWindow: false)
+            displaySlew = slew
+            lastDisplaySlewUptime = uptime
+            let wp = slew.whitePointLinearMultiplier
+            displayWhitePoint = SIMD3<Float>(Float(wp.r), Float(wp.g), Float(wp.b))
+
+            let desired = CGFloat(slew.currentBrightness)
+            // 0.004 steps are below perceptual threshold yet keep UIScreen writes to a few per minute.
+            if !hasCheckedInitialBrightness || abs(lastAppliedBrightness - desired) > 0.004 {
                 screen.brightness = desired
+                lastAppliedBrightness = desired
             }
             hasCheckedInitialBrightness = true
+        }
+
+        if !nightDimEnabled {
+            displayWhitePoint = SIMD3<Float>(1, 1, 1)
+            displaySlew = nil
         }
 
         return snap
