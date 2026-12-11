@@ -148,6 +148,12 @@ struct RendererTelemetry: Sendable {
 
 @MainActor
 final class MetalPortraitRenderer {
+    private static let sRGBTextureOptions: [MTKTextureLoader.Option: Any] = [
+        .SRGB: true,
+        .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
+        .textureStorageMode: NSNumber(value: MTLStorageMode.private.rawValue)
+    ]
+
     let device: any MTLDevice
     private let commandQueue: any MTLCommandQueue
     private let textureLoader: MTKTextureLoader
@@ -392,11 +398,7 @@ final class MetalPortraitRenderer {
         let orientSubdir = isPortrait ? "\(baseFolder)/portrait" : "\(baseFolder)/landscape"
         loadedOrientationIsPortrait = isPortrait
 
-        let opts: [MTKTextureLoader.Option: Any] = [
-            .SRGB: true,
-            .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
-            .textureStorageMode: NSNumber(value: MTLStorageMode.private.rawValue)
-        ]
+        let opts = Self.sRGBTextureOptions
 
         let hasOilOrient = Self.bundledImageURL("plate_dusk", subdirectory: orientSubdir) != nil
         let hasOilBase = Self.bundledImageURL("plate_dusk", subdirectory: baseFolder) != nil
@@ -408,13 +410,7 @@ final class MetalPortraitRenderer {
                 return try? textureLoader.newTexture(URL: url, options: opts)
             }
             func loadOilStraightRGBA(_ name: String) -> (any MTLTexture)? {
-                if let ktx = Bundle.main.url(forResource: name, withExtension: "ktx", subdirectory: oilDir),
-                   let tex = try? textureLoader.newTexture(URL: ktx, options: opts) {
-                    return tex
-                }
-                guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: oilDir),
-                      let img = UIImage(contentsOfFile: url.path)?.cgImage else { return nil }
-                return Self.uploadStraightSRGBTexture(device: device, commandQueue: commandQueue, cgImage: img, generateMipmaps: false)
+                loadBundledStraightRGBA(name, subdirectory: oilDir)
             }
 
             oilPlateDayTex = loadOilRGB("plate_day")
@@ -646,14 +642,12 @@ final class MetalPortraitRenderer {
     }
 
     func loadHeroDogSpriteIfAvailable() {
-        let thunderBundled = Bundle.main.url(forResource: "thunder_rest_loaf", withExtension: "png", subdirectory: "Dogs/thunder") != nil
+        let thunderBundled = Self.bundledImageURL("thunder_rest_loaf", subdirectory: "Dogs/thunder") != nil
         let dogFolders = thunderBundled ? ["Dogs/thunder"] : ["Dogs/spotted", "Dogs"]
-        func loadPremultiplied(_ names: [String]) -> (any MTLTexture)? {
+        func loadSprite(_ names: [String]) -> (any MTLTexture)? {
             for sub in dogFolders {
                 for name in names {
-                    guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: sub),
-                          let img = UIImage(contentsOfFile: url.path)?.cgImage else { continue }
-                    if let tex = Self.uploadStraightSRGBTexture(device: device, commandQueue: commandQueue, cgImage: img, generateMipmaps: true) {
+                    if let tex = loadBundledStraightRGBA(name, subdirectory: sub, generatePNGMipmaps: true) {
                         return tex
                     }
                 }
@@ -662,30 +656,30 @@ final class MetalPortraitRenderer {
         }
 
         if thunderBundled {
-            heroDogLoafTex = loadPremultiplied(["thunder_rest_loaf"])
-            heroDogLoafBlinkTex = loadPremultiplied(["thunder_rest_loaf_blink"])
+            heroDogLoafTex = loadSprite(["thunder_rest_loaf"])
+            heroDogLoafBlinkTex = loadSprite(["thunder_rest_loaf_blink"])
             heroDogSphinxTex = heroDogLoafTex
             heroDogAsleepTex = heroDogLoafBlinkTex
-            roamingWalk1Tex = loadPremultiplied(["thunder_walk_right_01"])
-            roamingWalk2Tex = loadPremultiplied(["thunder_walk_right_02"])
-            roamingWalk3Tex = loadPremultiplied(["thunder_walk_right_03"])
-            roamingSitWindowTex = loadPremultiplied(["thunder_sit_window"])
+            roamingWalk1Tex = loadSprite(["thunder_walk_right_01"])
+            roamingWalk2Tex = loadSprite(["thunder_walk_right_02"])
+            roamingWalk3Tex = loadSprite(["thunder_walk_right_03"])
+            roamingSitWindowTex = loadSprite(["thunder_sit_window"])
             roamingRestSphinxTex = heroDogSphinxTex
             roamingRestAsleepTex = heroDogAsleepTex
         } else {
-            heroDogLoafTex = loadPremultiplied(["spotted_loaf_chair_sprite", "spotted_rest_loaf", "loaf_chair_sprite"])
-            heroDogLoafBlinkTex = loadPremultiplied(["spotted_loaf_chair_blink_sprite", "spotted_rest_loaf_blink", "loaf_chair_blink_sprite"])
-            heroDogSphinxTex = loadPremultiplied(["spotted_hearth_sphinx_sprite", "spotted_rest_sphinx", "hearth_sphinx_sprite"])
-            heroDogAsleepTex = loadPremultiplied(["spotted_asleep_sprite", "spotted_rest_asleep", "asleep_sprite"])
+            heroDogLoafTex = loadSprite(["spotted_loaf_chair_sprite", "spotted_rest_loaf", "loaf_chair_sprite"])
+            heroDogLoafBlinkTex = loadSprite(["spotted_loaf_chair_blink_sprite", "spotted_rest_loaf_blink", "loaf_chair_blink_sprite"])
+            heroDogSphinxTex = loadSprite(["spotted_hearth_sphinx_sprite", "spotted_rest_sphinx", "hearth_sphinx_sprite"])
+            heroDogAsleepTex = loadSprite(["spotted_asleep_sprite", "spotted_rest_asleep", "asleep_sprite"])
 
-            roamingWalk1Tex = loadPremultiplied(["spotted_walk_right_01"])
-            roamingWalk2Tex = loadPremultiplied(["spotted_walk_right_02"])
-            roamingWalk3Tex = loadPremultiplied(["spotted_walk_right_03"])
-            roamingSitWindowTex = loadPremultiplied(["spotted_sit_window"])
-            roamingRestSphinxTex = heroDogSphinxTex ?? loadPremultiplied(["spotted_rest_sphinx", "spotted_hearth_sphinx_sprite"])
-            roamingRestAsleepTex = heroDogAsleepTex ?? loadPremultiplied(["spotted_rest_asleep", "spotted_asleep_sprite"])
+            roamingWalk1Tex = loadSprite(["spotted_walk_right_01"])
+            roamingWalk2Tex = loadSprite(["spotted_walk_right_02"])
+            roamingWalk3Tex = loadSprite(["spotted_walk_right_03"])
+            roamingSitWindowTex = loadSprite(["spotted_sit_window"])
+            roamingRestSphinxTex = heroDogSphinxTex ?? loadSprite(["spotted_rest_sphinx", "spotted_hearth_sphinx_sprite"])
+            roamingRestAsleepTex = heroDogAsleepTex ?? loadSprite(["spotted_rest_asleep", "spotted_asleep_sprite"])
         }
-        print("[LookingGlass] Loaded mipmapped hero dog sprites (\(thunderBundled ? "thunder" : "spotted")): loaf=\(heroDogLoafTex != nil) walk=\(roamingWalk1Tex != nil && roamingWalk2Tex != nil && roamingWalk3Tex != nil) sitWin=\(roamingSitWindowTex != nil) sphinx=\(roamingRestSphinxTex != nil) asleep=\(roamingRestAsleepTex != nil)")
+        print("[LookingGlass] Loaded hero dog sprites (\(thunderBundled ? "thunder" : "spotted")): loaf=\(heroDogLoafTex != nil) walk=\(roamingWalk1Tex != nil && roamingWalk2Tex != nil && roamingWalk3Tex != nil) sitWin=\(roamingSitWindowTex != nil) sphinx=\(roamingRestSphinxTex != nil) asleep=\(roamingRestAsleepTex != nil)")
     }
 
     private func scheduleAsyncOrientationReload(for style: RoomStyleID, isPortrait: Bool) {
@@ -1360,6 +1354,29 @@ final class MetalPortraitRenderer {
     static func bundledImageURL(_ name: String, subdirectory: String) -> URL? {
         Bundle.main.url(forResource: name, withExtension: "ktx", subdirectory: subdirectory)
             ?? Bundle.main.url(forResource: name, withExtension: "png", subdirectory: subdirectory)
+    }
+
+    private func loadBundledStraightRGBA(
+        _ name: String,
+        subdirectory: String,
+        generatePNGMipmaps: Bool = false
+    ) -> (any MTLTexture)? {
+        guard let url = Self.bundledImageURL(name, subdirectory: subdirectory) else { return nil }
+        if url.pathExtension == "ktx",
+           let texture = try? textureLoader.newTexture(URL: url, options: Self.sRGBTextureOptions) {
+            return texture
+        }
+
+        let pngURL = url.pathExtension == "png"
+            ? url
+            : Bundle.main.url(forResource: name, withExtension: "png", subdirectory: subdirectory)
+        guard let pngURL, let image = UIImage(contentsOfFile: pngURL.path)?.cgImage else { return nil }
+        return Self.uploadStraightSRGBTexture(
+            device: device,
+            commandQueue: commandQueue,
+            cgImage: image,
+            generateMipmaps: generatePNGMipmaps
+        )
     }
 
     private static func uploadStraightSRGBTexture(
