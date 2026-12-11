@@ -69,6 +69,9 @@ struct MetalRoamUniforms {
     var footUV: SIMD2<Float>
     var spriteSizeUV: SIMD2<Float>
     var lightmapUV: SIMD2<Float>
+    var castShadowDirUV: SIMD2<Float>
+    var warmIrradiance: SIMD4<Float>
+    var coolIrradiance: SIMD4<Float>
     var daybedPatchWeight: Float
     var spriteWeight: Float
     var dogDepthM: Float
@@ -79,6 +82,12 @@ struct MetalRoamUniforms {
     var flipX: Float
     var isActive: Int32
     var skipDepthOcc: Float
+    var stridePhase: Float
+    var hasSpatialProbes: Int32
+    var supportElevationM: Float
+    var depthBiasM: Float
+    var padRoam0: Float
+    var padRoam1: Float
 }
 
 struct MetalStrokeCardInstance {
@@ -102,6 +111,7 @@ struct RendererTelemetry: Sendable {
     var astcSupported: Bool = false
     var usingBakedRoomTextures: Bool = false
     var activeRoomStyle: RoomStyleID = .enchantedStoneHearth
+    var activeSeason: HallSeasonMode = .winterYule
     var has3DRoaming: Bool = false
     var roamingZone: String = "daybed"
 }
@@ -130,9 +140,18 @@ final class MetalPortraitRenderer {
     private var oilDogAsleepPatchTex: (any MTLTexture)?
     // True 1:1 3D Winter Hall depth occlusion, oak floor reflection mask, spatial lightmap, and NavMesh roamer
     private var sceneDepth16Tex: (any MTLTexture)?
+    private var sceneBaseDepth16Tex: (any MTLTexture)?
+    private var sceneWinterDepth16Tex: (any MTLTexture)?
     private var sceneFloorMaskTex: (any MTLTexture)?
     private var sceneLightmapTex: (any MTLTexture)?
+    private var maskGlassOakVaultTex: (any MTLTexture)?
+    private var seasonWinterOverlayTex: (any MTLTexture)?
+    private var oilPlateHearthDuskTex: (any MTLTexture)?
+    private var oilPlateSummerDuskTex: (any MTLTexture)?
+    private let atmosphere = LivingHallAtmosphereController()
+    private var emitterBuffer: (any MTLBuffer)?
     private var roamer3D: WinterHall3DRoamer?
+    private var hasSpatialLightProbes: Bool = false
     private var roamingWalk1Tex: (any MTLTexture)?
     private var roamingWalk2Tex: (any MTLTexture)?
     private var roamingWalk3Tex: (any MTLTexture)?
@@ -184,6 +203,8 @@ final class MetalPortraitRenderer {
     private var lastDogPoseBucket: Int64 = -1
     private var lastDrawableSize: CGSize = .zero
     private var loadedOrientationIsPortrait: Bool? = nil
+    private var pendingAsyncLoadOrientation: Bool? = nil
+    private var asyncLoadGeneration: Int = 0
 
     var roomStyle: RoomStyleID = .candlelitWinterHall {
         didSet {
@@ -194,6 +215,8 @@ final class MetalPortraitRenderer {
             }
         }
     }
+
+    var seasonMode: HallSeasonMode = .autoCalendar
 
     /// Placeholder dot-cloud stress test is OFF by default so the room painting reads cleanly
     /// until the real sculpted spotted-dog mesh lands (toggleable in Phase 0A diagnostics).
@@ -277,7 +300,9 @@ final class MetalPortraitRenderer {
         layer.pixelFormat = .bgra8Unorm
         layer.framebufferOnly = true
         layer.isOpaque = true
-        layer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
+        layer.maximumDrawableCount = 2 // Saves 12 MiB unified RAM on A12 with tear-free 12-24 FPS pacing
+        // Tag sRGB until Tier 1 calibrated Rec.709->Display P3 matrix is baked so Cycles sRGB renders don't oversaturate.
+        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
     }
 
     func rebuildCaches() {
@@ -319,15 +344,31 @@ final class MetalPortraitRenderer {
             func loadOilStraightRGBA(_ name: String) -> (any MTLTexture)? {
                 guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: oilDir),
                       let img = UIImage(contentsOfFile: url.path)?.cgImage else { return nil }
-                return Self.uploadStraightSRGBTexture(device: device, cgImage: img)
+                return Self.uploadStraightSRGBTexture(device: device, commandQueue: commandQueue, cgImage: img, generateMipmaps: false)
             }
 
             oilPlateDayTex = loadOilRGB("plate_day")
             oilPlateDuskTex = loadOilRGB("plate_dusk")
             oilPlateNightTex = loadOilRGB("plate_night")
+            oilPlateHearthDuskTex = loadOilRGB("plate_dusk_hearth")
+            oilPlateSummerDuskTex = loadOilRGB("plate_dusk_summer")
             oilDogAwakePatchTex = loadOilStraightRGBA("dog_chair_patch")
             oilDogBlinkPatchTex = loadOilStraightRGBA("dog_chair_blink_patch") ?? loadOilStraightRGBA("dog_blink_patch")
             oilDogAsleepPatchTex = loadOilStraightRGBA("dog_asleep_patch")
+            seasonWinterOverlayTex = loadOilStraightRGBA("season_winter_yule_tree_overlay")
+
+            var linearMaskOpts = opts
+            linearMaskOpts[.SRGB] = false
+            if let maskURL = Bundle.main.url(forResource: "mask_glass_oak_vault", withExtension: "png", subdirectory: oilDir) {
+                maskGlassOakVaultTex = try? textureLoader.newTexture(URL: maskURL, options: linearMaskOpts)
+            } else {
+                maskGlassOakVaultTex = nil
+            }
+            if let emitURL = Bundle.main.url(forResource: "candle_emitters", withExtension: "json", subdirectory: oilDir) {
+                _ = atmosphere.load(from: emitURL)
+            } else {
+                atmosphere.clear()
+            }
 
             // Decode painted_manifest.json anchors for restrained fire/sunbeam/window atmosphere
             oilFireboxRect = SIMD4<Float>(0.375, 0.355, 0.075, 0.115)
@@ -356,25 +397,52 @@ final class MetalPortraitRenderer {
                 // Preserve roaming zone/route across Landscape <-> Portrait orientation switches!
                 let preservedNavState = (style == .candlelitWinterHall) ? roamer3D?.exportNavigationState() : nil
                 sceneDepth16Tex = nil
+                sceneBaseDepth16Tex = nil
+                sceneWinterDepth16Tex = nil
                 sceneFloorMaskTex = nil
                 sceneLightmapTex = nil
                 roamer3D = nil
-                if let sceneURL = Bundle.main.url(forResource: "winter_hall_scene", withExtension: "json", subdirectory: oilDir),
+                let sceneResource = Bundle.main.url(forResource: "base_scene", withExtension: "json", subdirectory: oilDir)
+                    ?? Bundle.main.url(forResource: "winter_hall_scene", withExtension: "json", subdirectory: oilDir)
+                let depthResource = Bundle.main.url(forResource: "winter_hall_depth16", withExtension: "png", subdirectory: oilDir)
+                let baseDepthResource = Bundle.main.url(forResource: "base_depth16", withExtension: "png", subdirectory: oilDir)
+                let winterDepthResource = Bundle.main.url(forResource: "season_winter_depth16", withExtension: "png", subdirectory: oilDir)
+                if let sceneURL = sceneResource,
                    let data = try? Data(contentsOf: sceneURL),
                    let meta = try? JSONDecoder().decode(Room3DSceneMetadata.self, from: data),
-                   let depthURL = Bundle.main.url(forResource: "winter_hall_depth16", withExtension: "png", subdirectory: oilDir),
-                   let depthTex = Self.uploadGrayscale16DepthTexture(device: device, url: depthURL) {
+                   let primaryDepthURL = winterDepthResource ?? depthResource ?? baseDepthResource,
+                   let primaryDepthTex = Self.uploadGrayscale16DepthTexture(device: device, url: primaryDepthURL) {
                     var linearOpts = opts
                     linearOpts[.SRGB] = false
-                    sceneDepth16Tex = depthTex
-                    if let floorURL = Bundle.main.url(forResource: "winter_hall_floor_mask", withExtension: "png", subdirectory: oilDir) {
+                    sceneWinterDepth16Tex = primaryDepthTex
+                    if let baseURL = baseDepthResource,
+                       let baseTex = Self.uploadGrayscale16DepthTexture(device: device, url: baseURL) {
+                        sceneBaseDepth16Tex = baseTex
+                    } else {
+                        sceneBaseDepth16Tex = primaryDepthTex
+                    }
+                    sceneDepth16Tex = primaryDepthTex
+                    if let floorURL = Bundle.main.url(forResource: "base_floor_mask", withExtension: "png", subdirectory: oilDir)
+                        ?? Bundle.main.url(forResource: "winter_hall_floor_mask", withExtension: "png", subdirectory: oilDir) {
                         sceneFloorMaskTex = try? textureLoader.newTexture(URL: floorURL, options: linearOpts)
                     }
                     if let lmURL = Bundle.main.url(forResource: "winter_hall_lightmap", withExtension: "png", subdirectory: oilDir) {
                         sceneLightmapTex = try? textureLoader.newTexture(URL: lmURL, options: opts)
                     }
-                    roamer3D = WinterHall3DRoamer(scene: meta, restoring: preservedNavState)
-                    print("[LookingGlass] Loaded 1:1 3D roaming scene '\(oilDir)': depth=\(depthTex.width)x\(depthTex.height) floorMask=\(sceneFloorMaskTex != nil) lightmap=\(sceneLightmapTex != nil) nodes=\(meta.walkableNavMesh.nodes.count)")
+                    var loadedProbes: SpatialLightProbeGrid? = nil
+                    if let probeURL = Bundle.main.url(forResource: "spatial_light_probes", withExtension: "json", subdirectory: oilDir),
+                       let probeData = try? Data(contentsOf: probeURL),
+                       let probes = try? JSONDecoder().decode(SpatialLightProbeGrid.self, from: probeData) {
+                        loadedProbes = probes
+                    }
+                    hasSpatialLightProbes = (loadedProbes != nil)
+                    roamer3D = WinterHall3DRoamer(
+                        scene: meta,
+                        lightProbes: loadedProbes,
+                        hasDaybedPatch: (oilDogAwakePatchTex != nil),
+                        restoring: preservedNavState
+                    )
+                    print("[LookingGlass] Loaded 1:1 3D roaming scene '\(oilDir)': depth=\(primaryDepthTex.width)x\(primaryDepthTex.height) baseDepth=\(sceneBaseDepth16Tex != nil) floorMask=\(sceneFloorMaskTex != nil) glassMask=\(maskGlassOakVaultTex != nil) probes=\(hasSpatialLightProbes) emitters=\(atmosphere.gpuEmitters.count) nodes=\(meta.walkableNavMesh.nodes.count)")
                 }
                 telemetry.has3DRoaming = (roamer3D != nil)
                 if roamer3D == nil {
@@ -393,8 +461,12 @@ final class MetalPortraitRenderer {
 
         usingOilPaintingMode = false
         oilPlateDayTex = nil; oilPlateDuskTex = nil; oilPlateNightTex = nil
+        oilPlateHearthDuskTex = nil; oilPlateSummerDuskTex = nil
         oilDogAwakePatchTex = nil; oilDogBlinkPatchTex = nil; oilDogAsleepPatchTex = nil
-        sceneDepth16Tex = nil; sceneFloorMaskTex = nil; sceneLightmapTex = nil; roamer3D = nil
+        sceneDepth16Tex = nil; sceneBaseDepth16Tex = nil; sceneWinterDepth16Tex = nil
+        sceneFloorMaskTex = nil; sceneLightmapTex = nil; maskGlassOakVaultTex = nil; seasonWinterOverlayTex = nil
+        atmosphere.clear()
+        roamer3D = nil
         telemetry.has3DRoaming = false
         telemetry.roamingZone = "static"
 
@@ -468,7 +540,7 @@ final class MetalPortraitRenderer {
                 for name in names {
                     guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: sub),
                           let img = UIImage(contentsOfFile: url.path)?.cgImage else { continue }
-                    if let tex = Self.uploadStraightSRGBTexture(device: device, cgImage: img) {
+                    if let tex = Self.uploadStraightSRGBTexture(device: device, commandQueue: commandQueue, cgImage: img, generateMipmaps: true) {
                         return tex
                     }
                 }
@@ -485,9 +557,30 @@ final class MetalPortraitRenderer {
         roamingWalk2Tex = loadPremultiplied(["spotted_walk_right_02"])
         roamingWalk3Tex = loadPremultiplied(["spotted_walk_right_03"])
         roamingSitWindowTex = loadPremultiplied(["spotted_sit_window"])
-        roamingRestSphinxTex = loadPremultiplied(["spotted_rest_sphinx", "spotted_hearth_sphinx_sprite"])
-        roamingRestAsleepTex = loadPremultiplied(["spotted_rest_asleep", "spotted_asleep_sprite"])
-        print("[LookingGlass] Loaded hero dog sprites: loaf=\(heroDogLoafTex != nil) walk=\(roamingWalk1Tex != nil && roamingWalk2Tex != nil && roamingWalk3Tex != nil) sitWin=\(roamingSitWindowTex != nil) sphinx=\(roamingRestSphinxTex != nil) asleep=\(roamingRestAsleepTex != nil)")
+        // Deduplicate shared resting poses instead of decoding identical PNGs twice into VRAM
+        roamingRestSphinxTex = heroDogSphinxTex ?? loadPremultiplied(["spotted_rest_sphinx", "spotted_hearth_sphinx_sprite"])
+        roamingRestAsleepTex = heroDogAsleepTex ?? loadPremultiplied(["spotted_rest_asleep", "spotted_asleep_sprite"])
+        print("[LookingGlass] Loaded mipmapped hero dog sprites: loaf=\(heroDogLoafTex != nil) walk=\(roamingWalk1Tex != nil && roamingWalk2Tex != nil && roamingWalk3Tex != nil) sitWin=\(roamingSitWindowTex != nil) sphinx=\(roamingRestSphinxTex != nil) asleep=\(roamingRestAsleepTex != nil)")
+    }
+
+    private func scheduleAsyncOrientationReload(for style: RoomStyleID, isPortrait: Bool) {
+        guard pendingAsyncLoadOrientation != isPortrait else { return }
+        pendingAsyncLoadOrientation = isPortrait
+        asyncLoadGeneration &+= 1
+        let gen = asyncLoadGeneration
+        let targetStyle = style
+        // Offload PNG/EXR orientation switch off the synchronous draw() path to prevent frame hitches on rotation.
+        Task.detached(priority: .userInitiated) { [weak self] in
+            // Yield off the current draw turn so the previous orientation presents cleanly before texture swap.
+            await Task.yield()
+            await MainActor.run { [weak self] in
+                guard let self, self.asyncLoadGeneration == gen else { return }
+                self.pendingAsyncLoadOrientation = nil
+                if self.loadedOrientationIsPortrait != isPortrait {
+                    self.loadBakedRoomTexturesIfAvailable(for: targetStyle, isPortrait: isPortrait)
+                }
+            }
+        }
     }
 
     func handleTapToRoam(normalizedX: Double, normalizedYBottomUp: Double) {
@@ -519,8 +612,10 @@ final class MetalPortraitRenderer {
         guard size.width >= 64, size.height >= 64 else { return }
 
         let isPortrait = size.height > size.width
-        if loadedOrientationIsPortrait != isPortrait {
+        if loadedOrientationIsPortrait == nil {
             loadBakedRoomTexturesIfAvailable(for: roomStyle, isPortrait: isPortrait)
+        } else if loadedOrientationIsPortrait != isPortrait {
+            scheduleAsyncOrientationReload(for: roomStyle, isPortrait: isPortrait)
         }
 
         guard let fallback = fallbackBlackTex,
@@ -598,6 +693,13 @@ final class MetalPortraitRenderer {
         case .candlelitWinterHall: 3
         }
 
+        // Exact 2000*pi (6283.1853s) wrap aligns with all 0.1 rad/s shader oscillators for C-infinity continuity
+        // and sub-millisecond Float32 precision over 24/7 operation; pad0 carries continuous galaxy spin angle.
+        let twoPiThousand = 2.0 * Double.pi * 1000.0
+        let wrappedTime = Float(elapsedSeconds.truncatingRemainder(dividingBy: twoPiThousand))
+        let galaxySpinRad = Float((elapsedSeconds * 0.028).truncatingRemainder(dividingBy: 2.0 * Double.pi))
+        let slowDriftPhase = Float(elapsedSeconds.truncatingRemainder(dividingBy: 1000.0))
+
         var uniforms = MetalRoomUniforms(
             resolution: SIMD2<Float>(Float(size.width), Float(size.height)),
             fireAnchorUV: fireAnchorUV,
@@ -613,7 +715,7 @@ final class MetalPortraitRenderer {
             windowRect: oilWindowRect,
             sunbeamDir: oilSunbeamDir,
             dogPoseBlend: smoothedSleepBlend,
-            timeSeconds: Float(elapsedSeconds.truncatingRemainder(dividingBy: 10_000.0)),
+            timeSeconds: wrappedTime,
             fireFlicker: flicker,
             windowSun: Float(snapshot.lighting.windowSun),
             exteriorSky: Float(snapshot.lighting.exteriorSky),
@@ -627,21 +729,53 @@ final class MetalPortraitRenderer {
             blackFloor: 0.012,
             roomStyle: styleIndex,
             owlVisibility: owlVis,
-            dogBreathPhase: Float(elapsedSeconds * breathRate),
+            dogBreathPhase: Float((elapsedSeconds * breathRate).truncatingRemainder(dividingBy: 2.0 * Double.pi)),
             dogAttention: firstDogAttention,
             dogBlinkAmount: blinkAmt,
             hasHeroDogSprite: activeDogTex != nil ? 1 : 0,
-            pad0: 0,
-            pad1: 0,
+            pad0: galaxySpinRad,
+            pad1: slowDriftPhase,
             pad2: 0
         )
 
-        // Fast 1-pass museum oil-painting path (zero drift, zero UV squish, + 1:1 3D roaming when present!)
-        if usingOilPaintingMode, let duskTex = oilPlateDuskTex {
+        // Fast 1-pass museum oil-painting path (zero drift, zero UV squish, + 1:1 3D roaming + Living Hall FX!)
+        if usingOilPaintingMode, let defaultDuskTex = oilPlateDuskTex {
+            let utcOffset = Int64(TimeZone.current.secondsFromGMT())
+            let resolvedSeason = seasonMode.resolvedSeason(at: snapshot.timestamp, utcOffsetSeconds: utcOffset)
+            let localSimDate = CivilDate(timestamp: snapshot.timestamp, utcOffsetSeconds: utcOffset)
+            let showYuleTree = seasonMode.isYuleTreeVisible(month: localSimDate.month, day: localSimDate.day)
+            telemetry.activeSeason = resolvedSeason
+
+            // Select permanent carved-stone-fireplace base when seasonal hearth plates are present!
+            let activeBaseDusk: any MTLTexture
+            let activeBaseDay: any MTLTexture
+            let activeBaseNight: any MTLTexture
+            if resolvedSeason == .summerGreen, let summerTex = oilPlateSummerDuskTex {
+                activeBaseDusk = summerTex
+                activeBaseDay = summerTex
+                activeBaseNight = summerTex
+            } else if let hearthTex = oilPlateHearthDuskTex {
+                activeBaseDusk = hearthTex
+                activeBaseDay = (resolvedSeason == .winterYule) ? (oilPlateDayTex ?? hearthTex) : hearthTex
+                activeBaseNight = (resolvedSeason == .winterYule) ? (oilPlateNightTex ?? hearthTex) : hearthTex
+            } else {
+                activeBaseDusk = defaultDuskTex
+                activeBaseDay = oilPlateDayTex ?? defaultDuskTex
+                activeBaseNight = oilPlateNightTex ?? defaultDuskTex
+            }
+
+            // Use cleared-corner depth map when the Yule tree is removed so dogs roam freely to the fireplace!
+            let activeDepthTex = showYuleTree
+                ? (sceneWinterDepth16Tex ?? sceneDepth16Tex)
+                : (sceneBaseDepth16Tex ?? sceneDepth16Tex)
+
             var roamUniforms = MetalRoamUniforms(
                 footUV: SIMD2<Float>(0.5, 0.35),
                 spriteSizeUV: SIMD2<Float>(0.18, 0.24),
                 lightmapUV: SIMD2<Float>(0.5, 0.5),
+                castShadowDirUV: SIMD2<Float>(-0.04, -0.015),
+                warmIrradiance: SIMD4<Float>(0.55, 0.34, 0.16, 0.45),
+                coolIrradiance: SIMD4<Float>(0.08, 0.12, 0.24, 0.65),
                 daybedPatchWeight: 1.0,
                 spriteWeight: 0.0,
                 dogDepthM: 5.0,
@@ -651,21 +785,32 @@ final class MetalPortraitRenderer {
                 poseCrossfade: 0.0,
                 flipX: 0.0,
                 isActive: 0,
-                skipDepthOcc: 0.0
+                skipDepthOcc: 0.0,
+                stridePhase: 0.0,
+                hasSpatialProbes: 0,
+                supportElevationM: 0.0,
+                depthBiasM: 0.0,
+                padRoam0: 0.0,
+                padRoam1: 0.0
             )
             var roamTexA: any MTLTexture = clearTex
             var roamTexB: any MTLTexture = clearTex
+            var projectedBreathUV: SIMD2<Float>? = nil
 
-            if let roamer = roamer3D, let depthTex = sceneDepth16Tex, roamingWalk1Tex != nil {
+            if let roamer = roamer3D, let depthTex = activeDepthTex, roamingWalk1Tex != nil {
                 let rState = roamer.update(
                     elapsedSeconds: elapsedSeconds,
                     isNightSleep: isSleeping,
                     drawableAspect: aspect
                 )
+                projectedBreathUV = roamer.projectedWindowBreathPaneUV()
                 roamUniforms = MetalRoamUniforms(
                     footUV: rState.footUV,
                     spriteSizeUV: rState.spriteSizeUV,
                     lightmapUV: rState.lightmapUV,
+                    castShadowDirUV: rState.castShadowDirUV,
+                    warmIrradiance: rState.warmIrradiance,
+                    coolIrradiance: rState.coolIrradiance,
                     daybedPatchWeight: rState.daybedPatchWeight,
                     spriteWeight: rState.spriteWeight,
                     dogDepthM: rState.axialDepthM,
@@ -675,7 +820,13 @@ final class MetalPortraitRenderer {
                     poseCrossfade: rState.poseCrossfade,
                     flipX: rState.flipX ? 1.0 : 0.0,
                     isActive: 1,
-                    skipDepthOcc: rState.skipDepthOcclusion ? 1.0 : 0.0
+                    skipDepthOcc: rState.skipDepthOcclusion ? 1.0 : 0.0,
+                    stridePhase: rState.stridePhase,
+                    hasSpatialProbes: hasSpatialLightProbes ? 1 : 0,
+                    supportElevationM: rState.supportElevationM,
+                    depthBiasM: rState.depthBiasM,
+                    padRoam0: 0.0,
+                    padRoam1: 0.0
                 )
                 roamTexA = textureForRoamingPose(rState.pose) ?? clearTex
                 roamTexB = textureForRoamingPose(rState.nextPose) ?? roamTexA
@@ -687,6 +838,31 @@ final class MetalPortraitRenderer {
                 telemetry.roamingZone = "static"
             }
 
+            var livingFX = atmosphere.update(
+                elapsedSeconds: elapsedSeconds,
+                snapshot: snapshot,
+                resolvedSeason: resolvedSeason,
+                isYuleTreeVisible: showYuleTree,
+                isPortrait: isPortrait,
+                roamingZone: telemetry.roamingZone,
+                projectedBreathPaneUV: projectedBreathUV,
+                hasGlassOakMask: maskGlassOakVaultTex != nil,
+                hasSeasonOverlay: seasonWinterOverlayTex != nil && oilPlateHearthDuskTex != nil
+            )
+
+            // Upload live calibrated candle emitter buffer (<= 56 * 32B = 1.8 KiB!)
+            let emitterBytes = max(1, atmosphere.gpuEmitters.count) * MemoryLayout<MetalCandleEmitterGPU>.stride
+            if emitterBuffer == nil || (emitterBuffer?.length ?? 0) < emitterBytes {
+                emitterBuffer = device.makeBuffer(length: max(emitterBytes, 64 * MemoryLayout<MetalCandleEmitterGPU>.stride), options: .storageModeShared)
+            }
+            if !atmosphere.gpuEmitters.isEmpty, let ePtr = emitterBuffer?.contents() {
+                atmosphere.gpuEmitters.withUnsafeBytes { raw in
+                    if let src = raw.baseAddress {
+                        ePtr.copyMemory(from: src, byteCount: raw.count)
+                    }
+                }
+            }
+
             let finalPass = MTLRenderPassDescriptor()
             finalPass.colorAttachments[0].texture = drawable.texture
             finalPass.colorAttachments[0].loadAction = .clear
@@ -694,26 +870,32 @@ final class MetalPortraitRenderer {
             finalPass.colorAttachments[0].storeAction = .store
             if let enc = cmdBuf.makeRenderCommandEncoder(descriptor: finalPass) {
                 enc.setRenderPipelineState(oilPaintingPipeline)
-                enc.setFragmentTexture(oilPlateDayTex ?? duskTex, index: 0)
-                enc.setFragmentTexture(duskTex, index: 1)
-                enc.setFragmentTexture(oilPlateNightTex ?? duskTex, index: 2)
+                enc.setFragmentTexture(activeBaseDay, index: 0)
+                enc.setFragmentTexture(activeBaseDusk, index: 1)
+                enc.setFragmentTexture(activeBaseNight, index: 2)
                 enc.setFragmentTexture(oilDogAwakePatchTex ?? clearTex, index: 3)
                 enc.setFragmentTexture(oilDogBlinkPatchTex ?? clearTex, index: 4)
                 enc.setFragmentTexture(oilDogAsleepPatchTex ?? clearTex, index: 5)
                 enc.setFragmentTexture(paperToothTex ?? fallback, index: 6)
-                enc.setFragmentTexture(sceneDepth16Tex ?? fallback, index: 7)
+                enc.setFragmentTexture(activeDepthTex ?? fallback, index: 7)
                 enc.setFragmentTexture(sceneFloorMaskTex ?? fallback, index: 8)
                 enc.setFragmentTexture(sceneLightmapTex ?? fallback, index: 9)
                 enc.setFragmentTexture(roamTexA, index: 10)
                 enc.setFragmentTexture(roamTexB, index: 11)
+                enc.setFragmentTexture(maskGlassOakVaultTex ?? fallback, index: 12)
+                enc.setFragmentTexture(seasonWinterOverlayTex ?? clearTex, index: 13)
                 enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
                 enc.setFragmentBytes(&roamUniforms, length: MemoryLayout<MetalRoamUniforms>.stride, index: 1)
+                enc.setFragmentBytes(&livingFX, length: MemoryLayout<MetalLivingHallFXUniforms>.stride, index: 2)
+                if let eBuf = emitterBuffer {
+                    enc.setFragmentBuffer(eBuf, offset: 0, index: 3)
+                }
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 enc.endEncoding()
             }
             if !hasLoggedFirstFrame {
                 hasLoggedFirstFrame = true
-                print("[LookingGlass] First OIL-PAINTING frame submitted: drawable=\(Int(size.width))x\(Int(size.height)) style=\(roomStyle.rawValue) 3dRoam=\(roamUniforms.isActive) blink=\(oilDogBlinkPatchTex != nil) asleep=\(oilDogAsleepPatchTex != nil) stride=\(MemoryLayout<MetalRoomUniforms>.stride) roamStride=\(MemoryLayout<MetalRoamUniforms>.stride)")
+                print("[LookingGlass] First LIVING-HALL frame submitted: drawable=\(Int(size.width))x\(Int(size.height)) season=\(resolvedSeason.rawValue) 3dRoam=\(roamUniforms.isActive) emitters=\(livingFX.emitterCount) glassMask=\(livingFX.hasGlassOakMask) seasonOverlay=\(livingFX.hasSeasonOverlay) fxStride=\(MemoryLayout<MetalLivingHallFXUniforms>.stride)")
             }
             cmdBuf.addCompletedHandler { [weak self] completed in
                 let gpuMs = (completed.gpuEndTime - completed.gpuStartTime) * 1000.0
@@ -935,7 +1117,12 @@ final class MetalPortraitRenderer {
         return tex
     }
 
-    private static func uploadStraightSRGBTexture(device: any MTLDevice, cgImage img: CGImage) -> (any MTLTexture)? {
+    private static func uploadStraightSRGBTexture(
+        device: any MTLDevice,
+        commandQueue: any MTLCommandQueue,
+        cgImage img: CGImage,
+        generateMipmaps: Bool = false
+    ) -> (any MTLTexture)? {
         let w = img.width
         let h = img.height
         guard w > 0, h > 0 else { return nil }
@@ -943,7 +1130,12 @@ final class MetalPortraitRenderer {
         var buf = [UInt8](repeating: 0, count: bytesPerRow * h)
         let cs = CGColorSpaceCreateDeviceRGB()
         let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: w, height: h, mipmapped: false)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm_srgb,
+            width: w,
+            height: h,
+            mipmapped: generateMipmaps
+        )
         desc.usage = .shaderRead
         guard let tex = device.makeTexture(descriptor: desc) else { return nil }
 
@@ -976,7 +1168,15 @@ final class MetalPortraitRenderer {
             tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: bytesPerRow)
             return true
         }
-        return ok ? tex : nil
+        guard ok else { return nil }
+        if generateMipmaps && tex.mipmapLevelCount > 1,
+           let cmdBuf = commandQueue.makeCommandBuffer(),
+           let blit = cmdBuf.makeBlitCommandEncoder() {
+            blit.generateMipmaps(for: tex)
+            blit.endEncoding()
+            cmdBuf.commit()
+        }
+        return tex
     }
 
     private static func make1x1Texture(device: any MTLDevice, rgba: [UInt8]) -> (any MTLTexture)? {

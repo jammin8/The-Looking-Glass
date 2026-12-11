@@ -296,4 +296,77 @@ struct PortraitCoreTests {
         #expect(restored.props == engine.props)
         #expect(restored.ledger == engine.ledger)
     }
+
+    @Test("Season calendar maps Jan 16–Feb 29 to winterYule and gates Yule tree to Dec 1–Jan 6")
+    func seasonCalendarBoundaries() {
+        let auto = HallSeasonMode.autoCalendar
+        #expect(auto.resolvedSeason(month: 12, day: 1) == .winterYule)
+        #expect(auto.resolvedSeason(month: 1, day: 15) == .winterYule)
+        #expect(auto.resolvedSeason(month: 1, day: 16) == .winterYule)
+        #expect(auto.resolvedSeason(month: 2, day: 28) == .winterYule)
+        #expect(auto.resolvedSeason(month: 2, day: 29) == .winterYule)
+        #expect(auto.resolvedSeason(month: 3, day: 1) == .springBlossom)
+        #expect(auto.resolvedSeason(month: 6, day: 1) == .summerGreen)
+        #expect(auto.resolvedSeason(month: 9, day: 1) == .autumnHarvest)
+
+        #expect(auto.isYuleTreeVisible(month: 12, day: 25) == true)
+        #expect(auto.isYuleTreeVisible(month: 1, day: 6) == true)
+        #expect(auto.isYuleTreeVisible(month: 1, day: 7) == false)
+        #expect(auto.isYuleTreeVisible(month: 2, day: 14) == false)
+
+        // Sim clock resolution matches CivilDate rather than wall Date()
+        let feb14 = PortraitTimestamp(unixSeconds: 1_771_027_200) // 2026-02-14 00:00:00 UTC
+        #expect(auto.resolvedSeason(at: feb14, utcOffsetSeconds: 0) == .winterYule)
+        #expect(auto.resolvedSeason(at: feb14, utcOffsetSeconds: 0, northernHemisphere: false) == .summerGreen)
+    }
+
+    @Test("In-place settings and DST updates preserve dogs, RNG, props, and rare-event ledger")
+    func inPlaceSettingsAndDSTPreserveState() {
+        let t0 = PortraitTimestamp(unixSeconds: 1_767_268_800)
+        var engine = WorldEngine(worldSeed: 4242, initialWallClock: t0)
+        for step in 1...25 {
+            engine.advance(wallClock: t0.adding(seconds: Int64(step * 60)), monotonicSeconds: Int64(step * 60))
+        }
+        let dogsBefore = engine.dogs
+        let rngBefore = engine.rng
+        let propsBefore = engine.props
+        let ledgerBefore = engine.ledger
+
+        // Simulate DST spring-forward (+1h) and night-dim toggle in place
+        let oldOffset = engine.almanac.location.utcOffsetSeconds
+        engine.updateUtcOffsetSeconds(oldOffset + 3600)
+        engine.updateNightDim(NightDimSchedule(
+            enabled: false,
+            startMinute: 0,
+            endMinute: 360,
+            nightBrightnessFloor: 0.08,
+            dayBrightnessTarget: 0.72
+        ))
+
+        #expect(engine.almanac.location.utcOffsetSeconds == oldOffset + 3600)
+        #expect(engine.almanac.nightDim.enabled == false)
+        #expect(engine.dogs == dogsBefore)
+        #expect(engine.rng == rngBefore)
+        #expect(engine.props == propsBefore)
+        #expect(engine.ledger == ledgerBefore)
+    }
+
+    @Test("LiveWeatherSnapshot decodes backward-compatibly with and without temperatureCelsius")
+    func liveWeatherTemperatureCompatibility() throws {
+        let legacyJSON = """
+        {"condition":"snow","intensity":0.8,"fetchedAt":{"unixSeconds":1767268800},"ttlSeconds":10800}
+        """
+        let decodedLegacy = try JSONDecoder().decode(LiveWeatherSnapshot.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.condition == .snow)
+        #expect(decodedLegacy.temperatureCelsius == nil)
+
+        let withTemp = LiveWeatherSnapshot(
+            condition: .snow,
+            intensity: 0.7,
+            fetchedAt: PortraitTimestamp(unixSeconds: 1_767_268_800),
+            temperatureCelsius: -2.5
+        )
+        let roundTripped = try JSONDecoder().decode(LiveWeatherSnapshot.self, from: JSONEncoder().encode(withTemp))
+        #expect(roundTripped.temperatureCelsius == -2.5)
+    }
 }

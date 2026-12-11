@@ -40,10 +40,15 @@ final class PortraitSessionController {
             UserDefaults.standard.set(orientationMode.rawValue, forKey: Self.orientationModeKey)
         }
     }
+    var selectedSeasonMode: HallSeasonMode {
+        didSet {
+            UserDefaults.standard.set(selectedSeasonMode.rawValue, forKey: Self.seasonModeKey)
+        }
+    }
     var nightDimEnabled: Bool {
         didSet {
             UserDefaults.standard.set(nightDimEnabled, forKey: Self.nightDimKey)
-            rebuildEngineWithCurrentSettings()
+            applySettingsInPlace()
         }
     }
     var hasCompletedOnboarding: Bool {
@@ -52,17 +57,19 @@ final class PortraitSessionController {
     }
     var giftModeArmed: Bool = false
 
-    private let memoryWatermarkMiB: Double = 360.0
+    private let memoryWatermarkMiB: Double = 220.0
     var onSoftRebuildRequested: (() -> Void)?
 
     private static let roomStyleKey = "lg_selected_room_style_v2"
     private static let orientationModeKey = "lg_orientation_mode"
+    private static let seasonModeKey = "lg_hall_season_mode_v1"
     private static let nightDimKey = "lg_night_dim_enabled"
     private static let onboardingDoneKey = "lg_onboarding_done"
     private static let sensorTierKey = "lg_sensor_tier"
 
     private var savedSensorTier: SensorPrivacyTier
-    private var wasInNightDim = false
+    private var savedPreLaunchBrightness: CGFloat?
+    private weak var activeScreen: UIScreen?
 
     init() {
         let defaults = UserDefaults.standard
@@ -70,6 +77,8 @@ final class PortraitSessionController {
         self.selectedRoomStyle = savedStyle ?? .candlelitWinterHall
         let savedOrient = defaults.string(forKey: Self.orientationModeKey).flatMap(FrameOrientationMode.init(rawValue:))
         self.orientationMode = savedOrient ?? .autoFollowDevice
+        let savedSeason = defaults.string(forKey: Self.seasonModeKey).flatMap(HallSeasonMode.init(rawValue:))
+        self.selectedSeasonMode = savedSeason ?? .autoCalendar
         self.nightDimEnabled = defaults.object(forKey: Self.nightDimKey) as? Bool ?? true
         let rawTier = defaults.object(forKey: Self.sensorTierKey) as? Int
         self.savedSensorTier = rawTier.flatMap(SensorPrivacyTier.init(rawValue:)) ?? .tier1AmbientAndKnock
@@ -128,9 +137,18 @@ final class PortraitSessionController {
                 self.engine.ingest(observation: obs, wallClock: now)
             }
         }
+
+        self.weatherService.onLocationUpdated = { [weak self] updatedLocation in
+            self?.engine.updateLocation(updatedLocation)
+        }
     }
 
     func start(screen: UIScreen?) {
+        activeScreen = screen
+        if savedPreLaunchBrightness == nil, let screen {
+            savedPreLaunchBrightness = screen.brightness
+        }
+        weatherService.refreshTimeZoneOffset()
         sensors.updateDeviceMetrics(screen: screen)
         sensors.setTier(savedSensorTier)
         saveCheckpoint()
@@ -138,7 +156,7 @@ final class PortraitSessionController {
     }
 
     func updateLocation(_ loc: CoarseLocation) {
-        rebuildEngineWithCurrentSettings()
+        engine.updateLocation(loc)
         refreshLiveWeatherAsync()
     }
 
@@ -164,9 +182,17 @@ final class PortraitSessionController {
 
     func handleWillResignOrBackground() {
         saveCheckpoint()
+        if let original = savedPreLaunchBrightness, let screen = activeScreen {
+            screen.brightness = original
+        }
     }
 
     func handleDidBecomeActive(screen: UIScreen?) {
+        if let screen {
+            activeScreen = screen
+            savedPreLaunchBrightness = screen.brightness
+        }
+        weatherService.refreshTimeZoneOffset()
         let now = realWallClock()
         engine.reconcileAfterResume(wallClock: now, monotonicSeconds: monotonicSecondsNow())
         sensors.updateDeviceMetrics(screen: screen)
@@ -217,17 +243,22 @@ final class PortraitSessionController {
             displayTimestampOverride: previewOverride
         )
 
+        // Drive physical screen brightness exclusively from the real wall clock at all hours,
+        // so the time-preview slider never mutates hardware backlight and daytime never sticks at 06:00.
         if nightDimEnabled, let screen {
-            if snap.lighting.isNightDimWindow {
-                wasInNightDim = true
-                let desired = CGFloat(snap.lighting.displayBrightness)
-                if abs(screen.brightness - desired) > 0.04 {
-                    screen.brightness = desired
-                }
-            } else if wasInNightDim || (!hasCheckedInitialBrightness && screen.brightness < 0.14) {
-                // Smoothly restore daytime brightness at 06:00 AM (or once at launch if stuck dim from overnight)
-                wasInNightDim = false
-                screen.brightness = CGFloat(snap.lighting.displayBrightness)
+            let realLighting: LightingWeights
+            if previewOverride == nil {
+                realLighting = snap.lighting
+            } else {
+                realLighting = engine.renderSnapshot(
+                    thermalLevel: thermal,
+                    isOnExternalPower: onPower,
+                    displayTimestampOverride: nil
+                ).lighting
+            }
+            let desired = CGFloat(realLighting.displayBrightness)
+            if !hasCheckedInitialBrightness || abs(screen.brightness - desired) > 0.03 {
+                screen.brightness = desired
             }
             hasCheckedInitialBrightness = true
         }
@@ -264,7 +295,7 @@ final class PortraitSessionController {
         try? store.save(state)
     }
 
-    private func rebuildEngineWithCurrentSettings() {
+    private func applySettingsInPlace() {
         let dimSched = NightDimSchedule(
             enabled: nightDimEnabled,
             startMinute: 0,
@@ -272,18 +303,10 @@ final class PortraitSessionController {
             nightBrightnessFloor: 0.08,
             dayBrightnessTarget: 0.72
         )
-        let currentLive = engine.liveWeather
-        var rebuilt = WorldEngine(
-            worldSeed: engine.worldSeed,
-            room: RoomDefinition.room(for: selectedRoomStyle).graph,
-            location: weatherService.lastKnownLocation,
-            nightDim: dimSched,
-            initialWallClock: realWallClock(),
-            initialMonotonicSeconds: monotonicSecondsNow(),
-            maxEnabledTier: sensors.telemetry.activeTier
-        )
-        rebuilt.setLiveWeather(currentLive)
-        self.engine = rebuilt
+        engine.updateNightDim(dimSched)
+        engine.updateLocation(weatherService.lastKnownLocation)
+        engine.updateRoomGraph(RoomDefinition.room(for: selectedRoomStyle).graph)
+        engine.setMaxSensorTier(sensors.telemetry.activeTier)
     }
 
     private func refreshLiveWeatherAsync() {

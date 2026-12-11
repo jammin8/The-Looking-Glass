@@ -5,6 +5,60 @@ public enum FrameOrientationMode: String, Sendable, Codable, Equatable, CaseIter
     case portrait3x4
 }
 
+/// Year-round seasonal redecoration states for the permanent 3D Gothic Hall.
+/// Taking the Winter Yule tree down reveals the permanent carved Gothic stone fireplace
+/// and opens the hearthside oak floorboards for roaming companions.
+public enum HallSeasonMode: String, Sendable, Codable, Equatable, CaseIterable {
+    case autoCalendar
+    case winterYule
+    case springBlossom
+    case summerGreen
+    case autumnHarvest
+
+    public func resolvedSeason(month: Int, day: Int, northernHemisphere: Bool = true) -> HallSeasonMode {
+        guard self == .autoCalendar else { return self }
+        if northernHemisphere {
+            if month == 12 || month == 1 || month == 2 {
+                return .winterYule
+            } else if (3...5).contains(month) {
+                return .springBlossom
+            } else if (6...8).contains(month) {
+                return .summerGreen
+            }
+            return .autumnHarvest
+        } else {
+            if (6...8).contains(month) {
+                return .winterYule
+            } else if (9...11).contains(month) {
+                return .springBlossom
+            } else if month == 12 || month == 1 || month == 2 {
+                return .summerGreen
+            }
+            return .autumnHarvest
+        }
+    }
+
+    public func resolvedSeason(
+        at timestamp: PortraitTimestamp,
+        utcOffsetSeconds: Int64 = 0,
+        northernHemisphere: Bool = true
+    ) -> HallSeasonMode {
+        guard self == .autoCalendar else { return self }
+        let localDate = CivilDate(timestamp: timestamp, utcOffsetSeconds: utcOffsetSeconds)
+        return resolvedSeason(month: localDate.month, day: localDate.day, northernHemisphere: northernHemisphere)
+    }
+
+    /// Yule evergreen tree is dressed Dec 1 through Jan 6 (Twelfth Night);
+    /// Jan 7 through Feb 29 stays in winter season with bare stone hearth dressing.
+    public func isYuleTreeVisible(month: Int, day: Int) -> Bool {
+        if self == .winterYule {
+            return true
+        }
+        guard self == .autoCalendar else { return false }
+        return month == 12 || (month == 1 && day <= 6)
+    }
+}
+
 /// Declarative room definition allowing the app to host multiple selectable storybook sanctuaries
 /// without duplicating dog rigs or motion assets.
 public enum RoomStyleID: String, Sendable, Codable, Equatable, CaseIterable {

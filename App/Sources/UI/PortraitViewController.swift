@@ -21,6 +21,7 @@ final class PortraitViewController: UIViewController {
     private var maintenancePanel: UIVisualEffectView?
     private var diagnosticsLabel: UILabel?
     private var roomControl: UISegmentedControl?
+    private var seasonControl: UISegmentedControl?
     private var orientationControl: UISegmentedControl?
     private var tierControl: UISegmentedControl?
     private var cardsControl: UISegmentedControl?
@@ -55,6 +56,7 @@ final class PortraitViewController: UIViewController {
         if let renderer = MetalPortraitRenderer() {
             renderer.configureLayer(canvasView.metalLayer)
             renderer.roomStyle = session.selectedRoomStyle
+            renderer.seasonMode = session.selectedSeasonMode
             self.renderer = renderer
             session.onSoftRebuildRequested = { [weak renderer] in
                 renderer?.rebuildCaches()
@@ -273,6 +275,11 @@ final class PortraitViewController: UIViewController {
         roomSeg.addTarget(self, action: #selector(onRoomChanged(_:)), for: .valueChanged)
         self.roomControl = roomSeg
 
+        let seasonSeg = UISegmentedControl(items: ["Auto", "Winter", "Spring", "Summer", "Autumn"])
+        seasonSeg.selectedSegmentIndex = HallSeasonMode.allCases.firstIndex(of: session.selectedSeasonMode) ?? 0
+        seasonSeg.addTarget(self, action: #selector(onSeasonChanged(_:)), for: .valueChanged)
+        self.seasonControl = seasonSeg
+
         let orientSeg = UISegmentedControl(items: ["Auto", "Landscape", "Portrait"])
         orientSeg.selectedSegmentIndex = {
             switch session.orientationMode {
@@ -317,7 +324,7 @@ final class PortraitViewController: UIViewController {
         closeBtn.setTitle("Return to Fullscreen Painting", for: .normal)
         closeBtn.addTarget(self, action: #selector(toggleMaintenanceOverlay), for: .touchUpInside)
 
-        for v: UIView in [header, info, roomSeg, orientSeg, tierSeg, cardsSeg, slider, onboardingBtn, roamBtn, previewBtn, closeBtn] {
+        for v: UIView in [header, info, roomSeg, seasonSeg, orientSeg, tierSeg, cardsSeg, slider, onboardingBtn, roamBtn, previewBtn, closeBtn] {
             stack.addArrangedSubview(v)
         }
 
@@ -342,6 +349,14 @@ final class PortraitViewController: UIViewController {
         let style = all[min(max(0, sender.selectedSegmentIndex), all.count - 1)]
         session.selectedRoomStyle = style
         renderer?.roomStyle = style
+        refreshDiagnosticsText()
+    }
+
+    @objc private func onSeasonChanged(_ sender: UISegmentedControl) {
+        let all = HallSeasonMode.allCases
+        let mode = all[min(max(0, sender.selectedSegmentIndex), all.count - 1)]
+        session.selectedSeasonMode = mode
+        renderer?.seasonMode = mode
         refreshDiagnosticsText()
     }
 
@@ -402,7 +417,7 @@ final class PortraitViewController: UIViewController {
         guard let renderer else { return }
         let diag = session.makeDiagnostics(rendererTelemetry: renderer.telemetry)
         let evText = diag.sensor.lastBrightnessValueEV.map { String(format: "%.2f EV", $0) } ?? "n/a"
-        let renderMode = diag.renderer.has3DRoaming ? "1:1 3D Oil Hall (\(diag.renderer.roamingZone))" : (diag.renderer.usingBakedRoomTextures ? "Oil Painting 2K" : "Procedural Fallback")
+        let renderMode = diag.renderer.has3DRoaming ? "1:1 3D Hall (\(diag.renderer.roamingZone), \(diag.renderer.activeSeason.rawValue))" : (diag.renderer.usingBakedRoomTextures ? "Oil Painting 2K" : "Procedural Fallback")
         diagnosticsLabel?.text = """
         Canvas: \(Int(diag.renderer.drawableSize.width))x\(Int(diag.renderer.drawableSize.height)) (P3) | Mode: \(renderMode)
         Frame: CPU \(String(format: "%.2f", diag.renderer.rollingFrameMs))ms | GPU \(String(format: "%.2f", diag.renderer.rollingGPUMs))ms | Target: \(diag.renderer.targetFPS) FPS | Cards: \(diag.renderer.activeCardCount)

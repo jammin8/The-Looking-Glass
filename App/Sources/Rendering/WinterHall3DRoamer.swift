@@ -48,6 +48,77 @@ struct Room3DSceneMetadata: Decodable, Sendable {
     }
 }
 
+/// Compact 16x16 floor spatial irradiance & dominant-light probe grid baked from real 3D physical emitters.
+struct SpatialLightProbeGrid: Decodable, Sendable {
+    struct Probe: Decodable, Sendable {
+        let warm: [Float]
+        let cool: [Float]
+        let domDirXY: [Float]
+        let fireWeight: Float
+    }
+
+    let gridSize: Int
+    let boundsXY: [Float]
+    let probes: [Probe]
+
+    struct Sample: Sendable {
+        var warm: SIMD3<Float>
+        var cool: SIMD3<Float>
+        var domDirXY: SIMD2<Float>
+        var fireWeight: Float
+    }
+
+    func sample(x: Float, y: Float) -> Sample {
+        guard gridSize >= 2, boundsXY.count == 4, probes.count == gridSize * gridSize else {
+            return Sample(
+                warm: SIMD3<Float>(0.55, 0.34, 0.16),
+                cool: SIMD3<Float>(0.08, 0.12, 0.24),
+                domDirXY: SIMD2<Float>(0.707, 0.707),
+                fireWeight: 0.45
+            )
+        }
+        let u = max(0.0, min(1.0, (x - boundsXY[0]) / max(0.01, boundsXY[1] - boundsXY[0])))
+        let v = max(0.0, min(1.0, (y - boundsXY[2]) / max(0.01, boundsXY[3] - boundsXY[2])))
+        let gx = u * Float(gridSize - 1)
+        let gy = v * Float(gridSize - 1)
+        let x0 = Int(floor(gx))
+        let y0 = Int(floor(gy))
+        let x1 = min(gridSize - 1, x0 + 1)
+        let y1 = min(gridSize - 1, y0 + 1)
+        let fx = gx - Float(x0)
+        let fy = gy - Float(y0)
+
+        func at(_ ix: Int, _ iy: Int) -> Sample {
+            let p = probes[iy * gridSize + ix]
+            let w = p.warm.count >= 3 ? SIMD3<Float>(p.warm[0], p.warm[1], p.warm[2]) : SIMD3<Float>(0.5, 0.3, 0.15)
+            let c = p.cool.count >= 3 ? SIMD3<Float>(p.cool[0], p.cool[1], p.cool[2]) : SIMD3<Float>(0.06, 0.1, 0.2)
+            let d = p.domDirXY.count >= 2 ? SIMD2<Float>(p.domDirXY[0], p.domDirXY[1]) : SIMD2<Float>(0.707, 0.707)
+            return Sample(warm: w, cool: c, domDirXY: d, fireWeight: p.fireWeight)
+        }
+
+        let s00 = at(x0, y0)
+        let s10 = at(x1, y0)
+        let s01 = at(x0, y1)
+        let s11 = at(x1, y1)
+
+        func bilerp(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ d: SIMD3<Float>) -> SIMD3<Float> {
+            let ab = simd_mix(a, b, SIMD3<Float>(repeating: fx))
+            let cd = simd_mix(c, d, SIMD3<Float>(repeating: fx))
+            return simd_mix(ab, cd, SIMD3<Float>(repeating: fy))
+        }
+        let warm = bilerp(s00.warm, s10.warm, s01.warm, s11.warm)
+        let cool = bilerp(s00.cool, s10.cool, s01.cool, s11.cool)
+        let d0 = simd_mix(s00.domDirXY, s10.domDirXY, SIMD2<Float>(repeating: fx))
+        let d1 = simd_mix(s01.domDirXY, s11.domDirXY, SIMD2<Float>(repeating: fx))
+        let domRaw = simd_mix(d0, d1, SIMD2<Float>(repeating: fy))
+        let domLen = simd_length(domRaw)
+        let domDir = domLen > 1e-4 ? (domRaw / domLen) : SIMD2<Float>(0.707, 0.707)
+        let f0 = s00.fireWeight * (1 - fx) + s10.fireWeight * fx
+        let f1 = s01.fireWeight * (1 - fx) + s11.fireWeight * fx
+        return Sample(warm: warm, cool: cool, domDirXY: domDir, fireWeight: f0 * (1 - fy) + f1 * fy)
+    }
+}
+
 enum RoamingDogPose: Int, Sendable {
     case walk1 = 0
     case walk2 = 1
@@ -69,8 +140,12 @@ struct RoamingDogRenderState: Sendable {
     var spriteSizeUV: SIMD2<Float> = SIMD2<Float>(0.18, 0.24)
     /// Positive axial camera distance in meters (matches `winter_hall_depth16.png`).
     var axialDepthM: Float = 5.0
-    /// Height above floor in meters (>0 during daybed hop).
+    /// Height above floor in meters (>0 during daybed hop or on elevated chaise).
     var elevationM: Float = 0.0
+    /// Support-surface height in meters (0.0 on floor, ~0.50 on daybed) so contact shadows stay grounded on elevated furniture!
+    var supportElevationM: Float = 0.0
+    /// Targeted foreground-rim depth bias (meters) replacing blanket depth-occlusion disable on chaise.
+    var depthBiasM: Float = 0.0
     /// Normalized floor lightmap UV (top-left PNG convention, row 0 = maxY).
     var lightmapUV: SIMD2<Float> = SIMD2<Float>(0.5, 0.5)
     /// Active sprite pose & optional crossfade target.
@@ -81,6 +156,16 @@ struct RoamingDogRenderState: Sendable {
     var flipX: Bool = false
     /// True during daybed hop-off/hop-on so daybed front bolster never clips the leaping dog in half.
     var skipDepthOcclusion: Bool = false
+    /// Screen-space directional cast shadow vector pointing away from dominant local physical light (hearth/window).
+    var castShadowDirUV: SIMD2<Float> = SIMD2<Float>(-0.04, -0.015)
+    /// Local physical warm irradiance RGB + w=hearth fire flicker coupling weight (0..1).
+    var warmIrradiance: SIMD4<Float> = SIMD4<Float>(0.55, 0.34, 0.16, 0.45)
+    /// Local physical cool moonlight irradiance RGB + w=horizontal rim light direction (-1 left, +1 right).
+    var coolIrradiance: SIMD4<Float> = SIMD4<Float>(0.08, 0.12, 0.24, 0.65)
+    /// Continuous 0..1 gait stride phase for subtle per-paw contact shadow modulation (0 when settled).
+    var stridePhase: Float = 0.0
+    /// True physical camera elevation angle (radians) looking down at the dog from the chamber lens.
+    var elevationAngleRad: Float = 0.20
     /// Current named zone for diagnostics.
     var currentZone: String = "daybed"
 }
@@ -104,6 +189,8 @@ struct RoamerNavigationState: Sendable {
 @MainActor
 final class WinterHall3DRoamer {
     private let scene: Room3DSceneMetadata
+    private let lightProbes: SpatialLightProbeGrid?
+    private let hasDaybedPatch: Bool
     private let viewMat: simd_float4x4
     private let viewProjMat: simd_float4x4
     private let invViewProjMat: simd_float4x4
@@ -130,17 +217,21 @@ final class WinterHall3DRoamer {
     private var restPoseBlend: Float = 1.0
     private var visitCounter: Int = 0
 
-    // Canonical roaming zones in pleasing visual order for natural variety
+    // Canonical resting zones (corridor nodes are pass-through only so the dog never freezes mid-stride in the hall!)
     private let preferredZones: [String] = [
+        "hearth_apron",
         "window_seat",
         "persian_rug",
         "tree_base",
-        "corridor_arch",
         "daybed"
     ]
+    private let passThroughNodes: Set<String> = ["corridor_arch", "corridor_crossing"]
+    private var flipDeadbandAccumX: Float = 0.0
 
-    init(scene: Room3DSceneMetadata, restoring state: RoamerNavigationState? = nil) {
+    init(scene: Room3DSceneMetadata, lightProbes: SpatialLightProbeGrid? = nil, hasDaybedPatch: Bool = true, restoring state: RoamerNavigationState? = nil) {
         self.scene = scene
+        self.lightProbes = lightProbes
+        self.hasDaybedPatch = hasDaybedPatch
         self.viewMat = scene.simdViewMatrix
         self.viewProjMat = scene.simdViewProjectionMatrix
         self.invViewProjMat = scene.simdViewProjectionMatrix.inverse
@@ -218,6 +309,14 @@ final class WinterHall3DRoamer {
     }
 
     var sceneMetadata: Room3DSceneMetadata { scene }
+
+    /// Projects the dog's window-seat nose height (~0.92 m) onto the cold leaded Gothic glass in Metal UV space.
+    func projectedWindowBreathPaneUV() -> SIMD2<Float>? {
+        guard let ws = nodes["window_seat"] else { return nil }
+        // Offset ~0.55 m northwest toward the leaded glass plane at seated nose elevation
+        let noseWorld = SIMD3<Float>(ws.x - 0.38, ws.y + 0.38, ws.z + 0.92)
+        return projectWorldToUV(noseWorld)
+    }
 
     /// Commands the dog to roam to the nearest reachable 3D zone to a tapped screen UV (bottom-left 0..1).
     func commandRoamToTap(normalizedUV: SIMD2<Float>) {
@@ -332,18 +431,36 @@ final class WinterHall3DRoamer {
             }
 
             let newUV = projectWorldToUV(worldPos)
-            let dx = newUV.x - prevUV.x
-            if abs(dx) > 0.00025 {
-                facingRight = (dx > 0)
+            // Apply ±0.15 m world-X hysteresis deadband before flipping direction during transit
+            // so walking along the corridor view axis never flickers left/right!
+            let worldDx = segmentEndPos.x - segmentStartPos.x
+            if abs(worldDx) > 0.15 {
+                let desiredRight = (newUV.x - prevUV.x) > 0
+                if abs(newUV.x - prevUV.x) > 0.0006 {
+                    flipDeadbandAccumX += (desiredRight ? 1.0 : -1.0) * stepDist
+                    if flipDeadbandAccumX > 0.15 {
+                        facingRight = true
+                        flipDeadbandAccumX = 0.0
+                    } else if flipDeadbandAccumX < -0.15 {
+                        facingRight = false
+                        flipDeadbandAccumX = 0.0
+                    }
+                }
             }
 
             if segmentProgress >= 1.0 {
                 currentNode = segmentEndNode
                 worldPos = segmentEndPos
                 if !advanceToNextSegmentIfQueued() {
-                    // Calmly settle at this destination for 26–52 seconds before next leisurely stroll
-                    let baseDwell: Double = isNightSleep ? 65.0 : (currentNode == "corridor_arch" ? 10.0 : 32.0)
-                    dwellRemainingSeconds = baseDwell + Double((visitCounter * 7) % 18)
+                    if passThroughNodes.contains(currentNode) {
+                        // Corridor nodes are strictly pass-through: never freeze mid-stride as a statue!
+                        dwellRemainingSeconds = 0.0
+                        triggerNextRoamNow()
+                    } else {
+                        // Calmly settle at this destination for 26–52 seconds before next leisurely stroll
+                        let baseDwell: Double = isNightSleep ? 65.0 : 32.0
+                        dwellRemainingSeconds = baseDwell + Double((visitCounter * 7) % 18)
+                    }
                 }
             }
         } else {
@@ -363,8 +480,8 @@ final class WinterHall3DRoamer {
         }
 
         // Sequential non-overlapping transition between curled daybed oil patch and 3D roaming sprite
-        // (eliminates double-dog ghosting: daybed patch fades cleanly out BEFORE walk sprite fades in!)
-        let settledOnDaybed = (!isMoving && currentNode == "daybed")
+        // (eliminates double-dog ghosting; when no baked daybed patch exists yet, keep 3D sprite visible on chaise!)
+        let settledOnDaybed = (!isMoving && currentNode == "daybed" && hasDaybedPatch)
         let targetDaybed: Float = settledOnDaybed ? 1.0 : 0.0
         let fadeSpeed = Float(dt) * 4.5
         if daybedBlend < targetDaybed {
@@ -372,8 +489,8 @@ final class WinterHall3DRoamer {
         } else {
             daybedBlend = max(targetDaybed, daybedBlend - fadeSpeed)
         }
-        let patchAlpha = max(0.0, min(1.0, (daybedBlend - 0.5) * 2.0))
-        let spriteAlpha = max(0.0, min(1.0, (0.5 - daybedBlend) * 2.0))
+        let patchAlpha: Float = hasDaybedPatch ? max(0.0, min(1.0, (daybedBlend - 0.5) * 2.0)) : 0.0
+        let spriteAlpha: Float = hasDaybedPatch ? max(0.0, min(1.0, (0.5 - daybedBlend) * 2.0)) : 1.0
 
         let targetRest: Float = isMoving ? 0.0 : 1.0
         if restPoseBlend < targetRest {
@@ -389,16 +506,15 @@ final class WinterHall3DRoamer {
         let walkPose = walkFrames[gaitStep]
 
         let settledPose: RoamingDogPose
-        var poseFlipX = !facingRight
+        // Never mirror asymmetric coat markings while resting at a node!
+        var poseFlipX = false
         switch currentNode {
         case "window_seat":
             settledPose = .sitWindow
-            poseFlipX = false // `spotted_sit_window` natively faces left toward the snowy Gothic window!
-        case "persian_rug", "tree_base":
+        case "daybed", "persian_rug", "hearth_apron", "tree_base":
             settledPose = isNightSleep ? .restAsleep : .restSphinx
-            poseFlipX = (currentNode == "tree_base")
         default:
-            settledPose = .walk2
+            settledPose = isNightSleep ? .restAsleep : .restSphinx
         }
 
         let activePose: RoamingDogPose
@@ -428,7 +544,7 @@ final class WinterHall3DRoamer {
             spriteWorldHeightM = 1.02
         }
         let topUV = projectWorldToUV(SIMD3<Float>(worldPos.x, worldPos.y, worldPos.z + spriteWorldHeightM))
-        let heightUV = max(0.035, min(0.85, topUV.y - footUV.y))
+        let heightUV = max(0.012, min(0.85, topUV.y - footUV.y))
         let widthUV = heightUV / max(0.5, drawableAspect)
 
         // Exact axial camera depth matching `winter_hall_depth16.png` (`-camZ`)
@@ -441,6 +557,46 @@ final class WinterHall3DRoamer {
         let lmV = max(0.0, min(1.0, (fb.w - worldPos.y) / max(0.01, fb.w - fb.z)))
 
         let isHoppingDaybed = segmentIsJump && (segmentProgress < 1.0)
+        // Use targeted chaise-rim depth bias (0.34 m) instead of blanket occlusion disable so foreground throw/bolsters
+        // still interact cleanly while the dog never slices through the chaise seat!
+        let isSettledOnDaybed = (!isMoving && currentNode == "daybed")
+        let skipDaybedSelfOcc = isHoppingDaybed
+        let chaiseDepthBiasM: Float = (!hasDaybedPatch && isSettledOnDaybed) ? 0.34 : 0.0
+        let supportSurfaceZ: Float = isHoppingDaybed
+            ? min(segmentStartPos.z, segmentEndPos.z)
+            : (nodes[currentNode]?.z ?? 0.0)
+
+        // Sample physical 3D spatial light field & project exact directional cast shadow away from dominant light!
+        let probe = lightProbes?.sample(x: worldPos.x, y: worldPos.y) ?? SpatialLightProbeGrid.Sample(
+            warm: SIMD3<Float>(0.55, 0.34, 0.16),
+            cool: SIMD3<Float>(0.08, 0.12, 0.24),
+            domDirXY: SIMD2<Float>(0.707, 0.707),
+            fireWeight: 0.45
+        )
+        let shadowTipWorld = SIMD3<Float>(
+            worldPos.x - probe.domDirXY.x * 0.72,
+            worldPos.y - probe.domDirXY.y * 0.72,
+            worldPos.z
+        )
+        let shadowTipUV = projectWorldToUV(shadowTipWorld)
+        let rawCastDir = shadowTipUV - footUV
+        let castLen = simd_length(rawCastDir)
+        let clampedCastDir = castLen > 0.16 ? (rawCastDir * (0.16 / castLen)) : rawCastDir
+
+        let lightSideWorld = SIMD3<Float>(
+            worldPos.x + probe.domDirXY.x * 0.60,
+            worldPos.y + probe.domDirXY.y * 0.60,
+            worldPos.z + 0.35
+        )
+        let lightSideUV = projectWorldToUV(lightSideWorld)
+        let rimSign = max(-1.0, min(1.0, (lightSideUV.x - footUV.x) * 14.0))
+
+        let camPos = scene.cameraPosition.count >= 3
+            ? SIMD3<Float>(scene.cameraPosition[0], scene.cameraPosition[1], scene.cameraPosition[2])
+            : SIMD3<Float>(-0.55, -4.95, 1.32)
+        let horizDist = max(0.4, simd_distance(SIMD2<Float>(camPos.x, camPos.y), SIMD2<Float>(worldPos.x, worldPos.y)))
+        let elevAngle = atan2(max(0.0, camPos.z - (worldPos.z + 0.28)), horizDist)
+        let stridePhase: Float = isMoving && !isHoppingDaybed ? (walkDistanceM / strideLengthM).truncatingRemainder(dividingBy: 1.0) : 0.0
 
         return RoamingDogRenderState(
             isActive: true,
@@ -450,12 +606,19 @@ final class WinterHall3DRoamer {
             spriteSizeUV: SIMD2<Float>(widthUV, heightUV),
             axialDepthM: axialDepth,
             elevationM: max(0.0, worldPos.z),
+            supportElevationM: max(0.0, supportSurfaceZ),
+            depthBiasM: chaiseDepthBiasM,
             lightmapUV: SIMD2<Float>(lmU, lmV),
             pose: activePose,
             nextPose: nextPose,
             poseCrossfade: poseCrossfade,
             flipX: poseFlipX,
-            skipDepthOcclusion: isHoppingDaybed,
+            skipDepthOcclusion: skipDaybedSelfOcc,
+            castShadowDirUV: clampedCastDir,
+            warmIrradiance: SIMD4<Float>(probe.warm.x, probe.warm.y, probe.warm.z, probe.fireWeight),
+            coolIrradiance: SIMD4<Float>(probe.cool.x, probe.cool.y, probe.cool.z, rimSign),
+            stridePhase: stridePhase,
+            elevationAngleRad: elevAngle,
             currentZone: currentNode
         )
     }
