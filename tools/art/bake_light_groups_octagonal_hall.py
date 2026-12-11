@@ -1,26 +1,4 @@
 #!/usr/bin/env python3
-"""
-Tier 1A: 5-Group Linear Cycles EXR Baker & 24 fps Mantaflow Fire Flipbook for Apple A12.
-
-Run headless inside Blender 5.3+:
-  blender --background delivery.blend --python tools/art/bake_light_groups_octagonal_hall.py -- \
-      --out-root /tmp/octagonal-palace-3d/light-groups --samples 96
-
-Outputs per orientation (`portrait` 1536x2048, `landscape` 2048x1536):
-  - `lg_sky.png`     (exposure-normalized 8-bit sRGB, ready for ASTC 4x4 sRGB)
-  - `lg_key.png`     (shared sun/moon directional window key)
-  - `lg_hearth.png`  (Mantaflow firebox & hearth illumination)
-  - `lg_candles.png` (106 beeswax candles + lanterns + sconces)
-  - `lg_yule.png`    (seasonal Yule tree tapers & shimmer)
-  - `light_groups_manifest.json` (per-layer exposure scalars, Rec.709->Display P3 3x3 matrix,
-     IPS LCD night toe calibration, and beauty reconstruction RMSE)
-
-With `--fire-flipbook`, also bakes a 64-frame (8x8 atlas of 256x256 tiles = 2048x2048),
-24 fps emission-only firebox crop flipbook (`hearth_fire_flipbook.png`) plus
-`hearth_fire_luminance.json` (64 normalized per-frame mean luminance scalars so runtime
-hearth light-group gain is 100% phase-locked to visible flame motion!).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -28,12 +6,14 @@ import json
 import math
 import struct
 import sys
+import tempfile
+import time
 import zlib
+from contextlib import nullcontext
 from pathlib import Path
 
 LIGHT_GROUPS = ("sky", "key", "hearth", "candles", "yule")
-
-# Exact linear Rec.709 (sRGB primaries) -> Display P3 3x3 chromaticity matrix (row-major)
+DIMENSIONS = {"portrait": (1536, 2048), "landscape": (2048, 1536)}
 REC709_TO_DISPLAY_P3_3X3 = [
     [0.822462, 0.177538, 0.000000],
     [0.033194, 0.966806, 0.000000],
@@ -43,356 +23,469 @@ REC709_TO_DISPLAY_P3_3X3 = [
 
 def parse_args():
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser(description="Bake 5-group linear Cycles passes and 24 fps fire flipbook.")
-    p.add_argument("--out-root", type=Path, required=True)
-    p.add_argument("--samples", type=int, default=96)
-    p.add_argument("--orientations", nargs="+", default=["portrait", "landscape"], choices=["portrait", "landscape"])
-    p.add_argument("--fire-flipbook", action="store_true", help="Also render 64-frame 24fps Mantaflow fire atlas")
-    p.add_argument("--fire-frames", type=int, default=64)
-    p.add_argument("--validate-compositing", action="store_true", default=True)
-    return p.parse_args(argv)
+    parser = argparse.ArgumentParser(description="Bake five linear Cycles light groups and an optional fire atlas.")
+    parser.add_argument("--out-root", type=Path, required=True)
+    parser.add_argument("--samples", type=int, default=72)
+    parser.add_argument("--orientations", nargs="+", default=list(DIMENSIONS), choices=DIMENSIONS)
+    parser.add_argument("--validate-compositing", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--fire-flipbook", action="store_true")
+    parser.add_argument("--fire-only", action="store_true")
+    parser.add_argument("--room-pack", type=Path)
+    parser.add_argument("--exr-root", type=Path)
+    parser.add_argument("--encode-exrs", action="store_true")
+    parser.add_argument("--calibration", type=Path)
+    args = parser.parse_args(argv)
+    if args.samples < 1:
+        parser.error("--samples must be positive")
+    if (args.fire_flipbook or args.fire_only) and args.room_pack is None:
+        parser.error("--fire-flipbook requires --room-pack for the firebox bounds")
+    if args.encode_exrs and args.exr_root is None:
+        parser.error("--encode-exrs requires --exr-root")
+    return args
 
 
-def write_clean_rgb_png(path: Path, rgb_u8) -> None:
-    """Write a metadata-free 8-bit RGB PNG (zero tEXt/eXIf/iTXt chunks)."""
-    h, w, c = rgb_u8.shape
-    assert c == 3
-    raw = bytearray()
-    for y in range(h):
-        raw.append(0)
-        raw.extend(rgb_u8[y].tobytes())
-    compressed = zlib.compress(bytes(raw), level=6)
+def write_clean_rgb_png(path, rgb):
+    height, width, channels = rgb.shape
+    assert channels == 3
+    raw = b"".join(b"\x00" + row.tobytes() for row in rgb)
 
-    def chunk(ctype: bytes, data: bytes) -> bytes:
-        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
-        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
-    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
-    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", compressed) + chunk(b"IEND", b"")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(png)
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
 
 
-def linear_to_srgb(arr):
+def linear_to_srgb(linear):
     import numpy as np
 
-    a = np.clip(arr, 0.0, 1.0)
-    return np.where(a <= 0.0031308, a * 12.92, 1.055 * np.power(np.maximum(a, 1e-8), 1.0 / 2.4) - 0.055)
+    linear = np.clip(linear, 0.0, 1.0)
+    return np.where(linear <= 0.0031308, linear * 12.92, 1.055 * linear ** (1.0 / 2.4) - 0.055)
 
 
-def srgb_to_linear(arr):
+def srgb_to_linear(srgb):
     import numpy as np
 
-    a = np.clip(arr, 0.0, 1.0)
-    return np.where(a <= 0.04045, a / 12.92, np.power((a + 0.055) / 1.055, 2.4))
+    return np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
 
 
-def pack_linear_layer_to_srgb_u8(linear_rgb):
-    """Normalize a linear float32 HDR layer by its p99.9 exposure scalar into lossless 8-bit sRGB."""
+def pack_linear_layer_to_srgb_u8(linear):
     import numpy as np
 
-    pos = np.maximum(linear_rgb, 0.0)
-    max_ch = np.max(pos, axis=-1)
-    nonzero = max_ch[max_ch > 1e-6]
-    if nonzero.size == 0:
-        scale = 1.0
-    else:
-        p999 = float(np.percentile(nonzero, 99.9))
-        peak = float(np.max(nonzero))
-        scale = max(1e-4, min(peak, max(p999 * 1.15, 0.05)))
-    norm = np.clip(pos / scale, 0.0, 1.0)
-    srgb = linear_to_srgb(norm)
-    u8 = np.clip(np.round(srgb * 255.0), 0, 255).astype(np.uint8)
-    return u8, scale
+    if not np.isfinite(linear).all():
+        raise ValueError("Non-finite values in linear light layer")
+    peak = float(np.max(linear))
+    if peak <= 1e-6:
+        raise ValueError("Empty linear light layer")
+    nonzero = np.max(linear, axis=-1)
+    nonzero = nonzero[nonzero > 1e-6]
+    scale = round(min(peak, max(12.0, float(np.percentile(nonzero, 99.99)) * 1.15)), 6)
+    return np.rint(linear_to_srgb(linear / scale) * 255.0).astype(np.uint8), scale
 
 
-def classify_object_light_group(obj) -> str:
-    """Map every physical light, emissive flame, and VDB fire object to its exact Round 2 light group."""
-    src = str(obj.get("source", "")).lower()
-    name = obj.name.lower()
-
-    if src == "exterior moon" or "moon" in name or "sun" in name:
+def classify_object_light_group(obj):
+    source = obj.get("source")
+    if source == "exterior moon":
         return "key"
-    if src == "hearth vdb" or "hearth" in name or "fire" in name or "vdb" in name or "ember" in name:
+    if source == "hearth VDB" or obj.type == "VOLUME":
         return "hearth"
-    if src == "yule" or "yule" in name or "tree" in name or "star" in name:
+    if source == "yule" or any(collection.name == "Season_WinterYule" for collection in obj.users_collection):
         return "yule"
-    if obj.type == "LIGHT" or any(tok in name for tok in ("candle", "flame", "wick", "lantern", "sconce", "corona")):
-        return "candles"
+    if obj.type == "MESH" and any(slot.material and slot.material.name in {"charcoal", "ember", "hot"} for slot in obj.material_slots):
+        return "hearth"
     return "candles"
 
 
-def configure_scene_light_groups(scene, view_layer) -> dict[str, int]:
-    """Ensure all 5 named Cycles Light Groups exist and assign every emitter + world cleanly."""
-    existing = {lg.name for lg in view_layer.lightgroups}
+def configure_scene_light_groups(scene, view_layer):
     for name in LIGHT_GROUPS:
-        if name not in existing:
-            lg = view_layer.lightgroups.add()
-            lg.name = name
-
-    if scene.world is not None:
-        scene.world.lightgroup = "sky"
-
-    counts = {g: 0 for g in LIGHT_GROUPS}
-    counts["sky"] = 1 if scene.world is not None else 0
-
+        if name not in view_layer.lightgroups:
+            view_layer.lightgroups.add(name=name)
+    scene.world.lightgroup = "sky"
+    counts = dict.fromkeys(LIGHT_GROUPS, 0)
+    counts["sky"] = 1
     for obj in scene.objects:
-        if obj.type in ("LIGHT", "VOLUME") or (
-            obj.type == "MESH"
-            and any(tok in obj.name.lower() for tok in ("flame", "wick", "ember", "fire", "yule", "star"))
-        ):
-            grp = classify_object_light_group(obj)
-            obj.lightgroup = grp
-            counts[grp] = counts.get(grp, 0) + 1
+        if obj.type in {"LIGHT", "VOLUME", "MESH"} and not obj.hide_render:
+            group = classify_object_light_group(obj)
+            obj.lightgroup = group
+            counts[group] += 1
+            if group == "key":
+                obj.data.use_temperature = False
+    view_layer.update_render_passes()
     return counts
 
 
-def find_camera(scene, token: str):
-    for obj in scene.objects:
-        if obj.type == "CAMERA" and token.lower() in obj.name.lower():
-            return obj
-    return scene.camera
+def find_camera(scene, orientation):
+    return next(obj for obj in scene.objects if obj.type == "CAMERA" and obj.name.lower() == f"level {orientation}")
 
 
-def build_compositor_exr_outputs(scene, view_layer, out_dir: Path, orientation: str) -> Path:
-    """Route Combined beauty + all 5 Combined_<lightgroup> sockets into individual float32 EXR files."""
-    scene.use_nodes = True
-    tree = scene.node_tree
-    tree.nodes.clear()
-
-    rl = tree.nodes.new("CompositorNodeRLayers")
-    rl.layer = view_layer.name
-
-    out_node = tree.nodes.new("CompositorNodeOutputFile")
-    exr_dir = out_dir / f"_exr_{orientation}"
-    exr_dir.mkdir(parents=True, exist_ok=True)
-    out_node.base_path = str(exr_dir)
-    out_node.format.file_format = "OPEN_EXR"
-    out_node.format.color_mode = "RGB"
-    out_node.format.color_depth = "32"
-    out_node.file_slots.clear()
-
-    sockets_to_wire = [("beauty", "Image")]
-    for g in LIGHT_GROUPS:
-        sockets_to_wire.append((f"lg_{g}", f"Combined_{g}"))
-
-    for slot_name, sock_name in sockets_to_wire:
-        sock = rl.outputs.get(sock_name)
-        if sock is None:
-            continue
-        out_node.file_slots.new(slot_name)
-        tree.links.new(sock, out_node.inputs[slot_name])
-
-    return exr_dir
+def make_exr_output(tree, directory, name, socket):
+    output = tree.nodes.new("CompositorNodeOutputFile")
+    output.directory = str(directory)
+    output.file_name = name
+    output.save_as_render = False
+    output.format.media_type = "IMAGE"
+    output.format.file_format = "OPEN_EXR"
+    output.format.color_mode = "RGB"
+    output.format.color_depth = "32"
+    output.format.exr_codec = "ZIP"
+    output.file_output_items.clear()
+    output.file_output_items.new("RGBA", "Image")
+    tree.links.new(socket, output.inputs["Image"])
 
 
-def load_exr_linear_rgb(path: Path, width: int, height: int):
+def light_group_exr_paths(directory, validate):
+    names = list(LIGHT_GROUPS)
+    if validate:
+        names.extend([f"raw_{name}" for name in LIGHT_GROUPS] + ["beauty"])
+    return {name: directory / f"{name}Image.exr" for name in names}
+
+
+def build_compositor_exr_outputs(scene, view_layer, directory, validate):
+    import bpy
+
+    tree = bpy.data.node_groups.new("Linear light group exports", "CompositorNodeTree")
+    scene.compositing_node_group = tree
+    render = tree.nodes.new("CompositorNodeRLayers")
+    render.layer = view_layer.name
+    for name in LIGHT_GROUPS:
+        group = render.outputs[f"Combined_{name}"]
+        if validate:
+            make_exr_output(tree, directory, f"raw_{name}", group)
+        denoise = tree.nodes.new("CompositorNodeDenoise")
+        tree.links.new(group, denoise.inputs["Image"])
+        tree.links.new(render.outputs["Denoising Albedo"], denoise.inputs["Albedo"])
+        tree.links.new(render.outputs["Denoising Normal"], denoise.inputs["Normal"])
+        make_exr_output(tree, directory, name, denoise.outputs["Image"])
+    if validate:
+        make_exr_output(tree, directory, "beauty", render.outputs["Image"])
+    return tree
+
+
+def load_exr_linear_rgb(path):
     import bpy
     import numpy as np
 
-    img = bpy.data.images.load(str(path), check_existing=False)
+    image = bpy.data.images.load(str(path), check_existing=False)
     try:
-        img.colorspace_settings.name = "Non-Color"
-        arr = np.empty(width * height * 4, dtype=np.float32)
-        img.pixels.foreach_get(arr)
-        rgba = arr.reshape((height, width, 4))
-        # Flip vertical from Blender bottom-up to standard top-down PNG row order
-        return np.flipud(rgba[:, :, :3]).copy()
+        image.colorspace_settings.name = "Non-Color"
+        width, height = image.size
+        pixels = np.empty(width * height * 4, dtype=np.float32)
+        image.pixels.foreach_get(pixels)
+        return pixels.reshape(height, width, 4)[::-1, :, :3].copy()
     finally:
-        bpy.data.images.remove(img)
+        bpy.data.images.remove(image)
 
 
-def bake_fire_flipbook(scene, out_root: Path, frame_count: int = 64, tile_size: int = 256):
-    """Render a 64-frame 24 fps 256x256 emission-only firebox atlas + luminance curve JSON."""
-    import bpy
+def relative_rmse(reference, reconstructed):
     import numpy as np
 
-    grid = int(math.ceil(math.sqrt(frame_count)))
-    atlas = np.zeros((grid * tile_size, grid * tile_size, 3), dtype=np.uint8)
-    lum_curve: list[float] = []
+    scale = max(1e-5, float(np.sqrt(np.mean(reference ** 2))))
+    return float(np.sqrt(np.mean((reconstructed - reference) ** 2))) / scale
 
-    cam_obj = find_camera(scene, "portrait") or scene.camera
-    orig_res_x, orig_res_y = scene.render.resolution_x, scene.render.resolution_y
-    orig_samples = scene.cycles.samples
-    orig_border = scene.render.use_border
-    orig_crop = scene.render.use_crop_to_border
 
-    try:
-        scene.camera = cam_obj
-        scene.render.resolution_x = tile_size
-        scene.render.resolution_y = tile_size
-        scene.cycles.samples = 24
-        scene.render.use_border = False
-        scene.render.use_crop_to_border = False
-        scene.render.image_settings.file_format = "OPEN_EXR"
-        scene.render.image_settings.color_mode = "RGB"
-        scene.render.image_settings.color_depth = "32"
+def display_tone_curve(linear):
+    return linear / (1.0 + 0.82 * linear)
 
-        # Isolate hearth fire volume/embers for pure emission-only 1800 K blackbody flame loop
-        saved_hide = {}
-        vol_objs = []
-        for obj in scene.objects:
-            saved_hide[obj.name] = obj.hide_render
-            keep = any(tok in obj.name.lower() for tok in ("vdb", "fire", "flame", "hearth", "ember")) and obj.type in (
-                "VOLUME",
-                "LIGHT",
-            )
-            if obj.type == "VOLUME":
-                vol_objs.append(obj)
-            if obj.type != "CAMERA":
-                obj.hide_render = not keep
 
-        tmp_exr = out_root / "_fire_frame.exr"
-        raw_frames = []
-        for f in range(frame_count):
-            phase = (2.0 * math.pi * f) / float(frame_count)
-            # Subtle organic buoyant advection pulse across the loop so single-VDB scenes also loop seamlessly
-            for vo in vol_objs:
-                vo.delta_location = (0.018 * math.sin(phase * 2.0), 0.015 * math.cos(phase * 3.0), 0.028 * math.sin(phase))
-                vo.delta_scale = (
-                    1.0 + 0.05 * math.sin(phase * 2.0 + 0.4),
-                    1.0 + 0.05 * math.cos(phase * 3.0),
-                    1.0 + 0.09 * math.sin(phase * 2.0 + 1.1),
-                )
-            scene.frame_set(1 + f)
-            scene.render.filepath = str(tmp_exr)
-            bpy.ops.render.render(write_still=True)
-            rgb = load_exr_linear_rgb(tmp_exr, tile_size, tile_size)
-            raw_frames.append(rgb)
-            lum = float(np.mean(rgb[:, :, 0] * 0.2126 + rgb[:, :, 1] * 0.7152 + rgb[:, :, 2] * 0.0722))
-            lum_curve.append(lum)
+def encode_light_groups(orientation, out_dir, directory, validate, calibration):
+    import numpy as np
 
-        for vo in vol_objs:
-            vo.delta_location = (0.0, 0.0, 0.0)
-            vo.delta_scale = (1.0, 1.0, 1.0)
-        for obj in scene.objects:
-            if obj.name in saved_hide:
-                obj.hide_render = saved_hide[obj.name]
-        tmp_exr.unlink(missing_ok=True)
-
-        mean_lum = max(1e-6, sum(lum_curve) / max(1, len(lum_curve)))
-        norm_curve = [round(v / mean_lum, 4) for v in lum_curve]
-        peak_val = max(1e-4, max(float(np.percentile(fr, 99.8)) for fr in raw_frames))
-
-        for idx, rgb in enumerate(raw_frames):
-            row = idx // grid
-            col = idx % grid
-            u8 = np.clip(np.round(linear_to_srgb(np.clip(rgb / peak_val, 0.0, 1.0)) * 255.0), 0, 255).astype(np.uint8)
-            atlas[row * tile_size : (row + 1) * tile_size, col * tile_size : (col + 1) * tile_size] = u8
-
-        write_clean_rgb_png(out_root / "hearth_fire_flipbook.png", atlas)
-        (out_root / "hearth_fire_luminance.json").write_text(
-            json.dumps(
-                {
-                    "fps": 24,
-                    "frameCount": frame_count,
-                    "gridSize": grid,
-                    "tileSize": tile_size,
-                    "exposureScale": round(peak_val, 6),
-                    "luminanceCurve": norm_curve,
-                },
-                indent=2,
-            )
-            + "\n"
+    width, height = DIMENSIONS[orientation]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths = light_group_exr_paths(directory, validate)
+    raw_sum = np.zeros((height, width, 3), dtype=np.float32)
+    calibrated_raw_sum = np.zeros_like(raw_sum)
+    denoised_sum = np.zeros_like(raw_sum)
+    decoded_sum = np.zeros_like(raw_sum)
+    exposure_scales = {}
+    for name in LIGHT_GROUPS:
+        gains = np.asarray(calibration.get(name, (1.0, 1.0, 1.0)), dtype=np.float32)
+        linear = np.maximum(load_exr_linear_rgb(paths[name]), 0.0) * gains
+        packed, scale = pack_linear_layer_to_srgb_u8(linear)
+        write_clean_rgb_png(out_dir / f"lg_{name}.png", packed)
+        exposure_scales[name] = scale
+        if validate:
+            raw = load_exr_linear_rgb(paths[f"raw_{name}"])
+            raw_sum += raw
+            calibrated_raw_sum += raw * gains
+            denoised_sum += linear
+            decoded_sum += srgb_to_linear(packed.astype(np.float32) / 255.0) * scale
+        print(f"{orientation} {name}: peak={linear.max():.5g} exposure={scale:.6f}", flush=True)
+    manifest = {
+        "orientation": orientation,
+        "width": width,
+        "height": height,
+        "groups": list(LIGHT_GROUPS),
+        "exposureScales": exposure_scales,
+        "srgbToDisplayP3": REC709_TO_DISPLAY_P3_3X3,
+        "ipsLcdNightToe": {"minNightPercentile5": round(12.0 / 255.0, 6), "warmShadowTint": [1.0, 0.88, 0.78]},
+    }
+    if calibration:
+        manifest["linearRGBGains"] = {name: calibration.get(name, [1.0, 1.0, 1.0]) for name in LIGHT_GROUPS}
+    if validate:
+        beauty = load_exr_linear_rgb(paths["beauty"])
+        manifest.update(
+            rawGroupSumRelRMSE=round(relative_rmse(beauty, raw_sum), 6),
+            reconstructionRelRMSE=round(relative_rmse(calibrated_raw_sum, decoded_sum), 6),
+            encodingRelRMSE=round(relative_rmse(denoised_sum, decoded_sum), 6),
+            displayEncodingRelRMSE=round(relative_rmse(display_tone_curve(denoised_sum), display_tone_curve(decoded_sum)), 6),
         )
-        print(f"[BAKE] Fire flipbook saved ({frame_count} frames @ 24fps, exposureScale={peak_val:.4f})")
-    finally:
-        scene.render.resolution_x = orig_res_x
-        scene.render.resolution_y = orig_res_y
-        scene.cycles.samples = orig_samples
-        scene.render.use_border = orig_border
-        scene.render.use_crop_to_border = orig_crop
+        print(f"{orientation} reconstruction: {manifest}", flush=True)
+    (out_dir / "light_groups_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
-def main() -> int:
+def bake_light_groups(scene, view_layer, orientation, out_dir, validate, calibration, exr_dir=None):
     import bpy
-    import numpy as np
 
-    args = parse_args()
-    scene = bpy.context.scene
-    view_layer = bpy.context.view_layer
+    scene.camera = find_camera(scene, orientation)
+    scene.render.resolution_x, scene.render.resolution_y = DIMENSIONS[orientation]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    work_directory = nullcontext(exr_dir) if exr_dir else tempfile.TemporaryDirectory(dir=out_dir, prefix="_cycles_")
+    with work_directory as work:
+        Path(work).mkdir(parents=True, exist_ok=True)
+        original_tree = scene.compositing_node_group
+        tree = build_compositor_exr_outputs(scene, view_layer, Path(work), validate)
+        try:
+            bpy.ops.render.render()
+        finally:
+            scene.compositing_node_group = original_tree
+            bpy.data.node_groups.remove(tree)
+        encode_light_groups(orientation, out_dir, Path(work), validate, calibration)
+    print(f"{orientation} light groups baked in {time.monotonic() - started:.2f}s", flush=True)
 
-    counts = configure_scene_light_groups(scene, view_layer)
-    print(f"[BAKE] Assigned Cycles Light Groups: {counts}")
 
-    dims = {"portrait": (1536, 2048), "landscape": (2048, 1536)}
+def configure_cycles(scene, view_layer, samples):
     scene.render.engine = "CYCLES"
-    scene.cycles.samples = args.samples
-    scene.cycles.use_denoising = True
+    scene.render.compositor_device = "CPU"
+    scene.render.resolution_percentage = 100
+    scene.render.use_border = False
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = samples
+    scene.cycles.use_denoising = False
+    scene.cycles.denoising_use_gpu = False
+    scene.cycles.denoiser = "OPENIMAGEDENOISE"
+    view_layer.cycles.denoising_store_passes = True
     scene.view_settings.view_transform = "Standard"
     scene.view_settings.look = "None"
+    scene.view_settings.use_white_balance = False
     scene.view_settings.exposure = 0.0
 
-    for orient in args.orientations:
-        w, h = dims[orient]
-        cam = find_camera(scene, orient)
-        if cam is None:
-            print(f"[WARN] Camera for {orient} not found; skipping")
+
+def gate_camera_fire(fire):
+    tree = fire.data.materials[0].node_tree
+    volume = next(node for node in tree.nodes if node.type == "PRINCIPLED_VOLUME")
+    emission = volume.inputs["Emission Strength"]
+    emission_source = emission.links[0].from_socket
+    camera_ray = tree.nodes.new("ShaderNodeLightPath").outputs["Is Camera Ray"]
+    gate = tree.nodes.new("ShaderNodeMath")
+    gate.operation = "SUBTRACT"
+    gate.inputs[0].default_value = 1.0
+    tree.links.new(camera_ray, gate.inputs[1])
+    emission_for_secondary_rays = tree.nodes.new("ShaderNodeMath")
+    emission_for_secondary_rays.operation = "MULTIPLY"
+    tree.links.new(gate.outputs[0], emission_for_secondary_rays.inputs[0])
+    tree.links.new(emission_source, emission_for_secondary_rays.inputs[1])
+    tree.links.new(emission_for_secondary_rays.outputs[0], emission)
+    return tree, emission, emission_source
+
+
+def hearth_rect(room_pack, orientation):
+    return json.loads((room_pack / orientation / "candle_emitters.json").read_text())["hearthArchRect"]
+
+
+def firebox_occluders(room, fire, orientations, room_pack):
+    from bpy_extras.object_utils import world_to_camera_view
+    from mathutils import Vector
+
+    meshes = [
+        obj for obj in room.objects
+        if obj.type == "MESH" and not obj.hide_render and all(not c.hide_render for c in obj.users_collection)
+    ]
+    bounds = {obj: [obj.matrix_world @ Vector(corner) for corner in obj.bound_box] for obj in meshes}
+    cameras = [find_camera(room, orientation) for orientation in orientations]
+    candidates = set()
+    original_size = (room.render.resolution_x, room.render.resolution_y)
+    try:
+        for orientation, camera in zip(orientations, cameras, strict=True):
+            room.render.resolution_x, room.render.resolution_y = DIMENSIONS[orientation]
+            u, v, half_width, half_height = hearth_rect(room_pack, orientation)
+            depth = world_to_camera_view(room, camera, fire.matrix_world.translation).z + 2.0
+            padding = 0.02
+            x0, x1 = u - half_width - padding, u + half_width + padding
+            y0, y1 = v - half_height - padding, v + half_height + padding
+            for obj in meshes:
+                projected = [world_to_camera_view(room, camera, corner) for corner in bounds[obj]]
+                if min(p.z for p in projected) > depth or max(p.z for p in projected) <= 0:
+                    continue
+                overlaps_x = min(p.x for p in projected) <= x1 and max(p.x for p in projected) >= x0
+                overlaps_y = min(p.y for p in projected) <= y1 and max(p.y for p in projected) >= y0
+                if min(p.z for p in projected) <= 0 or overlaps_x and overlaps_y:
+                    candidates.add(obj)
+    finally:
+        room.render.resolution_x, room.render.resolution_y = original_size
+    return [*cameras, *(obj for obj in meshes if obj in candidates)]
+
+
+def make_fire_scene(room, fire, orientations, room_pack):
+    import bpy
+
+    scene = bpy.data.scenes.new("Emission-only hearth atlas")
+    scene.render.engine = "CYCLES"
+    scene.render.use_persistent_data = True
+    scene.render.use_compositing = False
+    scene.render.use_border = True
+    scene.render.use_crop_to_border = True
+    scene.render.fps = 24
+    scene.cycles.seed = 0
+    scene.render.image_settings.file_format = "OPEN_EXR"
+    scene.render.image_settings.color_mode = "RGB"
+    scene.render.image_settings.color_depth = "32"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = 24
+    scene.cycles.use_adaptive_sampling = False
+    scene.cycles.use_denoising = True
+    scene.cycles.denoising_use_gpu = False
+    scene.cycles.denoiser = "OPENIMAGEDENOISE"
+    scene.cycles.denoising_input_passes = "RGB"
+    scene.cycles.max_bounces = 0
+    scene.cycles.volume_bounces = 0
+    scene.view_settings.view_transform = "Raw"
+    scene.view_settings.look = "None"
+    if room.render.threads_mode == "FIXED":
+        scene.render.threads_mode = "FIXED"
+        scene.render.threads = room.render.threads
+
+    black = bpy.data.materials.new("Firebox atlas occluder")
+    black.use_nodes = True
+    nodes = black.node_tree.nodes
+    output = next(node for node in nodes if node.type == "OUTPUT_MATERIAL")
+    emission = nodes.new("ShaderNodeEmission")
+    emission.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+    black.node_tree.links.new(emission.outputs[0], output.inputs["Surface"])
+
+    visible = firebox_occluders(room, fire, orientations, room_pack)
+    copies = {}
+    for obj in [*visible, fire]:
+        duplicate = obj.copy()
+        duplicate.animation_data_clear()
+        duplicate.parent = None
+        duplicate.matrix_world = obj.matrix_world
+        scene.collection.objects.link(duplicate)
+        copies[obj.name] = duplicate
+        if obj.type != "MESH":
             continue
-        scene.camera = cam
-        scene.render.resolution_x = w
-        scene.render.resolution_y = h
-        scene.render.resolution_percentage = 100
-
-        out_dir = args.out_root / orient
-        out_dir.mkdir(parents=True, exist_ok=True)
-        exr_dir = build_compositor_exr_outputs(scene, view_layer, out_dir, orient)
-
-        bpy.ops.render.render(write_still=False)
-
-        exposure_scales: dict[str, float] = {}
-        reconstructed = np.zeros((h, w, 3), dtype=np.float32)
-
-        for g in LIGHT_GROUPS:
-            matches = sorted(exr_dir.glob(f"lg_{g}*.exr"))
-            if not matches:
-                exposure_scales[g] = 1.0
+        for slot in duplicate.material_slots:
+            if slot.material and slot.material.name.endswith("haze"):
                 continue
-            lin = load_exr_linear_rgb(matches[0], w, h)
-            u8, scale = pack_linear_layer_to_srgb_u8(lin)
-            write_clean_rgb_png(out_dir / f"lg_{g}.png", u8)
-            exposure_scales[g] = round(float(scale), 6)
-            # Reconstruct using the exact quantized 8-bit sRGB values the GPU will sample!
-            reconstructed += srgb_to_linear(u8.astype(np.float32) / 255.0) * float(scale)
+            slot.link = "OBJECT"
+            slot.material = black
+    return scene, copies
 
-        rmse = None
-        beauty_matches = sorted(exr_dir.glob("beauty*.exr"))
-        if args.validate_compositing and beauty_matches:
-            beauty = load_exr_linear_rgb(beauty_matches[0], w, h)
-            diff = reconstructed - np.maximum(beauty, 0.0)
-            denom = max(1e-5, float(np.sqrt(np.mean(beauty * beauty))))
-            rmse = float(np.sqrt(np.mean(diff * diff))) / denom
-            print(f"[BAKE] {orient}: 5-group reconstruction relative RMSE = {rmse * 100.0:.3f}%")
 
-        manifest = {
-            "orientation": orient,
-            "width": w,
-            "height": h,
-            "groups": list(LIGHT_GROUPS),
-            "exposureScales": exposure_scales,
-            "srgbToDisplayP3": REC709_TO_DISPLAY_P3_3X3,
-            "ipsLcdNightToe": {
-                "minNightPercentile5": round(12.0 / 255.0, 6),
-                "warmShadowTint": [1.0, 0.88, 0.78],
-            },
-            "reconstructionRelRMSE": round(rmse, 6) if rmse is not None else None,
-        }
-        (out_dir / "light_groups_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+def resize_fire_tile(image, tile_size):
+    import numpy as np
 
-        # Cleanup heavy temporary EXRs
-        for f in exr_dir.glob("*.exr"):
-            f.unlink(missing_ok=True)
-        try:
-            exr_dir.rmdir()
-        except OSError:
-            pass
+    height, width = image.shape[:2]
+    x = np.clip((np.arange(tile_size) + 0.5) * width / tile_size - 0.5, 0, width - 1)
+    y = np.clip((np.arange(tile_size) + 0.5) * height / tile_size - 0.5, 0, height - 1)
+    x0, y0 = x.astype(int), y.astype(int)
+    dx, dy = (x - x0)[None, :, None], (y - y0)[:, None, None]
+    columns = image[:, x0] * (1 - dx) + image[:, np.minimum(x0 + 1, width - 1)] * dx
+    return columns[y0] * (1 - dy) + columns[np.minimum(y0 + 1, height - 1)] * dy
 
-    if args.fire_flipbook:
-        bake_fire_flipbook(scene, args.out_root, frame_count=args.fire_frames)
 
-    print(f"[OK] Tier 1A 5-group linear light bake complete -> {args.out_root}")
-    return 0
+def render_fire_frames(scene, fire, path, frame_count):
+    import bpy
+    import numpy as np
+
+    original_matrix = fire.matrix_world.copy()
+    scene.render.filepath = str(path)
+    for frame in range(frame_count):
+        phase = math.tau * frame / 64
+        fire.delta_location = (
+            0.018 * math.sin(phase * 2.0),
+            0.015 * math.sin(phase * 3.0),
+            0.028 * math.sin(phase),
+        )
+        fire.delta_scale = (
+            1.0 + 0.05 * math.sin(phase * 2.0),
+            1.0 + 0.05 * math.sin(phase * 3.0),
+            1.0 + 0.09 * math.sin(phase * 2.0),
+        )
+        bpy.ops.render.render(scene=scene.name, write_still=True)
+        yield np.maximum(load_exr_linear_rgb(path), 0.0)
+    fire.delta_location = (0.0, 0.0, 0.0)
+    fire.delta_scale = (1.0, 1.0, 1.0)
+    fire.matrix_world = original_matrix
+
+
+def bake_fire_flipbook(scene, camera, fire, orientation, out_dir, room_pack, calibration):
+    import numpy as np
+
+    started = time.monotonic()
+    frame_count, grid_size, tile_size = 64, 8, 256
+    center_x, center_y, half_width, half_height = hearth_rect(room_pack, orientation)
+    scene.camera = camera
+    scene.render.resolution_x, scene.render.resolution_y = DIMENSIONS[orientation]
+    scene.render.border_min_x, scene.render.border_max_x = center_x - half_width, center_x + half_width
+    scene.render.border_min_y, scene.render.border_max_y = center_y - half_height, center_y + half_height
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out_dir, prefix="_fire_") as work:
+        frames = np.asarray([
+            resize_fire_tile(frame, tile_size)
+            for frame in render_fire_frames(scene, fire, Path(work) / "frame.exr", frame_count)
+        ])
+    gains = np.asarray(calibration.get("fire", (1.0, 1.0, 1.0)))
+    frames *= gains
+    luminance = np.mean(frames @ np.array([0.2126, 0.7152, 0.0722]), axis=(1, 2))
+    if not np.isfinite(luminance).all() or np.min(luminance) <= 1e-6:
+        raise ValueError(f"Empty or invalid {orientation} fire flipbook frame")
+    display_frames = display_tone_curve(frames)
+    scale = round(float(np.max(display_frames)), 6)
+    packed = np.rint(linear_to_srgb(display_frames / scale) * 255.0).astype(np.uint8)
+    atlas = packed.reshape(grid_size, grid_size, tile_size, tile_size, 3).transpose(0, 2, 1, 3, 4)
+    write_clean_rgb_png(out_dir / "hearth_fire_flipbook.png", atlas.reshape(grid_size * tile_size, grid_size * tile_size, 3))
+    manifest = {
+        "fps": scene.render.fps,
+        "frameCount": frame_count,
+        "gridSize": grid_size,
+        "tileSize": tile_size,
+        "exposureScale": scale,
+        "luminanceCurve": np.round(luminance / np.mean(luminance), 6).tolist(),
+    }
+    (out_dir / "hearth_fire_luminance.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"{orientation} fire flipbook baked in {time.monotonic() - started:.2f}s", flush=True)
+
+
+def main():
+    import bpy
+
+    args = parse_args()
+    calibration = json.loads(args.calibration.read_text()) if args.calibration else {}
+    scene = bpy.context.scene
+    view_layer = bpy.context.view_layer
+    if args.fire_flipbook or args.fire_only:
+        fire = next(obj for obj in scene.objects if obj.type == "VOLUME" and obj.name.startswith("Hearth convection"))
+    if args.encode_exrs:
+        for orientation in args.orientations:
+            encode_light_groups(orientation, args.out_root / orientation, args.exr_root / orientation, args.validate_compositing, calibration)
+    elif not args.fire_only:
+        configure_cycles(scene, view_layer, args.samples)
+        print(f"Assigned Cycles light groups: {configure_scene_light_groups(scene, view_layer)}", flush=True)
+        if args.fire_flipbook:
+            tree, emission, original_emission = gate_camera_fire(fire)
+        for orientation in args.orientations:
+            exr_dir = args.exr_root / orientation if args.exr_root else None
+            bake_light_groups(scene, view_layer, orientation, args.out_root / orientation, args.validate_compositing, calibration, exr_dir)
+        if args.fire_flipbook:
+            tree.links.new(original_emission, emission)
+    if args.fire_flipbook or args.fire_only:
+        fire_scene, copies = make_fire_scene(scene, fire, args.orientations, args.room_pack)
+        for orientation in args.orientations:
+            camera = copies[find_camera(scene, orientation).name]
+            bake_fire_flipbook(fire_scene, camera, copies[fire.name], orientation, args.out_root / orientation, args.room_pack, calibration)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

@@ -27,6 +27,7 @@ final class PortraitSessionController {
     private var lastSaveUptime: TimeInterval = 0
     private var lastTickUptime: TimeInterval = 0
     private var lastSoftRebuildUptime: TimeInterval = -1000
+    private var lastFootprintLogUptime: TimeInterval = -1000
     private var hasCheckedInitialBrightness = false
     private var displaySlew: AmbientDisplaySlewState?
     private var lastDisplaySlewUptime: TimeInterval = 0
@@ -229,6 +230,10 @@ final class PortraitSessionController {
             sensors.updateDeviceMetrics(screen: screen)
 
             let mem = Self.residentMemoryMiB()
+            if uptime - lastFootprintLogUptime >= 60.0 {
+                lastFootprintLogUptime = uptime
+                print(String(format: "[LookingGlass] footprint=%.1f MiB thermal=%@", mem, String(describing: currentThermalLevel())))
+            }
             if mem > memoryWatermarkMiB && (uptime - lastSoftRebuildUptime) >= 60.0 {
                 lastSoftRebuildUptime = uptime
                 onSoftRebuildRequested?()
