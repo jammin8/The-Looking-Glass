@@ -63,10 +63,12 @@ def write_clean_png(path: Path, arr: np.ndarray):
     path.write_bytes(png_bytes)
 
 
-def load_blender_image_rgba(path: Path, width: int, height: int) -> np.ndarray:
+def load_blender_image_rgba(path: Path, width: int, height: int, non_color: bool = False) -> np.ndarray:
     """Load a rendered image via Blender and return top-down float32 RGBA array (H, W, 4)."""
     img = bpy.data.images.load(str(path), check_existing=False)
     try:
+        if non_color:
+            img.colorspace_settings.name = "Non-Color"
         px = np.empty(width * height * 4, dtype=np.float32)
         img.pixels.foreach_get(px)
         arr = px.reshape((height, width, 4))
@@ -203,21 +205,37 @@ def make_emission_material(name: str, rgb: tuple[float, float, float]):
 
 
 def make_depth_material(name: str, cam_obj, depth_min: float, depth_max: float):
-    """Render exact axial camera-space depth in [depth_min, depth_max] as linear grayscale emission."""
+    """Render exact axial camera-space depth dot(P - camPos, camForward) matching -viewPos.z in Metal."""
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     em = nt.nodes.new("ShaderNodeEmission")
-    cam_data = nt.nodes.new("ShaderNodeCameraData")
+    geom = nt.nodes.new("ShaderNodeNewGeometry")
+
+    cam_pos = cam_obj.matrix_world.translation
+    # In Blender camera local space, camera looks along -Z
+    cam_fwd = (cam_obj.matrix_world.to_3x3() @ Vector((0.0, 0.0, -1.0))).normalized()
+
+    sub = nt.nodes.new("ShaderNodeVectorMath")
+    sub.operation = "SUBTRACT"
+    sub.inputs[1].default_value = (float(cam_pos.x), float(cam_pos.y), float(cam_pos.z))
+
+    dot = nt.nodes.new("ShaderNodeVectorMath")
+    dot.operation = "DOT_PRODUCT"
+    dot.inputs[1].default_value = (float(cam_fwd.x), float(cam_fwd.y), float(cam_fwd.z))
+
     map_r = nt.nodes.new("ShaderNodeMapRange")
     map_r.clamp = True
     map_r.inputs["From Min"].default_value = depth_min
     map_r.inputs["From Max"].default_value = depth_max
     map_r.inputs["To Min"].default_value = 0.0
     map_r.inputs["To Max"].default_value = 1.0
-    nt.links.new(cam_data.outputs["View Z Depth"], map_r.inputs["Value"])
+
+    nt.links.new(geom.outputs["Position"], sub.inputs[0])
+    nt.links.new(sub.outputs["Vector"], dot.inputs[0])
+    nt.links.new(dot.outputs["Value"], map_r.inputs["Value"])
     nt.links.new(map_r.outputs["Result"], em.inputs["Color"])
     em.inputs["Strength"].default_value = 1.0
     nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
@@ -279,16 +297,15 @@ def render_auxiliary_passes(scene, cam_obj, width: int, height: int, out_dir: Pa
                 obj.data.materials.clear()
                 obj.data.materials.append(depth_mat)
 
-        depth_tmp = out_dir / "_raw_depth16.png"
-        scene.render.image_settings.file_format = "PNG"
-        scene.render.image_settings.color_mode = "BW"
-        scene.render.image_settings.color_depth = "16"
-        scene.render.image_settings.compression = 15
+        # Save as EXR (guaranteed linear float32 with zero sRGB/gamma curve!) then write exact 16-bit raw PNG
+        depth_tmp = out_dir / "_raw_depth16.exr"
+        scene.render.image_settings.file_format = "OPEN_EXR"
+        scene.render.image_settings.color_mode = "RGB"
+        scene.render.image_settings.color_depth = "32"
         scene.render.filepath = str(depth_tmp)
         bpy.ops.render.render(write_still=True)
 
-        # Strip PNG metadata cleanly while preserving exact 16-bit grayscale values
-        depth_rgba = load_blender_image_rgba(depth_tmp, width, height)
+        depth_rgba = load_blender_image_rgba(depth_tmp, width, height, non_color=True)
         depth_f = np.clip(depth_rgba[:, :, 0], 0.0, 1.0)
         depth_arr = np.round(depth_f * 65535.0).astype(np.uint16)
         # Background pixels (unhit sky = 0) clamp to far max 65535 so they never falsely occlude foreground
@@ -296,6 +313,8 @@ def render_auxiliary_passes(scene, cam_obj, width: int, height: int, out_dir: Pa
         depth_out = out_dir / "winter_hall_depth16.png"
         write_clean_png(depth_out, depth_arr)
         depth_tmp.unlink(missing_ok=True)
+        scene.render.image_settings.file_format = "PNG"
+        scene.render.image_settings.compression = 15
 
         # --- Pass 2: Lossless RGB8 Tri-Mask (R=glass, G=oak_floor, B=stone_vault_webs) ---
         mat_black = make_emission_material("__MaskBlack__", (0.0, 0.0, 0.0))
@@ -326,7 +345,7 @@ def render_auxiliary_passes(scene, cam_obj, width: int, height: int, out_dir: Pa
         scene.render.filepath = str(mask_tmp)
         bpy.ops.render.render(write_still=True)
 
-        mask_rgba = load_blender_image_rgba(mask_tmp, width, height)
+        mask_rgba = load_blender_image_rgba(mask_tmp, width, height, non_color=True)
         mask_rgb = np.clip(np.round(mask_rgba[:, :, :3] * 255.0), 0, 255).astype(np.uint8)
         write_clean_png(out_dir / "mask_glass_oak_vault.png", mask_rgb)
         write_clean_png(out_dir / "winter_hall_floor_mask.png", mask_rgb[:, :, 1].copy())
