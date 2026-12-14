@@ -347,6 +347,24 @@ final class OnboardingViewController: UIViewController {
         dimRow.alignment = .center
         bodyStack.addArrangedSubview(dimRow)
 
+        let oilSwitch = UISwitch()
+        oilSwitch.isOn = portraitRenderer?.oilAtRest ?? true
+        oilSwitch.accessibilityLabel = "Oil painting at rest"
+        oilSwitch.onTintColor = antiqueGold
+        oilSwitch.addAction(UIAction { [weak self, weak oilSwitch] _ in
+            guard let oilSwitch else { return }
+            self?.portraitRenderer?.oilAtRest = oilSwitch.isOn
+        }, for: .valueChanged)
+        let oilLabel = UILabel()
+        oilLabel.text = "Fade into an oil painting after 15 quiet seconds"
+        oilLabel.numberOfLines = 0
+        oilLabel.font = .systemFont(ofSize: 14, weight: .medium)
+        oilLabel.textColor = inkUmber
+        let oilRow = UIStackView(arrangedSubviews: [oilLabel, UIView(), oilSwitch])
+        oilRow.alignment = .center
+        oilRow.spacing = 8
+        bodyStack.addArrangedSubview(oilRow)
+
         let importBtn = UIButton(type: .system)
         var impCfg = UIButton.Configuration.bordered()
         impCfg.title = "Import companions for the winter hall"

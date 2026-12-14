@@ -34,7 +34,7 @@ struct RoomUniforms {
     float dogAttention;
     float dogBlinkAmount;
     int hasHeroDogSprite;
-    float pad0;
+    float oilFinish;
     float pad1;
     float dogEarMotion;
 };
@@ -62,6 +62,7 @@ struct RoamUniforms {
     float depthBiasM;
     float padRoam0;
     float padRoam1;
+    float4 contactMotion;
 };
 
 struct CandleEmitterGPU {
@@ -355,6 +356,32 @@ fragment float4 dogGouacheCardFragment(
     return float4(lit * alpha, alpha);
 }
 
+inline float3 restingBrush(float2 uv, constant RoomUniforms& u, texture2d<float> paper) {
+    if (u.oilFinish <= 0.0) return float3(uv, 0.0);
+    constexpr sampler brush(filter::linear, address::repeat);
+    float2 pixel = uv * u.resolution;
+    float flow = paper.sample(brush, pixel / 6200.0).r;
+    float2 tangent = normalize(float2(0.74, (flow - 0.5) * 3.4));
+    float2 normal = float2(-tangent.y, tangent.x);
+    float bend = (paper.sample(brush, pixel / 1820.0).r - 0.5) * 6.0;
+    float2 strokes = float2(pixel.x * 0.36, pixel.y + bend + pixel.x * 0.27);
+    float load = paper.sample(brush, strokes / 386.0).r - 0.5;
+    float ridge = paper.sample(brush, (strokes + float2(0, 1.6)) / 386.0).r;
+    float2 offset = tangent * (load * 5.5) + normal * ((ridge - 0.5) * 2.1);
+    float2 painted = clamp(uv + offset * u.oilFinish / u.resolution, 0.0, 1.0);
+    return float3(painted, load - (ridge - 0.5));
+}
+
+inline float3 oilGlaze(float3 color, float relief, float amount) {
+    if (amount <= 0.0) return color;
+    float3 base = max(color, float3(0.0));
+    float light = dot(base, float3(0.2126, 0.7152, 0.0722));
+    float3 pigment = mix(float3(light), base, 1.095) * float3(1.045, 0.994, 0.934);
+    float3 scumble = (sqrt(base) - base) * float3(0.085, 0.066, 0.064);
+    float3 painted = pigment + scumble + relief * (0.21 * base + 0.008);
+    return mix(color, max(painted, float3(0.0)), amount);
+}
+
 fragment float4 roomFinalCompositeFragment(
     FullscreenVertexOut in [[stage_in]],
     texture2d<float> slowRoomCache [[texture(0)]],
@@ -368,7 +395,8 @@ fragment float4 roomFinalCompositeFragment(
 ) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     constexpr sampler tileS(filter::linear, address::repeat);
-    float2 uv = in.uv;
+    float3 stroke = restingBrush(in.uv, u, paperTexture);
+    float2 uv = stroke.xy;
     float2 texUV = float2(uv.x, 1.0 - uv.y);
 
     float3 col = slowRoomCache.sample(s, texUV).rgb;
@@ -521,7 +549,8 @@ fragment float4 roomFinalCompositeFragment(
     float3 inkFloor = float3(u.blackFloor, u.blackFloor * 0.85, u.blackFloor * 0.78);
     col = inkFloor + (1.0 - inkFloor) * clamp(col, 0.0, 1.0);
 
-    float2 paperUV = (uv * u.resolution) / 512.0;
+    col = oilGlaze(col, stroke.z, u.oilFinish);
+    float2 paperUV = (in.uv * u.resolution) / 512.0;
     float paperHeight = paperTexture.sample(tileS, paperUV).r;
     col *= mix(1.0 - u.grainStrength, 1.0 + u.grainStrength * 0.75, paperHeight);
 
@@ -550,7 +579,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
     constexpr sampler dogS(filter::linear, mip_filter::linear, address::clamp_to_edge);
     if (r.isActive != 0 && r.spriteWeight > 0.005 && roamingDogA.get_width() > 4) {
         float2 extent = max(r.spriteSizeUV, float2(0.012));
-        float2 delta = abs(uv - r.footUV);
+        float2 delta = max(float2(0.0), abs(uv - r.footUV) - float2(0.0, abs(r.contactMotion.w)));
         float2 castExtent = 0.52 * abs(r.castShadowDirUV) + 2.5 * max(extent * float2(0.48, 0.055), abs(r.castShadowDirUV) * float2(0.85, 0.90));
         if (any(delta > max(extent * float2(1.5, 1.05), castExtent + float2(0.0, 0.05 * extent.y)))) return col;
         float effectiveDogDepth = max(r.depthMinM, r.dogDepthM - r.depthBiasM);
@@ -574,12 +603,14 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
 
         float heightAboveSurface = max(0.0, r.elevationM - r.supportElevationM);
         float hopFade = invSmoothstep(0.0, 0.36, heightAboveSurface);
+        contact.y += r.contactMotion.w;
+        float shadowSpread = 1.0 + heightAboveSurface * 0.8;
         float shadowOcc = mix(smoothstep(effectiveDogDepth - 0.28, effectiveDogDepth + 0.08, roomDepthM), 1.0, clamp(r.skipDepthOcc, 0.0, 1.0));
         float strideBob = 0.88 + 0.12 * cos(r.stridePhase * 12.56637);
         float2 tightD = (uv - contact) / (sizeUV * mix(float2(0.33, 0.022), float2(0.53, 0.046), cushion));
         float tightShadow = exp(-dot(tightD, tightD) * 2.0) * 0.80 * strideBob * hopFade * r.spriteWeight;
-        float2 softD = (uv - contact) / (sizeUV * mix(float2(0.45, 0.072), float2(0.60, 0.105), cushion));
-        float softShadow = exp(-dot(softD, softD) * 1.4) * 0.42 * hopFade * r.spriteWeight;
+        float2 softD = (uv - contact) / (sizeUV * shadowSpread * mix(float2(0.45, 0.072), float2(0.60, 0.105), cushion));
+        float softShadow = exp(-dot(softD, softD) * 1.4) * 0.42 * mix(0.24, 1.0, hopFade) * r.spriteWeight;
         float castShadow = 0.0;
         if (r.hasSpatialProbes != 0) {
             float2 castCenter = contact + r.castShadowDirUV * 0.52;
@@ -621,6 +652,9 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
         }
 
         float2 sUV = (uv - quadBottomLeft) / sizeUV;
+        float planted = invSmoothstep(kGroundOffset + 0.012, 0.29, sUV.y);
+        sUV -= r.contactMotion.xy * planted;
+        sUV.y -= r.contactMotion.z * smoothstep(kGroundOffset, 0.42, sUV.y);
         if (sUV.x > 0.0 && sUV.x < 1.0 && sUV.y > 0.0 && sUV.y < 1.0) {
             float breathZone = smoothstep(0.28, 0.58, sUV.y) * invSmoothstep(0.62, 0.90, sUV.y) * smoothstep(0.22, 0.45, sUV.x) * invSmoothstep(0.55, 0.80, sUV.x);
             float breathOffsetV = breath * 0.008 * clamp(r.padRoam0, 0.0, 1.0) * breathZone;
@@ -697,7 +731,8 @@ fragment float4 roomOilPaintingFragment(
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     constexpr sampler tileS(filter::linear, address::repeat);
     constexpr sampler equirectS(filter::linear, s_address::repeat, t_address::clamp_to_edge);
-    float2 uv = in.uv;
+    float3 stroke = restingBrush(in.uv, u, paperTexture);
+    float2 uv = stroke.xy;
     float2 texUV = float2(uv.x, 1.0 - uv.y);
 
     float daylight = clamp(u.windowSun * 0.65 + u.exteriorSky * 0.55, 0.0, 1.0);
@@ -714,9 +749,9 @@ fragment float4 roomOilPaintingFragment(
     if (sg.fireFlagsAndToe.x > 0.5 && lgSkyTex.get_width() > 4) {
         float3 linSky = lgSkyTex.sample(s, texUV).rgb * sg.lightGroupExposures0.x * sg.lightGroupGains0.x;
         float3 linKey = lgKeyTex.sample(s, texUV).rgb * sg.lightGroupExposures0.y * sg.lightGroupGains0.y * sg.keyTintAndYuleGain.xyz;
-        float3 linHearth = lgHearthTex.sample(s, texUV).rgb * sg.lightGroupExposures0.z * sg.lightGroupGains0.z;
+        float3 linHearth = sg.lightGroupGains0.z > 0.0 ? lgHearthTex.sample(s, texUV).rgb * sg.lightGroupExposures0.z * sg.lightGroupGains0.z : float3(0.0);
         float3 linCandles = lgCandlesTex.sample(s, texUV).rgb * sg.lightGroupExposures0.w * sg.lightGroupGains0.w;
-        float3 linYule = lgYuleTex.sample(s, texUV).rgb * sg.keyTintAndYuleGain.w;
+        float3 linYule = sg.keyTintAndYuleGain.w > 0.0 ? lgYuleTex.sample(s, texUV).rgb * sg.keyTintAndYuleGain.w : float3(0.0);
         float3 hdr = linSky + linKey + linHearth + linCandles + linYule;
         col = hdr / (1.0 + hdr * 0.82);
     } else {
@@ -829,7 +864,7 @@ fragment float4 roomOilPaintingFragment(
             if (em.litWeight < 0.02) continue;
             float2 dUV = uv - em.uv;
             float rad = max(0.006, em.radiusUV);
-            if (abs(dUV.x) > rad * 2.2 || abs(dUV.y) > rad * 2.4) continue;
+            if (abs(dUV.x) > rad * 1.8 / aspect + 0.0008 || abs(dUV.y) > rad * 2.4) continue;
 
             float f1 = floor((4.4 + fract(em.phaseSeed) * 3.8) * 10.0) * 0.1;
             float f2 = floor((9.1 + fract(em.phaseSeed * 2.3) * 4.5) * 10.0) * 0.1;
@@ -1060,7 +1095,8 @@ fragment float4 roomOilPaintingFragment(
     float nightToe = sg.fireFlagsAndToe.w * (wNight / wSum);
     col = max(col, float3(nightToe * 1.0, nightToe * 0.88, nightToe * 0.78));
 
-    float2 paperUV = (uv * u.resolution) / 512.0;
+    col = oilGlaze(col, stroke.z, u.oilFinish);
+    float2 paperUV = (in.uv * u.resolution) / 512.0;
     float paperHeight = paperTexture.sample(tileS, paperUV).r;
     col *= mix(1.0 - u.grainStrength * 0.65, 1.0 + u.grainStrength * 0.50, paperHeight);
 

@@ -39,7 +39,7 @@ struct MetalRoomUniforms {
     var dogAttention: Float
     var dogBlinkAmount: Float
     var hasHeroDogSprite: Int32
-    var pad0: Float
+    var oilFinish: Float
     var pad1: Float
     var dogEarMotion: Float
 }
@@ -88,6 +88,7 @@ struct MetalRoamUniforms {
     var depthBiasM: Float
     var padRoam0: Float
     var padRoam1: Float
+    var contactMotion = SIMD4<Float>.zero
 }
 
 struct MetalStrokeCardInstance {
@@ -446,7 +447,7 @@ final class MetalPortraitRenderer {
         layer.framebufferOnly = true
         #endif
         layer.isOpaque = true
-        layer.maximumDrawableCount = 2
+        layer.maximumDrawableCount = 3
         layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
     }
 
@@ -801,6 +802,12 @@ final class MetalPortraitRenderer {
         }
     }
 
+    private var restingCanvas = RestingCanvas()
+    var showingControls = false
+    var oilAtRest = UserDefaults.standard.object(forKey: "lg_oil_at_rest") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(oilAtRest, forKey: "lg_oil_at_rest") }
+    }
+
     var displayWhitePoint = SIMD3<Float>(1, 1, 1)
 
     func draw(
@@ -847,6 +854,9 @@ final class MetalPortraitRenderer {
         let firstDogPose = firstDog?.pose
         let utcOffset = simLocation.utcOffsetSeconds
         let localSimDate = CivilDate(timestamp: snapshot.timestamp, utcOffsetSeconds: utcOffset)
+        #if DEBUG
+        if inspection.needsWalk(at: elapsedSeconds) { triggerNextRoamZone() }
+        #endif
         if guestRoamer?.isWalking != true, let roamer3D, queuedTap != nil || queuedNext {
             manualMove = true
             if let queuedTap {
@@ -904,7 +914,12 @@ final class MetalPortraitRenderer {
 
         let twoPiThousand = 2.0 * Double.pi * 1000.0
         let wrappedTime = Float(elapsedSeconds.truncatingRemainder(dividingBy: twoPiThousand))
-        let galaxySpinRad = Float((elapsedSeconds * 0.028).truncatingRemainder(dividingBy: 2.0 * Double.pi))
+        let motion = hallMotion ?? snapshot.dogs.contains { $0.pose == .walking || $0.pose == .playing || $0.pose == .stretching }
+        let oilFinish = restingCanvas.update(
+            at: elapsedSeconds,
+            active: showingControls || motion || guestCue != nil || snapshot.activeRareEvent != nil,
+            enabled: oilAtRest, reduceMotion: UIAccessibility.isReduceMotionEnabled
+        )
         let slowDriftPhase = Float(elapsedSeconds.truncatingRemainder(dividingBy: 1000.0))
 
         var uniforms = MetalRoomUniforms(
@@ -940,7 +955,7 @@ final class MetalPortraitRenderer {
             dogAttention: Float(dog.headLift + dog.remTwitch * 0.3),
             dogBlinkAmount: blinkAmt,
             hasHeroDogSprite: activeDogTex != nil ? 1 : 0,
-            pad0: galaxySpinRad,
+            oilFinish: oilFinish,
             pad1: slowDriftPhase,
             dogEarMotion: earMotion
         )
@@ -1036,7 +1051,8 @@ final class MetalPortraitRenderer {
                         supportElevationM: rState.supportElevationM,
                         depthBiasM: rState.depthBiasM,
                         padRoam0: rState.restBreathWeight,
-                        padRoam1: rState.chaiseCushionDent
+                        padRoam1: rState.chaiseCushionDent,
+                        contactMotion: rState.contactMotion
                     )
                 }
                 roamUniforms = makeUniforms(rState)
@@ -1240,8 +1256,7 @@ final class MetalPortraitRenderer {
 
             let finalPass = MTLRenderPassDescriptor()
             finalPass.colorAttachments[0].texture = drawable.texture
-            finalPass.colorAttachments[0].loadAction = .clear
-            finalPass.colorAttachments[0].clearColor = MTLClearColor(red: 0.02, green: 0.015, blue: 0.012, alpha: 1.0)
+            finalPass.colorAttachments[0].loadAction = .dontCare
             finalPass.colorAttachments[0].storeAction = .store
             if let enc = cmdBuf.makeRenderCommandEncoder(descriptor: finalPass) {
                 enc.setRenderPipelineState(oilPaintingPipeline)
@@ -1384,8 +1399,7 @@ final class MetalPortraitRenderer {
 
         let finalPass = MTLRenderPassDescriptor()
         finalPass.colorAttachments[0].texture = drawable.texture
-        finalPass.colorAttachments[0].loadAction = .clear
-        finalPass.colorAttachments[0].clearColor = MTLClearColor(red: 0.02, green: 0.015, blue: 0.012, alpha: 1.0)
+        finalPass.colorAttachments[0].loadAction = .dontCare
         finalPass.colorAttachments[0].storeAction = .store
 
         if let enc = cmdBuf.makeRenderCommandEncoder(descriptor: finalPass) {

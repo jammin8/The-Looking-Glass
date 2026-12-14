@@ -25,6 +25,7 @@ final class PortraitViewController: UIViewController {
     private var timeSlider: UISlider?
     private let ambientAudio = AmbientRoomAudioEngine()
     private static let ambientAudioKey = "lp.ambientAudioEnabled"
+    private var lastDiagnosticsRefresh = -1.0
     private var isMaintenanceVisible = false
     private var hasPresentedInitialOnboarding = false
     private var twoFingerTapTimes: [CFTimeInterval] = []
@@ -166,6 +167,7 @@ final class PortraitViewController: UIViewController {
         }
 
         let elapsed = CACurrentMediaTime() - launchMediaTime
+        renderer?.showingControls = isMaintenanceVisible || presentedViewController != nil
         renderer?.displayWhitePoint = session.displayWhitePoint
         if ambientAudio.isEnabled {
             let audioSnapshot = session.liveAudioSnapshot ?? snapshot
@@ -185,7 +187,8 @@ final class PortraitViewController: UIViewController {
         renderer?.draw(into: canvasView.metalLayer, snapshot: snapshot, liveTime: session.liveTime,
                        simLocation: session.weatherService.lastKnownLocation, elapsedSeconds: elapsed)
 
-        if isMaintenanceVisible {
+        if isMaintenanceVisible && elapsed - lastDiagnosticsRefresh >= 0.5 {
+            lastDiagnosticsRefresh = elapsed
             refreshDiagnosticsText()
         }
     }

@@ -75,7 +75,7 @@ final class LivingHallAtmosphereController {
                 for x in 0..<16 {
                     let center = SIMD2<Float>(Float(x) + 0.5, Float(y) + 0.5) / 16
                     let delta = center - light.uv
-                    if abs(delta.x) <= radius * 2.2 + 0.03126 && abs(delta.y) <= radius * 2.4 + 0.03126 {
+                    if abs(delta.x) <= radius * 2.4 + 0.03206 && abs(delta.y) <= radius * 2.4 + 0.03126 {
                         candleTiles[y * 16 + x][i / 32] |= UInt32(1) << (i % 32)
                     }
                 }
