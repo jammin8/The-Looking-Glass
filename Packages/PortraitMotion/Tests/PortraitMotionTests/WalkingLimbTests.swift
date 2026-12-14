@@ -31,7 +31,7 @@ struct WalkingLimbTests {
                 }
                 #expect(leg.paw.distance(to: last.paw) < 0.005)
                 #expect(leg.joint.distance(to: last.joint) < 0.008)
-                #expect(leg.paw.y >= 0.081 + (leg.paw.z - leg.root.z) * direction.y / direction.x - 1e-8)
+                #expect(leg.paw.y >= 0.081 + (leg.paw.z - (leg.root.z < 0.5 ? 0.286 : 0.635) - (leg.root.x < 0 ? 0.012 : -0.012)) * direction.y / direction.x - 1e-8)
                 last = leg
             }
         }
@@ -61,4 +61,21 @@ func projectedTurn(facing: Double) {
             }
         }
     }
+}
+
+@Test func depthAndShoulderTravel() {
+    var minimum = 1.0
+    var maximum = 0.0
+    for i in 0...120 {
+        let distance = Double(i) * 0.62 / 120
+        let far = WalkingLimb(.frontLeft, distance: distance, depthSeparation: 0.019)
+        let near = WalkingLimb(.frontRight, distance: distance, depthSeparation: 0.019)
+        if far.planted && near.planted {
+            #expect(abs(far.paw.y - near.paw.y - 0.019) < 0.00001)
+        }
+        minimum = min(minimum, near.root.z)
+        maximum = max(maximum, near.root.z)
+    }
+    #expect(maximum - minimum > 0.035)
+    #expect(maximum - minimum < 0.06)
 }

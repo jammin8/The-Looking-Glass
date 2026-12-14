@@ -9,7 +9,7 @@ public struct WalkingLimb: Sendable {
     public let roll: Double
     public let swing: Double
 
-    public init(_ limb: LimbID, distance: Double, forward: SIMD2<Double> = SIMD2(1, 0), correction: SIMD2<Double> = .zero) {
+    public init(_ limb: LimbID, distance: Double, forward: SIMD2<Double> = SIMD2(1, 0), correction: SIMD2<Double> = .zero, depthSeparation: Double = 0) {
         let hind = limb == .rearLeft || limb == .rearRight
         let far = limb == .rearLeft || limb == .frontLeft
         let length = Double(GroundStride.length)
@@ -29,11 +29,13 @@ public struct WalkingLimb: Sendable {
         swing = t
         planted = phase < duty
         roll = arc * (1 - t)
-        root = Vec3(side, (hind ? 0.394 : 0.406) + height, center + lateral)
-        paw = Vec3(side, 0.081 + lift + step * forward.y + correction.y, center + lateral + step * forward.x + correction.x)
-        let fraction = hind ? 0.20 : 0.15
-        ankle = Vec3(side, paw.y + (hind ? 0.076 : 0.058),
-                     paw.z - (hind ? 0.038 : 0.026) + (center - paw.z) * fraction + roll * (hind ? -0.016 : 0.050))
+        let perspective = far ? min(0.025, max(0, depthSeparation)) : 0
+        let shoulder = step * forward.x * (hind ? 0.037 : 0.115)
+        root = Vec3(side, (hind ? 0.394 : 0.406) + height + perspective * 0.35, center + lateral + shoulder)
+        paw = Vec3(side, 0.081 + perspective + lift + step * forward.y + correction.y, center + lateral + step * forward.x + correction.x)
+        let fraction = hind ? 0.135 : 0.15
+        ankle = Vec3(side, paw.y + (hind ? 0.078 : 0.057) + roll * (hind ? 0.015 : 0.026),
+                     paw.z - (hind ? 0.038 : 0.026) + (center - paw.z) * fraction + roll * (hind ? -0.010 : 0.069))
         let solution = TwoBoneIKSolver.solve(hip: root, targetPaw: ankle,
             upperLen: hind ? 0.152 : 0.163, lowerLen: hind ? 0.139 : 0.150, bendForward: hind)
         joint = solution.kneePosition

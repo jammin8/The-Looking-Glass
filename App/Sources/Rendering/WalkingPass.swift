@@ -4,6 +4,7 @@ import PortraitMotion
 struct WalkProjection {
     let distance: Double
     let forward: SIMD2<Double>
+    let depthSeparation: Double
     let origin: SIMD2<Double>
     let scale: SIMD2<Double>
 }
@@ -44,9 +45,9 @@ final class WalkingPass {
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return nil }
         for (i, limb) in [LimbID.rearLeft, .frontLeft, .rearRight, .frontRight].enumerated() {
-            let nominal = WalkingLimb(limb, distance: walk.distance, forward: walk.forward)
+            let nominal = WalkingLimb(limb, distance: walk.distance, forward: walk.forward, depthSeparation: walk.depthSeparation)
             let delta = contacts[i].correction(for: nominal, origin: walk.origin, scale: walk.scale)
-            let leg = delta == .zero ? nominal : WalkingLimb(limb, distance: walk.distance, forward: walk.forward, correction: delta)
+            let leg = delta == .zero ? nominal : WalkingLimb(limb, distance: walk.distance, forward: walk.forward, correction: delta, depthSeparation: walk.depthSeparation)
             joints[2 * i] = SIMD4(Float(leg.root.z), Float(leg.root.y), Float(leg.joint.z), Float(leg.joint.y))
             joints[2 * i + 1] = SIMD4(Float(leg.ankle.z), Float(leg.ankle.y), Float(leg.paw.z), Float(leg.paw.y))
             joints[8][i] = Float(leg.roll)
