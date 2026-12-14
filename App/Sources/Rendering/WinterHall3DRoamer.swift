@@ -1,5 +1,6 @@
 import Foundation
 import simd
+import PortraitCore
 
 struct Room3DSceneMetadata: Decodable, Sendable {
     struct NavTransition: Decodable, Sendable {
@@ -160,7 +161,7 @@ struct RoamerNavigationState: Sendable {
     var segmentEndNode: String
     var segmentProgress: Float
     var facingRight: Bool
-    var dwellRemainingSeconds: Double
+    var lastWalkStart: Double?
     var daybedBlend: Float
     var visitCounter: Int
 }
@@ -192,7 +193,7 @@ final class WinterHall3DRoamer {
     private var worldPos: SIMD3<Float>
     private var facingRight: Bool = false
     private var walkDistanceM: Float = 0.0
-    private var dwellRemainingSeconds: Double = 7.5
+    private var lastWalkStart: Double?
     private var lastUpdateTime: Double? = nil
     private var daybedBlend: Float = 1.0
     private var restPoseBlend: Float = 1.0
@@ -243,7 +244,7 @@ final class WinterHall3DRoamer {
             self.currentNode = s.currentNode
             self.pathQueue = s.pathQueue.filter { parsedNodes[$0] != nil }
             self.facingRight = s.facingRight
-            self.dwellRemainingSeconds = s.dwellRemainingSeconds
+            self.lastWalkStart = s.lastWalkStart
             self.daybedBlend = s.daybedBlend
             self.visitCounter = s.visitCounter
             if s.segmentProgress < 1.0,
@@ -284,7 +285,7 @@ final class WinterHall3DRoamer {
             segmentEndNode: segmentEndNode,
             segmentProgress: segmentProgress,
             facingRight: facingRight,
-            dwellRemainingSeconds: dwellRemainingSeconds,
+            lastWalkStart: lastWalkStart,
             daybedBlend: daybedBlend,
             visitCounter: visitCounter
         )
@@ -373,10 +374,24 @@ final class WinterHall3DRoamer {
             pathQueue = tail
             _ = advanceToNextSegmentIfQueued()
         }
-        dwellRemainingSeconds = 0
     }
 
-    func update(elapsedSeconds: Double, isNightSleep: Bool, drawableAspect: Float) -> RoamingDogRenderState {
+    var restSurface: DogRestSurface {
+        (pathQueue.last ?? segmentEndNode) == "daybed" ? .softBed : .floor
+    }
+
+    func update(elapsedSeconds: Double, behavior: DogBehaviorFrame, drawableAspect: Float) -> RoamingDogRenderState {
+        let isSleeping = behavior.state.isAsleep
+        if behavior.movement == .walk, lastWalkStart != behavior.stateStartedAt {
+            lastWalkStart = behavior.stateStartedAt
+            if segmentProgress >= 1, pathQueue.isEmpty {
+                let choices = preferredZones.filter { $0 != currentNode && nodes[$0] != nil }
+                if !choices.isEmpty {
+                    var random = SplitMix64(seed: behavior.stateStartedAt.bitPattern)
+                    navigate(to: choices[random.nextInt(upperBound: choices.count)])
+                }
+            }
+        }
         let dt: Double
         if let prev = lastUpdateTime {
             dt = max(0.0, min(0.25, elapsedSeconds - prev))
@@ -393,7 +408,7 @@ final class WinterHall3DRoamer {
             let easeIn: Float = segmentStartsFromRest ? min(1.0, 0.22 + 0.78 * (tCur / 0.22)) : 1.0
             let easeOut: Float = endsAtRest ? min(1.0, 0.24 + 0.76 * ((1.0 - tCur) / 0.28)) : 1.0
             let strideCadencePulse: Float = segmentIsJump ? 1.0 : (0.92 + 0.14 * sin(walkDistanceM * 9.8))
-            let baseSpeed: Float = segmentIsJump ? 1.08 : (isNightSleep ? 0.56 : 0.68)
+            let baseSpeed: Float = segmentIsJump ? 1.08 : (isSleeping ? 0.56 : 0.68)
             let speedMps = baseSpeed * min(easeIn, easeOut) * strideCadencePulse
 
             let stepDist = speedMps * Float(dt)
@@ -450,27 +465,8 @@ final class WinterHall3DRoamer {
             if segmentProgress >= 1.0 {
                 currentNode = segmentEndNode
                 worldPos = segmentEndPos
-                if !advanceToNextSegmentIfQueued(fromRest: false) {
-                    if passThroughNodes.contains(currentNode) {
-                        dwellRemainingSeconds = 0.0
-                        triggerNextRoamNow()
-                    } else {
-                        let baseDwell: Double = isNightSleep ? 65.0 : 32.0
-                        dwellRemainingSeconds = baseDwell + Double((visitCounter * 7) % 18)
-                    }
-                }
-            }
-        } else {
-            if !advanceToNextSegmentIfQueued(fromRest: true) {
-                dwellRemainingSeconds -= dt
-                if dwellRemainingSeconds <= 0 {
-                    if isNightSleep && currentNode != "daybed" && nodes["daybed"] != nil {
-                        navigate(to: "daybed")
-                    } else if !isNightSleep {
-                        triggerNextRoamNow()
-                    } else {
-                        dwellRemainingSeconds = 60.0
-                    }
+                if !advanceToNextSegmentIfQueued(fromRest: false), passThroughNodes.contains(currentNode) {
+                    triggerNextRoamNow()
                 }
             }
         }
@@ -510,12 +506,12 @@ final class WinterHall3DRoamer {
         let settledPose: RoamingDogPose
         var poseFlipX = false
         switch currentNode {
-        case "window_seat":
+        case "window_seat" where !isSleeping:
             settledPose = .sitWindow
         case "daybed", "persian_rug", "hearth_apron", "tree_base":
-            settledPose = isNightSleep ? .restAsleep : .restSphinx
+            settledPose = isSleeping ? .restAsleep : .restSphinx
         default:
-            settledPose = isNightSleep ? .restAsleep : .restSphinx
+            settledPose = isSleeping ? .restAsleep : .restSphinx
         }
 
         let activePose: RoamingDogPose

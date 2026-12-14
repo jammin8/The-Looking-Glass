@@ -7,9 +7,6 @@ final class MetalCanvasView: UIView {
     var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
 }
 
-/// Fullscreen, bezel-to-bezel living painting view controller.
-/// Default state shows zero UI chrome. Presents 4-page storybook onboarding on first launch,
-/// and opens owner maintenance & Phase 0A diagnostics via a documented 3-finger double-tap.
 @MainActor
 final class PortraitViewController: UIViewController {
     private let canvasView = MetalCanvasView()
@@ -61,6 +58,7 @@ final class PortraitViewController: UIViewController {
             renderer.roomStyle = session.selectedRoomStyle
             renderer.seasonMode = session.selectedSeasonMode
             self.renderer = renderer
+            session.onDogCue = { [weak renderer] cue in renderer?.pendingDogCue = cue }
             session.onSoftRebuildRequested = { [weak renderer] in
                 renderer?.rebuildCaches()
             }
@@ -90,6 +88,9 @@ final class PortraitViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if session.orientationMode != .autoFollowDevice {
+            requestOrientation(session.orientationMode)
+        }
         if !session.hasCompletedOnboarding && !hasPresentedInitialOnboarding {
             hasPresentedInitialOnboarding = true
             presentOnboarding()
@@ -109,27 +110,29 @@ final class PortraitViewController: UIViewController {
 
     func handleSceneDidBecomeActive() {
         session.handleDidBecomeActive(screen: activeScreen)
-        ambientAudio.restartIfEnabled()
+        ambientAudio.setSuspended(false)
         displayLink?.isPaused = false
     }
 
     func handleSceneWillResignActive() {
+        displayLink?.isPaused = true
         session.handleWillResignOrBackground()
     }
 
     func handleSceneDidEnterBackground() {
         displayLink?.isPaused = true
+        ambientAudio.setSuspended(true)
+        session.sensors.stopAll()
         session.handleWillResignOrBackground()
     }
 
     func handleSceneDidDisconnect() {
         displayLink?.invalidate()
         displayLink = nil
+        ambientAudio.setSuspended(true)
         session.sensors.stopAll()
         session.handleWillResignOrBackground()
     }
-
-    // MARK: - Demand-Driven Display Loop
 
     private func startDisplayLoop() {
         let link = CADisplayLink(target: self, selector: #selector(onDisplayLink(_:)))
@@ -154,14 +157,12 @@ final class PortraitViewController: UIViewController {
                 isNightDimWindow: snapshot.lighting.isNightDimWindow
             )
         }
-        renderer?.draw(into: canvasView.metalLayer, snapshot: snapshot, elapsedSeconds: elapsed)
+        renderer?.draw(into: canvasView.metalLayer, snapshot: snapshot, liveTime: session.liveTime, elapsedSeconds: elapsed)
 
         if isMaintenanceVisible {
             refreshDiagnosticsText()
         }
     }
-
-    // MARK: - Gestures & Onboarding
 
     private func setupGestures() {
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handlePaintingTap(_:)))
@@ -169,14 +170,11 @@ final class PortraitViewController: UIViewController {
         singleTap.numberOfTouchesRequired = 1
         canvasView.addGestureRecognizer(singleTap)
 
-        // Primary settings re-entry gesture: 5 consecutive 2-finger taps within 3.5s
-        // (far more reliable on iPadOS than UITapGestureRecognizer.numberOfTapsRequired = 5).
         let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerSettingsTap))
         twoFingerTap.numberOfTapsRequired = 1
         twoFingerTap.numberOfTouchesRequired = 2
         view.addGestureRecognizer(twoFingerTap)
 
-        // Quick developer/owner diagnostics shortcut: 3-finger double-tap
         let maintenanceTap = UITapGestureRecognizer(target: self, action: #selector(toggleMaintenanceOverlay))
         maintenanceTap.numberOfTapsRequired = 2
         maintenanceTap.numberOfTouchesRequired = 3
@@ -219,7 +217,7 @@ final class PortraitViewController: UIViewController {
             weatherService: session.weatherService,
             selectedRoom: session.selectedRoomStyle,
             selectedOrientation: session.orientationMode,
-            selectedTier: session.sensors.telemetry.activeTier,
+            selectedTier: session.savedSensorTier,
             nightDimEnabled: session.nightDimEnabled
         )
         onboarding.onRoomSelected = { [weak self] style in
@@ -258,8 +256,6 @@ final class PortraitViewController: UIViewController {
         }
         present(onboarding, animated: true)
     }
-
-    // MARK: - Owner Maintenance & Phase 0A Diagnostics Overlay
 
     private func buildMaintenanceOverlay() {
         let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterialDark))
@@ -306,7 +302,7 @@ final class PortraitViewController: UIViewController {
         self.orientationControl = orientSeg
 
         let tierSeg = UISegmentedControl(items: ["T0 Touch", "T1 Knock", "T2 Mic", "T3 Camera"])
-        tierSeg.selectedSegmentIndex = 1
+        tierSeg.selectedSegmentIndex = session.savedSensorTier.rawValue
         tierSeg.addTarget(self, action: #selector(onTierChanged(_:)), for: .valueChanged)
         self.tierControl = tierSeg
 
@@ -407,6 +403,10 @@ final class PortraitViewController: UIViewController {
             case .portrait3x4: return 2
             }
         }()
+        requestOrientation(mode)
+    }
+
+    private func requestOrientation(_ mode: FrameOrientationMode) {
         setNeedsUpdateOfSupportedInterfaceOrientations()
         if let windowScene = view.window?.windowScene {
             let mask: UIInterfaceOrientationMask = switch mode {
@@ -455,7 +455,7 @@ final class PortraitViewController: UIViewController {
         Frame: CPU \(String(format: "%.2f", diag.renderer.rollingFrameMs))ms | GPU \(String(format: "%.2f", diag.renderer.rollingGPUMs))ms | Target: \(diag.renderer.targetFPS) FPS | Cards: \(diag.renderer.activeCardCount)
         RAM: \(String(format: "%.1f", diag.residentMemoryMiB)) MiB | Thermal: \(diag.thermalState) | Power: \(diag.sensor.isOnExternalPower ? "AC" : "Battery")
         Phase: \(diag.worldSnapshot.sky.dayPhase.rawValue) | Weather: \(diag.worldSnapshot.weather.kind.rawValue) (\(diag.weatherStatus))
-        ScreenBright: \(String(format: "%.2f", diag.sensor.lastScreenBrightness)) | Cam: \(diag.sensor.cameraFormatSummary) | EXIF: \(evText)
+        ScreenBright: \(String(format: "%.2f", diag.sensor.lastScreenBrightness)) | Mic: \(diag.sensor.microphoneActive ? "on" : "off") | Cam: \(diag.sensor.cameraFormatSummary) | EXIF: \(evText)
         CacheRebuilds: room=\(diag.renderer.slowCacheRebuilds), dogs=\(diag.renderer.dogPoseRebuilds) | ClockOK: \(diag.clockTrusted)
         """
     }

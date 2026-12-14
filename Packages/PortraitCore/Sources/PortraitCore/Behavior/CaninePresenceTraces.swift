@@ -1,19 +1,16 @@
 import Foundation
 
-/// Size class enabling reusable Cycles shadow/ratio relight passes across multiple family dogs.
 public enum CanineSizeClass: String, Sendable, Codable, Equatable, CaseIterable {
     case small
     case medium
     case large
 }
 
-/// Reusable per-dog physical manifest (`make dog NAME=...` schema) free of hardcoded single-dog assumptions.
 public struct CompanionManifest: Sendable, Codable, Equatable, Identifiable {
     public let id: String
     public let sizeClass: CanineSizeClass
     public let withersHeightMeters: Double
     public let preferredAnchorIDs: [String]
-    /// Scales coat warm firelight grazing specular on dark fur (higher for jet-black coats).
     public let darkCoatSpecularBoost: Double
 
     public init(
@@ -31,12 +28,9 @@ public struct CompanionManifest: Sendable, Codable, Equatable, Identifiable {
     }
 }
 
-/// Viscoelastic physical trace left on velvet cushions & woven rugs ("The Room Remembers Him").
 public struct SurfacePresenceTrace: Sendable, Codable, Equatable {
     public let anchorID: String
-    /// 0...1 indentation depth on velvet cushions (rebounds exponentially over ~4-8 min after departure).
     public var cushionDent: Double
-    /// 0...1 retained warmth & flattened rug pile (persists ~6-10 min; attracts companion dogs!).
     public var warmthLevel: Double
     public var lastOccupiedByDogID: String?
     public var lastUpdatedUnixSeconds: Int64
@@ -56,19 +50,14 @@ public struct SurfacePresenceTrace: Sendable, Codable, Equatable {
     }
 }
 
-/// Brief emotional gaze & ear-swivel cues selling genuine living presence.
 public struct CanineMicroCue: Sendable, Codable, Equatable {
-    /// 0...1 direct out-of-frame eye contact ("looks at viewer, holds, sighs, settles").
     public var directGazeStrength: Double
-    /// 0...1 gentle ribcage sigh pulse synchronized with direct gaze release.
     public var sighExhalePulse: Double
-    /// -1...1 subtle ear swivel azimuth toward a passing companion dog.
     public var earSwivelAzimuth: Double
 
     public static let neutral = CanineMicroCue(directGazeStrength: 0, sighExhalePulse: 0, earSwivelAzimuth: 0)
 }
 
-/// Runtime placement & state for one companion inside the multi-dog coordinator.
 public struct CoordinatedDogState: Sendable, Codable, Equatable, Identifiable {
     public let id: String
     public var anchorID: String
@@ -81,12 +70,6 @@ public struct CoordinatedDogState: Sendable, Codable, Equatable, Identifiable {
     public var microCue: CanineMicroCue
 }
 
-/// Coordinates 1..3 companion dogs under Round 2 Synthesis physical invariants:
-///  - Strict one-dog-per-node slot locking (zero cushion/floor collisions).
-///  - At most ONE dog in transit at a time (bounds A12 HEVC-alpha / ASTC decoder budget to 1 stream).
-///  - Minimum physical spacing >= 0.60 m between visible companions.
-///  - At most 2 dogs visible inside the hall simultaneously (3rd rests peacefully off-stage down the corridor).
-///  - "The Room Remembers Him": rebounding cushion dent, warm rug patch, warm-spot inheritance, ear swivels & direct gaze.
 public struct MultiDogPresenceCoordinator: Sendable, Codable, Equatable {
     public static let minimumSpacingMeters: Double = 0.60
     public static let maxDogsVisibleInHall: Int = 2
@@ -174,7 +157,6 @@ public struct MultiDogPresenceCoordinator: Sendable, Codable, Equatable {
         lhs.manifests == rhs.manifests && lhs.dogs == rhs.dogs && lhs.traces == rhs.traces
     }
 
-    /// Default locked v4 Octagonal Palace Chamber rest anchors `[x, y, axialDepthM]`.
     public static let defaultOctagonalAnchors: [String: [Double]] = [
         "daybed": [0.68, -2.72, 2.55],
         "persian_rug": [-0.55, -1.85, 3.15],
@@ -199,27 +181,23 @@ public struct MultiDogPresenceCoordinator: Sendable, Codable, Equatable {
         return "persian_rug"
     }
 
-    /// Advances viscoelastic cushion dents, rug warmth decay, ear swivels, and occasional direct gaze beats.
     public mutating func step(at now: PortraitTimestamp, dtSeconds: Double) {
         let dt = max(0.0, min(60.0, dtSeconds))
         let occupiedByAnchor: [String: String] = Dictionary(
             uniqueKeysWithValues: dogs.filter { $0.isInHall && !$0.isInTransit }.map { ($0.anchorID, $0.id) }
         )
 
-        // 1. Update every surface trace: deepen while occupied, rebound viscoelastically after departure!
         let allAnchorIDs = Set(traces.keys).union(occupiedByAnchor.keys)
         for aid in allAnchorIDs {
             let info = anchorPositions[aid] ?? (0, 0, 5, false)
             var tr = traces[aid] ?? SurfacePresenceTrace(anchorID: aid, lastUpdatedUnixSeconds: now.unixSeconds)
             if let occupant = occupiedByAnchor[aid] {
                 if info.isCushion {
-                    // Velvet cushion settles smoothly over ~20 s under weight
                     tr.cushionDent = min(1.0, tr.cushionDent + dt / 20.0)
                 }
                 tr.warmthLevel = min(1.0, tr.warmthLevel + dt / 45.0)
                 tr.lastOccupiedByDogID = occupant
             } else {
-                // Cushion rebounds over ~5.5 min (tau = 330 s); rug warmth lingers ~8 min (tau = 480 s)
                 tr.cushionDent *= exp(-dt / 330.0)
                 tr.warmthLevel *= exp(-dt / 480.0)
                 if tr.cushionDent < 0.004 { tr.cushionDent = 0.0 }
@@ -229,7 +207,6 @@ public struct MultiDogPresenceCoordinator: Sendable, Codable, Equatable {
             traces[aid] = tr
         }
 
-        // 2. Ear-swivel cues toward any moving companion + rare calm direct eye-contact beat
         let movingDog = dogs.first { $0.isInHall && $0.isInTransit }
         for i in dogs.indices {
             var cue = CanineMicroCue.neutral
@@ -237,13 +214,11 @@ public struct MultiDogPresenceCoordinator: Sendable, Codable, Equatable {
                 let dx = mover.positionX - dogs[i].positionX
                 cue.earSwivelAzimuth = max(-1.0, min(1.0, dx / 2.5))
             } else if dogs[i].isInHall && !dogs[i].isInTransit {
-                // Rare ~3.5 s direct gaze out of the frame roughly every 7 minutes (staggered per dog)
                 let period: Int64 = 420 + Int64(i * 97)
                 let phase = Double((now.unixSeconds + Int64(i * 131)) % period)
                 if phase >= 0 && phase < 3.6 {
                     let u = phase / 3.6
                     cue.directGazeStrength = sin(u * .pi)
-                    // Gentle sigh exhale near the tail of the gaze before settling back down
                     cue.sighExhalePulse = u > 0.62 ? sin(((u - 0.62) / 0.38) * .pi) : 0.0
                 }
             }
@@ -251,27 +226,19 @@ public struct MultiDogPresenceCoordinator: Sendable, Codable, Equatable {
         }
     }
 
-    /// Requests moving `dogID` to `targetAnchorID` while strictly enforcing:
-    ///   - One-dog-per-node slot lock
-    ///   - Only ONE dog in transit at a time
-    ///   - >= 0.60 m minimum physical spacing from all other visible hall dogs
-    ///   - Max 2 dogs visible in hall simultaneously
     @discardableResult
     public mutating func requestMove(dogID: String, to targetAnchorID: String) -> Bool {
         guard let idx = dogs.firstIndex(where: { $0.id == dogID }),
               let dest = anchorPositions[targetAnchorID] else { return false }
 
-        // Enforce single active transit decoder budget on Apple A12
         let anotherInTransit = dogs.contains { $0.id != dogID && $0.isInTransit }
         guard !anotherInTransit else { return false }
 
         let destIsHall = (targetAnchorID != "corridor_offstage")
         if destIsHall {
-            // Enforce max 2 dogs in hall simultaneously
             let otherInHallCount = dogs.filter { $0.id != dogID && $0.isInHall }.count
             guard otherInHallCount < Self.maxDogsVisibleInHall else { return false }
 
-            // Enforce strict slot locking & >= 0.60 m spacing
             for other in dogs where other.id != dogID && other.isInHall {
                 if other.anchorID == targetAnchorID || other.targetAnchorID == targetAnchorID {
                     return false
@@ -288,7 +255,6 @@ public struct MultiDogPresenceCoordinator: Sendable, Codable, Equatable {
         return true
     }
 
-    /// Completes an active transit cleanly and updates physical occupancy.
     public mutating func completeMove(dogID: String) {
         guard let idx = dogs.firstIndex(where: { $0.id == dogID }),
               let target = dogs[idx].targetAnchorID,
@@ -302,8 +268,6 @@ public struct MultiDogPresenceCoordinator: Sendable, Codable, Equatable {
         dogs[idx].targetAnchorID = nil
     }
 
-    /// Picks the highest-scoring available rest anchor for `dogID`, giving a strong natural bonus
-    /// to a still-warm spot recently vacated by another companion ("warm-spot inheritance")!
     public func recommendedNextAnchor(for dogID: String) -> String? {
         guard let dog = dogs.first(where: { $0.id == dogID }),
               let manifest = manifests.first(where: { $0.id == dogID }) else { return nil }
@@ -320,7 +284,6 @@ public struct MultiDogPresenceCoordinator: Sendable, Codable, Equatable {
 
             var score = manifest.preferredAnchorIDs.contains(aid) ? 1.0 : 0.4
             if let tr = traces[aid], tr.warmthLevel > 0.15, tr.lastOccupiedByDogID != dogID {
-                // Strong natural attraction to a companion's still-warm cushion or rug patch!
                 score += tr.warmthLevel * 1.45
             }
             if score > bestScore {
@@ -331,7 +294,6 @@ public struct MultiDogPresenceCoordinator: Sendable, Codable, Equatable {
         return bestID
     }
 
-    /// Returns visible hall dogs sorted strictly back-to-front by axial camera depth for clean occlusion.
     public var depthSortedHallDogs: [CoordinatedDogState] {
         dogs.filter(\.isInHall).sorted { $0.axialDepthM > $1.axialDepthM }
     }

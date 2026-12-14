@@ -1,10 +1,36 @@
 import AVFoundation
 import Foundation
+import Synchronization
 
-/// Lightweight procedural ambient audio engine (hearth wood crackle + leaded-glass rain patter).
-/// - OFF by default; explicitly opt-in via settings/hidden frame drawer.
-/// - Automatically mutes smoothly during overnight quiet hours (`isNightDimWindow == true`).
-/// - Uses `.ambient` audio session category so it never interrupts other apps or alarms.
+@MainActor
+enum PortraitAudioSession {
+    private static var recording = false
+    private static var playing = false
+
+    static func setRecording(_ enabled: Bool) throws {
+        recording = enabled
+        try configure()
+    }
+
+    static func setPlaying(_ enabled: Bool) throws {
+        playing = enabled
+        try configure()
+    }
+
+    private static func configure() throws {
+        let session = AVAudioSession.sharedInstance()
+        if recording {
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .mixWithOthers])
+        } else if playing {
+            try session.setCategory(.ambient, mode: .default)
+        } else {
+            try session.setActive(false, options: .notifyOthersOnDeactivation)
+            return
+        }
+        try session.setActive(true)
+    }
+}
+
 @MainActor
 final class AmbientRoomAudioEngine {
     private var engine = AVAudioEngine()
@@ -21,10 +47,9 @@ final class AmbientRoomAudioEngine {
         }
     }
 
-    // Atomic-safe shared synthesis state accessed from audio render callback via lock-free box
     private final class SynthState: @unchecked Sendable {
-        var targetHearthGain: Float = 0.0
-        var targetRainGain: Float = 0.0
+        let targetHearthGain = Atomic<UInt32>(0)
+        let targetRainGain = Atomic<UInt32>(0)
         var currentHearthGain: Float = 0.0
         var currentRainGain: Float = 0.0
         var rngState: UInt64 = 0x517C_C1B7_2722_0A95
@@ -35,13 +60,27 @@ final class AmbientRoomAudioEngine {
     }
 
     private let synth = SynthState()
-    private var observers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+    private var suspended = false
+
+    deinit {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func setSuspended(_ value: Bool) {
+        suspended = value
+        if value {
+            stop()
+        } else {
+            restartIfEnabled()
+        }
+    }
 
     init() {
         #if os(iOS)
         let center = NotificationCenter.default
-        // A phone call, Siri or another app can interrupt the session; the engine stays stopped
-        // afterwards unless we restart it, which would silently end the ambience on a 24/7 frame.
         observers.append(center.addObserver(
             forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -49,11 +88,9 @@ final class AmbientRoomAudioEngine {
             let ended = raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .ended
             MainActor.assumeIsolated { if ended { self?.restartIfEnabled() } }
         })
-        // Route changes (headphones, AirPlay) and media-services resets reconfigure or kill the engine.
         observers.append(center.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main
         ) { [weak self] note in
-            // ObjectIdentifier is Sendable; the engine object itself must not cross isolation.
             let sourceID = (note.object as AnyObject?).map(ObjectIdentifier.init)
             MainActor.assumeIsolated {
                 guard let self, sourceID == ObjectIdentifier(self.engine) else { return }
@@ -65,7 +102,6 @@ final class AmbientRoomAudioEngine {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                // After a media-services reset every engine object is invalid; rebuild from scratch.
                 self.sourceNode = nil
                 self.isStarted = false
                 self.engine = AVAudioEngine()
@@ -75,9 +111,8 @@ final class AmbientRoomAudioEngine {
         #endif
     }
 
-    /// Re-arms the engine after an interruption or route change, if the owner left sound on.
     func restartIfEnabled() {
-        guard isEnabled else { return }
+        guard isEnabled, !suspended else { return }
         if isStarted && engine.isRunning { return }
         stop()
         startIfNeeded()
@@ -85,35 +120,38 @@ final class AmbientRoomAudioEngine {
 
     func update(hearthFire: Float, rainIntensity: Float, isNightDimWindow: Bool) {
         let muted = !isEnabled || isNightDimWindow
-        synth.targetHearthGain = muted ? 0.0 : max(0.0, min(1.0, hearthFire)) * 0.22
-        synth.targetRainGain = muted ? 0.0 : max(0.0, min(1.0, rainIntensity)) * 0.18
+        let hearth = muted ? 0 : max(0, min(1, hearthFire)) * 0.22
+        let rain = muted ? 0 : max(0, min(1, rainIntensity)) * 0.18
+        synth.targetHearthGain.store(hearth.bitPattern, ordering: .relaxed)
+        synth.targetRainGain.store(rain.bitPattern, ordering: .relaxed)
     }
 
     private func startIfNeeded() {
-        guard !isStarted else { return }
-        #if os(iOS)
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.ambient, options: [.mixWithOthers])
-        try? session.setActive(true)
-        #endif
+        guard !isStarted, !suspended else { return }
+        do {
+            try PortraitAudioSession.setPlaying(true)
+        } catch {
+            try? PortraitAudioSession.setPlaying(false)
+            return
+        }
 
         let state = self.synth
-        let node = AVAudioSourceNode { _, _, frameCount, audioBufferList -> OSStatus in
+        let node = AVAudioSourceNode { @Sendable _, _, frameCount, audioBufferList -> OSStatus in
             let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
             let smooth: Float = 0.0005
 
+            let hearth = Float(bitPattern: state.targetHearthGain.load(ordering: .relaxed))
+            let rain = Float(bitPattern: state.targetRainGain.load(ordering: .relaxed))
             for frame in 0..<Int(frameCount) {
-                state.currentHearthGain += (state.targetHearthGain - state.currentHearthGain) * smooth
-                state.currentRainGain += (state.targetRainGain - state.currentRainGain) * smooth
+                state.currentHearthGain += (hearth - state.currentHearthGain) * smooth
+                state.currentRainGain += (rain - state.currentRainGain) * smooth
 
-                // Fast xorshift64* white noise in [-1, 1]
                 state.rngState ^= state.rngState >> 12
                 state.rngState ^= state.rngState << 25
                 state.rngState ^= state.rngState >> 27
                 let u = Float((state.rngState &* 2685821657736338717) >> 40) / Float(1 << 24)
                 let white = u * 2.0 - 1.0
 
-                // Low warm hearth rumble + sparse crisp wood-ember crackles
                 state.lpHearth = state.lpHearth * 0.965 + white * 0.035
                 if u > 0.99965 && state.currentHearthGain > 0.01 {
                     state.crackleEnv = 0.75 + (u - 0.99965) * 600.0
@@ -121,7 +159,6 @@ final class AmbientRoomAudioEngine {
                 state.crackleEnv *= 0.94
                 let hearthSample = (state.lpHearth * 1.4 + white * state.crackleEnv * 0.45) * state.currentHearthGain
 
-                // Soft band-passed rain patter against leaded glass
                 let hp = white - state.hpRainPrev * 0.85
                 state.hpRainPrev = white
                 state.lpRain = state.lpRain * 0.78 + hp * 0.22
@@ -146,6 +183,7 @@ final class AmbientRoomAudioEngine {
             isStarted = true
         } catch {
             engine.detach(node)
+            try? PortraitAudioSession.setPlaying(false)
         }
     }
 
@@ -157,5 +195,6 @@ final class AmbientRoomAudioEngine {
             sourceNode = nil
         }
         isStarted = false
+        try? PortraitAudioSession.setPlaying(false)
     }
 }

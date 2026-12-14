@@ -27,10 +27,9 @@ struct PortraitCoreTests {
 
     @Test("ClockSanityGuard blocks 1970/2001 dead-battery clock resets and backward jumps")
     func clockSanityGuardProtectsAlmanac() {
-        let checkpoint = PortraitTimestamp(unixSeconds: 1_796_860_800) // Dec 2026
+        let checkpoint = PortraitTimestamp(unixSeconds: 1_796_860_800)
         var guardClock = ClockSanityGuard(initialCheckpoint: checkpoint, initialMonotonicSeconds: 100)
 
-        // Dead battery boots at 1970-01-01
         let (resolved1, trusted1) = guardClock.resolve(
             wallClock: PortraitTimestamp(unixSeconds: 0),
             monotonicSeconds: 160
@@ -38,7 +37,6 @@ struct PortraitCoreTests {
         #expect(trusted1 == false)
         #expect(resolved1.unixSeconds == checkpoint.unixSeconds + 60)
 
-        // Wall clock recovers later
         let recovered = PortraitTimestamp(unixSeconds: checkpoint.unixSeconds + 120)
         let (resolved2, trusted2) = guardClock.resolve(wallClock: recovered, monotonicSeconds: 220)
         #expect(trusted2 == true)
@@ -110,7 +108,6 @@ struct PortraitCoreTests {
         let w1 = scheduler.window(forBlock: 341)
         #expect(w1.startDayEpoch - w0.endDayEpoch >= 24)
 
-        // First night of window: sensors enabled, no presence -> does NOT fire yet
         let firstNightDate = CivilDate(
             timestamp: PortraitTimestamp(unixSeconds: w0.startDayEpoch * 86_400 + 21 * 3600)
         )
@@ -124,12 +121,10 @@ struct PortraitCoreTests {
         #expect(resNoPresence == nil)
         #expect(ledger.consumedWindowIDs.isEmpty)
 
-        // Developer preview does NOT mutate ledger
         let preview = scheduler.makePreviewEvent(at: firstNightDate.toTimestamp())
         #expect(preview.isPreview == true)
         #expect(ledger.consumedWindowIDs.isEmpty)
 
-        // Presence >= 120s fires once and records window ID only
         let resPresence = scheduler.evaluate(
             now: firstNightDate.toTimestamp(),
             localDate: firstNightDate,
@@ -140,7 +135,6 @@ struct PortraitCoreTests {
         #expect(resPresence != nil)
         #expect(ledger.hasConsumed(w0.windowID))
 
-        // Repeat call (e.g. after reboot) is idempotently blocked by ledger
         let resRepeat = scheduler.evaluate(
             now: firstNightDate.toTimestamp().adding(seconds: 600),
             localDate: firstNightDate,
@@ -150,7 +144,6 @@ struct PortraitCoreTests {
         )
         #expect(resRepeat == nil)
 
-        // Final-night fallback fires autonomously when sensors are disabled
         let finalNightDate = CivilDate(
             timestamp: PortraitTimestamp(unixSeconds: w1.endDayEpoch * 86_400 + 23 * 3600)
         )
@@ -188,7 +181,6 @@ struct PortraitCoreTests {
         #expect(engineA.reservations == engineB.reservations)
         #expect(engineA.diagnostics == engineB.diagnostics)
 
-        // Simulate 14-day power outage jump: must reconcile cleanly without replay storm
         let transitionsBefore = engineA.diagnostics.totalTransitions
         let afterJump = t0.adding(seconds: 120 * 60 + 14 * 86_400)
         engineA.advance(wallClock: afterJump, monotonicSeconds: 120 * 60 + 10)
@@ -208,7 +200,6 @@ struct PortraitCoreTests {
         let state1 = PersistedWorldState(packageID: "demo-portrait", packageVersion: "1.0.0", engine: engine)
         try store.save(state1)
 
-        // Second save populates last-good backup
         try store.save(state1)
         if case .loadedPrimary(let loaded) = store.load() {
             #expect(loaded == state1)
@@ -216,7 +207,6 @@ struct PortraitCoreTests {
             Issue.record("Expected loadedPrimary")
         }
 
-        // Corrupt primary file -> must automatically recover from backup
         try Data("{corrupt json".utf8).write(to: store.primaryURL)
         if case .recoveredFromBackup(let recovered) = store.load() {
             #expect(recovered == state1)
@@ -235,7 +225,6 @@ struct PortraitCoreTests {
         }
         try PackageValidator.validatePath("environment/room_day.ktx")
 
-        // Build a minimal valid store-only ZIP (method 0)
         func makeLocalHeader(path: String, payload: Data, method: UInt16) -> Data {
             var d = Data()
             func appendU16(_ v: UInt16) {
@@ -270,15 +259,54 @@ struct PortraitCoreTests {
         #expect(entries.count == 1)
         #expect(entries[0].path == "manifest.json")
 
+        for invalid in [Data(), validZip + validZip, validZip + Data([0])] {
+            #expect(throws: PackageValidationError.self) {
+                _ = try PackageValidator.inspectStoreOnlyZip(invalid)
+            }
+        }
         let compressedZip = makeLocalHeader(path: "manifest.json", payload: Data("{}".utf8), method: 8)
         #expect(throws: PackageValidationError.self) {
             _ = try PackageValidator.inspectStoreOnlyZip(compressedZip)
         }
     }
 
+    @Test("Resume cancels abandoned routes and reserves each occupied spot")
+    func interruptedRoute() throws {
+        let start = PortraitTimestamp(unixSeconds: 1_767_268_800)
+        var engine = WorldEngine(worldSeed: 12345, initialWallClock: start)
+        for step in 1...3600 {
+            let time = Int64(step)
+            engine.advance(wallClock: start.adding(seconds: time), monotonicSeconds: time)
+            if !engine.dogs.contains(where: { $0.targetSpotID != nil }) { continue }
+            let later = time + 7200
+            engine.reconcileAfterResume(wallClock: start.adding(seconds: later), monotonicSeconds: later)
+            for dog in engine.dogs {
+                #expect(dog.targetSpotID == nil)
+                #expect(engine.reservations.reservedSpot(for: dog.id) == dog.currentSpotID)
+            }
+            #expect(!engine.reservations.hasCapacityViolation(in: engine.room))
+            return
+        }
+        Issue.record("No route began")
+    }
+
+    @Test("Rare preview is visible on the live clock and leaves scheduling alone")
+    func previewIsolation() {
+        let start = PortraitTimestamp(unixSeconds: 1_767_268_800)
+        var engine = WorldEngine(worldSeed: 12345, initialWallClock: start)
+        let ledger = engine.ledger
+        engine.triggerRareEventPreview(at: start, monotonicSeconds: 0)
+        engine.advance(wallClock: start.adding(seconds: 2), monotonicSeconds: 2)
+        let snapshot = engine.renderSnapshot(displayTimestampOverride: start.adding(seconds: 3600))
+        #expect(snapshot.activeRareEvent?.isPreview == true)
+        #expect(snapshot.spectralIntensity > 0)
+        #expect(engine.activeRareEvent == nil)
+        #expect(engine.ledger == ledger)
+    }
+
     @Test("Time preview override leaves live ClockSanityGuard untouched and restore(from:) preserves state")
     func timePreviewAndStateRestore() {
-        let t0 = PortraitTimestamp(unixSeconds: 1_767_268_800) // midday
+        let t0 = PortraitTimestamp(unixSeconds: 1_767_268_800)
         var engine = WorldEngine(worldSeed: 9001, initialWallClock: t0)
         for step in 1...40 {
             engine.advance(wallClock: t0.adding(seconds: Int64(step * 60)), monotonicSeconds: Int64(step * 60))
@@ -314,8 +342,7 @@ struct PortraitCoreTests {
         #expect(auto.isYuleTreeVisible(month: 1, day: 7) == false)
         #expect(auto.isYuleTreeVisible(month: 2, day: 14) == false)
 
-        // Sim clock resolution matches CivilDate rather than wall Date()
-        let feb14 = PortraitTimestamp(unixSeconds: 1_771_027_200) // 2026-02-14 00:00:00 UTC
+        let feb14 = PortraitTimestamp(unixSeconds: 1_771_027_200)
         #expect(auto.resolvedSeason(at: feb14, utcOffsetSeconds: 0) == .winterYule)
         #expect(auto.resolvedSeason(at: feb14, utcOffsetSeconds: 0, northernHemisphere: false) == .summerGreen)
     }
@@ -332,7 +359,6 @@ struct PortraitCoreTests {
         let propsBefore = engine.props
         let ledgerBefore = engine.ledger
 
-        // Simulate DST spring-forward (+1h) and night-dim toggle in place
         let oldOffset = engine.almanac.location.utcOffsetSeconds
         engine.updateUtcOffsetSeconds(oldOffset + 3600)
         engine.updateNightDim(NightDimSchedule(

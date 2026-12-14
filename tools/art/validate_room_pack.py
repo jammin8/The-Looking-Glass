@@ -1,18 +1,4 @@
 #!/usr/bin/env python3
-"""
-Pure-stdlib A12 room pack validator for The Looking Glass.
-
-Validates both Portrait and Landscape room packs without requiring numpy, PIL,
-or Blender so `make verify-pack` runs cleanly on any CI/Linux/macOS host:
-  1. Required asset presence & non-zero sizes.
-  2. PNG integrity, dimensions, bit depth, and strict zero-metadata check
-     (rejects tEXt / iTXt / zTXt / eXIf chunks so zero PII or tool metadata ships).
-  3. Linear 16-bit axial depth sanity (ensures 16-bit grayscale, non-degenerate range).
-  4. Scene JSON camera matrix, depth bounds, and NavMesh edge integrity.
-  5. Candle emitters manifest: count <= 56, valid UV bounds, hearthArchRect,
-     reflectionZones, breathPaneUV, and galaxyCenterUV.
-  6. Spatial light probe grid completeness (`gridSize^2` probes, valid vectors).
-"""
 
 from __future__ import annotations
 
@@ -48,7 +34,6 @@ EXPECTED_DIMS = {
 
 
 def inspect_png(path: Path) -> tuple[int, int, int, int, list[str]]:
-    """Parse PNG IHDR and chunk headers using pure Python stdlib."""
     data = path.read_bytes()
     if len(data) < 33 or data[:8] != PNG_SIGNATURE:
         raise ValueError(f"{path.name}: invalid PNG signature")
@@ -68,6 +53,8 @@ def inspect_png(path: Path) -> tuple[int, int, int, int, list[str]]:
         if crc_end > len(data):
             raise ValueError(f"{path.name}: truncated PNG chunk {ctype!r}")
 
+        if zlib.crc32(data[offset + 4:payload_end]) != struct.unpack(">I", data[payload_end:crc_end])[0]:
+            raise ValueError(f"corrupt PNG chunk {ctype!r}")
         if ctype == b"IHDR":
             width, height, bit_depth, color_type = struct.unpack(
                 ">IIBB", data[payload_start : payload_start + 10]
@@ -87,7 +74,6 @@ def inspect_png(path: Path) -> tuple[int, int, int, int, list[str]]:
 
 
 def sample_depth16_stats(path: Path) -> tuple[int, int, float]:
-    """Decompress a 16-bit grayscale PNG (filter 0/1/2/3/4) on sampled rows to verify linear range."""
     data = path.read_bytes()
     offset = 8
     width = height = bit_depth = color_type = 0
@@ -125,17 +111,17 @@ def sample_depth16_stats(path: Path) -> tuple[int, int, float]:
         row_start = y * (1 + stride)
         ftype = raw[row_start]
         cur = bytearray(raw[row_start + 1 : row_start + 1 + stride])
-        if ftype == 1:  # Sub
+        if ftype == 1:
             for i in range(bpp, stride):
                 cur[i] = (cur[i] + cur[i - bpp]) & 0xFF
-        elif ftype == 2:  # Up
+        elif ftype == 2:
             for i in range(stride):
                 cur[i] = (cur[i] + prev[i]) & 0xFF
-        elif ftype == 3:  # Average
+        elif ftype == 3:
             for i in range(stride):
                 left = cur[i - bpp] if i >= bpp else 0
                 cur[i] = (cur[i] + ((left + prev[i]) >> 1)) & 0xFF
-        elif ftype == 4:  # Paeth
+        elif ftype == 4:
             for i in range(stride):
                 a = cur[i - bpp] if i >= bpp else 0
                 b = prev[i]
@@ -162,6 +148,27 @@ def sample_depth16_stats(path: Path) -> tuple[int, int, float]:
     return min_val, max_val, mean_norm
 
 
+GROUPS = ("sky", "key", "hearth", "candles", "yule")
+PACKABLE = {"plate_day", "plate_dusk", "plate_night", "mask_glass_oak_vault", "hearth_fire_flipbook",
+            "dog_chair_patch", "dog_chair_blink_patch", *("lg_" + group for group in GROUPS)}
+
+
+def inspect_ktx(path: Path) -> tuple[int, int]:
+    with path.open("rb") as stream:
+        if stream.read(12) != b"\xabKTX 11\xbb\r\n\x1a\n":
+            raise ValueError("invalid KTX1 signature")
+        fields = struct.unpack("<13I", stream.read(52))
+        endian, kind, size, fmt, internal, _, width, height, depth, arrays, faces, levels, metadata = fields
+        expected = 0x93B0 if path.stem == "mask_glass_oak_vault" else 0x93D0
+        if (endian, kind, size, fmt, internal, depth, arrays, faces, levels) != (0x04030201, 0, 1, 0, expected, 0, 0, 1, 1):
+            raise ValueError("expected one ASTC 4x4 level with matching color space")
+        stream.seek(metadata, 1)
+        length, = struct.unpack("<I", stream.read(4))
+        if length != ((width + 3) // 4) * ((height + 3) // 4) * 16 or stream.tell() + length != path.stat().st_size:
+            raise ValueError("invalid ASTC payload length")
+        return width, height
+
+
 def validate_orientation(orient_dir: Path, orientation: str) -> list[str]:
     errors: list[str] = []
     if not orient_dir.is_dir():
@@ -169,37 +176,40 @@ def validate_orientation(orient_dir: Path, orientation: str) -> list[str]:
 
     exp_w, exp_h = EXPECTED_DIMS[orientation]
 
-    for fname in REQUIRED_FILES:
+    files = list(REQUIRED_FILES)
+    if (orient_dir / "light_groups_manifest.json").exists() or any(orient_dir.glob("lg_*")):
+        files += [f"lg_{group}.png" for group in GROUPS] + ["hearth_fire_flipbook.png", "light_groups_manifest.json"]
+    if any(orient_dir.glob("dog_chair*")):
+        files += ["dog_chair_patch.png", "dog_chair_blink_patch.png"]
+    for fname in files:
         fpath = orient_dir / fname
+        if fpath.stem in PACKABLE and fpath.with_suffix(".ktx").exists():
+            fpath = fpath.with_suffix(".ktx")
         if not fpath.is_file() or fpath.stat().st_size == 0:
             errors.append(f"{orientation}/{fname}: missing or empty")
-
-    if errors:
-        return errors
-
-    # Check PNG dimensions, bit depth, and strict zero-metadata hygiene
-    for png_name in (
-        "plate_day.png",
-        "plate_dusk.png",
-        "plate_night.png",
-        "winter_hall_depth16.png",
-        "winter_hall_floor_mask.png",
-        "mask_glass_oak_vault.png",
-        "winter_hall_lightmap.png",
-    ):
-        fpath = orient_dir / png_name
+            continue
         try:
-            w, h, bd, _ct, forbidden = inspect_png(fpath)
-            if forbidden:
-                errors.append(f"{orientation}/{png_name}: forbidden metadata chunks {forbidden}")
-            if png_name != "winter_hall_lightmap.png" and (w, h) != (exp_w, exp_h):
-                errors.append(f"{orientation}/{png_name}: expected {exp_w}x{exp_h}, got {w}x{h}")
-            if png_name == "winter_hall_depth16.png" and bd != 16:
-                errors.append(f"{orientation}/{png_name}: expected 16-bit depth, got {bd}-bit")
+            if fpath.suffix == ".ktx":
+                w, h = inspect_ktx(fpath)
+            elif fpath.suffix == ".png":
+                w, h, bd, _ct, forbidden = inspect_png(fpath)
+                if forbidden:
+                    errors.append(f"{orientation}/{fname}: forbidden metadata chunks {forbidden}")
+                if fname == "winter_hall_depth16.png" and bd != 16:
+                    errors.append(f"{orientation}/{fname}: expected 16-bit depth, got {bd}-bit")
+            else:
+                if fname == "light_groups_manifest.json":
+                    manifest = json.loads(fpath.read_text())
+                    scales = manifest["exposureScales"]
+                    if not all(math.isfinite(scales[g]) and scales[g] > 0 for g in GROUPS):
+                        errors.append(f"{orientation}/{fname}: invalid exposure")
+                continue
+            expected = (2048, 2048) if fname == "hearth_fire_flipbook.png" else (exp_w, exp_h)
+            if fname != "winter_hall_lightmap.png" and (w, h) != expected:
+                errors.append(f"{orientation}/{fname}: expected {expected}, got {w}x{h}")
         except Exception as exc:
-            errors.append(f"{orientation}/{png_name}: {exc}")
+            errors.append(f"{orientation}/{fpath.name}: {exc}")
 
-    # Linear depth range sanity check (catches accidental sRGB gamma lift where mean balloons > 0.65)
     try:
         dmin, dmax, dmean = sample_depth16_stats(orient_dir / "winter_hall_depth16.png")
         if dmax <= dmin:
@@ -211,7 +221,7 @@ def validate_orientation(orient_dir: Path, orientation: str) -> list[str]:
     except Exception as exc:
         errors.append(f"{orientation}/winter_hall_depth16.png: {exc}")
 
-    # Scene JSON checks
+
     try:
         scene: dict[str, Any] = json.loads((orient_dir / "winter_hall_scene.json").read_text())
         for mat_key in ("viewMatrix", "projectionMatrix", "viewProjectionMatrix"):
@@ -229,7 +239,7 @@ def validate_orientation(orient_dir: Path, orientation: str) -> list[str]:
     except Exception as exc:
         errors.append(f"{orientation}/winter_hall_scene.json: {exc}")
 
-    # Emitters manifest checks
+
     try:
         em: dict[str, Any] = json.loads((orient_dir / "candle_emitters.json").read_text())
         emitters = em.get("emitters", [])
@@ -251,7 +261,7 @@ def validate_orientation(orient_dir: Path, orientation: str) -> list[str]:
     except Exception as exc:
         errors.append(f"{orientation}/candle_emitters.json: {exc}")
 
-    # Spatial light probes check
+
     try:
         pr: dict[str, Any] = json.loads((orient_dir / "spatial_light_probes.json").read_text())
         n = int(pr.get("gridSize", 0))

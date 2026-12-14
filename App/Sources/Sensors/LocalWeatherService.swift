@@ -5,16 +5,12 @@ import PortraitCore
 import UIKit
 #endif
 
-/// Coarse location & optional Wi-Fi local weather service.
-/// - Requests reduced-accuracy When-In-Use location ONLY when explicitly requested in onboarding/settings.
-/// - Rounds coordinates to 0.1° (~10 km) and stores them locally; never tracks continuously.
-/// - Pulls current weather condition over Wi-Fi via Open-Meteo (zero API key, zero tracking),
-///   falling back seamlessly to `PortraitCore`'s offline Almanac whenever offline or stale.
 @MainActor
 final class LocalWeatherService: NSObject {
     private let locationManager = CLLocationManager()
     private var locationContinuation: CheckedContinuation<CoarseLocation?, Never>?
-    private var lastFetchDate: Date?
+    private var nextFetchUptime: TimeInterval = 0
+    private var locationRevision: UInt64 = 0
 
     private(set) var lastKnownLocation: CoarseLocation
     private(set) var lastStatusSummary: String = "Offline Almanac"
@@ -92,6 +88,8 @@ final class LocalWeatherService: NSObject {
     }
 
     func setManualCity(latitude: Double, longitude: Double, label: String) {
+        locationContinuation?.resume(returning: nil)
+        locationContinuation = nil
         let roundedLat = (latitude * 10.0).rounded() / 10.0
         let roundedLon = (longitude * 10.0).rounded() / 10.0
         let tz = Int64(TimeZone.current.secondsFromGMT())
@@ -111,7 +109,7 @@ final class LocalWeatherService: NSObject {
         case .authorizedWhenInUse, .authorizedAlways:
             break
         @unknown default:
-            break
+            return nil
         }
 
         return await withCheckedContinuation { continuation in
@@ -119,16 +117,18 @@ final class LocalWeatherService: NSObject {
                 existing.resume(returning: nil)
             }
             self.locationContinuation = continuation
-            self.locationManager.requestLocation()
+            if status == .authorizedWhenInUse || status == .authorizedAlways {
+                self.locationManager.requestLocation()
+            }
         }
     }
 
-    /// Fetches coarse weather at most once every 45 minutes when Wi-Fi is available.
     func fetchWeatherIfDue() async -> LiveWeatherSnapshot? {
         guard UserDefaults.standard.bool(forKey: Self.hasLocKey) else { return nil }
-        if let last = lastFetchDate, Date().timeIntervalSince(last) < 2700 {
-            return nil
-        }
+        let uptime = ProcessInfo.processInfo.systemUptime
+        guard uptime >= nextFetchUptime else { return nil }
+        nextFetchUptime = uptime + 600
+        let revision = locationRevision
 
         let lat = String(format: "%.1f", lastKnownLocation.latitudeDegrees)
         let lon = String(format: "%.1f", lastKnownLocation.longitudeDegrees)
@@ -138,10 +138,12 @@ final class LocalWeatherService: NSObject {
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
+        request.allowsCellularAccess = false
         request.cachePolicy = .reloadIgnoringLocalCacheData
 
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
+            guard revision == locationRevision else { return nil }
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 lastStatusSummary = "Weather offline (Almanac fallback)"
                 return nil
@@ -150,7 +152,7 @@ final class LocalWeatherService: NSObject {
             let code = decoded.current.weather_code
             let wind = decoded.current.wind_speed_10m
             let (kind, intensity) = Self.mapWMOCode(code, windKmh: wind)
-            lastFetchDate = Date()
+            nextFetchUptime = ProcessInfo.processInfo.systemUptime + 2700
             lastStatusSummary = "Live Wi-Fi weather: \(kind.rawValue)"
             return LiveWeatherSnapshot(
                 condition: kind,
@@ -160,12 +162,15 @@ final class LocalWeatherService: NSObject {
                 temperatureCelsius: decoded.current.temperature_2m
             )
         } catch {
+            guard revision == locationRevision else { return nil }
             lastStatusSummary = "Offline Almanac active"
             return nil
         }
     }
 
     private func save(location: CoarseLocation) {
+        locationRevision &+= 1
+        nextFetchUptime = 0
         self.lastKnownLocation = location
         let defaults = UserDefaults.standard
         defaults.set(location.latitudeDegrees, forKey: Self.latKey)
@@ -204,7 +209,7 @@ extension LocalWeatherService: CLLocationManagerDelegate {
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         let coord = locations.last?.coordinate
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.locationContinuation != nil else { return }
             if let c = coord {
                 let roundedLat = (c.latitude * 10.0).rounded() / 10.0
                 let roundedLon = (c.longitude * 10.0).rounded() / 10.0
@@ -222,7 +227,7 @@ extension LocalWeatherService: CLLocationManagerDelegate {
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.locationContinuation != nil else { return }
             self.lastStatusSummary = "Location unavailable (offline Almanac)"
             self.locationContinuation?.resume(returning: nil)
             self.locationContinuation = nil

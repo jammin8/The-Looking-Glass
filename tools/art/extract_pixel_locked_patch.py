@@ -1,17 +1,4 @@
 #!/usr/bin/env python3
-"""Extract a pixel-locked RGBA overlay patch from an in-situ render and its empty plate.
-
-The in-situ render (e.g. the dog resting on the chaise) must be rendered from the exact
-locked camera of the empty plate, so the only differing pixels are the subject, its contact
-shadow and its reflection. The patch is written full-frame (same size as the plate) because
-the Metal compositor samples it with the plate's own texture UVs.
-
-    python3 tools/art/extract_pixel_locked_patch.py \
-        --plate plate_dusk.png --in-situ proof.png --out dog_chair_patch.png \
-        [--bbox x0,y0,x1,y1] [--threshold 5] [--feather 3]
-
-Requires numpy and Pillow. Never commit the input or output images to the public repo.
-"""
 
 from __future__ import annotations
 
@@ -67,10 +54,8 @@ def main() -> None:
     else:
         limit[:] = True
 
-    # Background agreement outside the subject proves the render is pixel-locked.
     outside = diff[~limit] if args.bbox else diff
     core = (diff > args.threshold) & limit
-    # Grow into faint contact shadow / fur fringe, then feather for an invisible seam.
     grown = dilate(core, 2) & limit & (diff > args.threshold * 0.4)
     alpha = np.clip(box_blur(grown.astype(np.float32), args.feather), 0.0, 1.0)
     alpha = np.where(core, 1.0, alpha)

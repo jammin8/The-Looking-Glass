@@ -14,11 +14,10 @@ struct ProbeDiagnosticsSnapshot: Sendable {
     var weatherStatus: String
 }
 
-/// Serialized main-actor session owner connecting `WorldEngine`, atomic persistence,
-/// sensor observations, coarse location/weather, multi-room preferences, and Phase 0A diagnostics.
 @MainActor
 final class PortraitSessionController {
     private var engine: WorldEngine
+    var liveTime: PortraitTimestamp { engine.clockGuard.lastTrustedCheckpoint }
     private let store: WorldStateStore
     let sensors: SensorManager
     let weatherService: LocalWeatherService
@@ -33,7 +32,6 @@ final class PortraitSessionController {
     private var lastDisplaySlewUptime: TimeInterval = 0
     private var lastAppliedBrightness: CGFloat = -1
 
-    /// Warm white-point multiplier for the renderer; neutral when night-dim is off.
     private(set) var displayWhitePoint = SIMD3<Float>(1, 1, 1)
 
     var previewHourOffset: Double = 0.0
@@ -55,6 +53,11 @@ final class PortraitSessionController {
     var nightDimEnabled: Bool {
         didSet {
             UserDefaults.standard.set(nightDimEnabled, forKey: Self.nightDimKey)
+            if !nightDimEnabled {
+                restoreScreenBrightness()
+                displaySlew = nil
+                displayWhitePoint = SIMD3<Float>(1, 1, 1)
+            }
             applySettingsInPlace()
         }
     }
@@ -74,7 +77,8 @@ final class PortraitSessionController {
     private static let onboardingDoneKey = "lg_onboarding_done"
     private static let sensorTierKey = "lg_sensor_tier"
 
-    private var savedSensorTier: SensorPrivacyTier
+    var onDogCue: ((Cue) -> Void)?
+    private(set) var savedSensorTier: SensorPrivacyTier
     private var savedPreLaunchBrightness: CGFloat?
     private weak var activeScreen: UIScreen?
 
@@ -141,7 +145,13 @@ final class PortraitSessionController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let now = self.realWallClock()
-                self.engine.ingest(observation: obs, wallClock: now)
+                guard self.engine.ingest(observation: obs, wallClock: now) else { return }
+                switch obs.kind {
+                case .acousticTransient, .frameKnock: self.onDogCue?(.mildSound)
+                case .roomLightsOn: self.onDogCue?(.suddenLight)
+                case .personApproach: self.onDogCue?(.warmFamiliar)
+                default: break
+                }
             }
         }
 
@@ -163,6 +173,7 @@ final class PortraitSessionController {
     }
 
     func updateLocation(_ loc: CoarseLocation) {
+        engine.setLiveWeather(nil)
         engine.updateLocation(loc)
         refreshLiveWeatherAsync()
     }
@@ -176,7 +187,6 @@ final class PortraitSessionController {
 
     func armGiftModeFirstMeeting() {
         giftModeArmed = true
-        // Wake dogs to foreground-ready attentive state on first touch/presence
         let obs = WorldObservation(
             kind: .personApproach,
             tier: .tier0Touch,
@@ -189,15 +199,26 @@ final class PortraitSessionController {
 
     func handleWillResignOrBackground() {
         saveCheckpoint()
-        if let original = savedPreLaunchBrightness, let screen = activeScreen {
+        restoreScreenBrightness()
+    }
+
+    private func restoreScreenBrightness() {
+        if hasCheckedInitialBrightness, let original = savedPreLaunchBrightness, let screen = activeScreen {
             screen.brightness = original
         }
+        hasCheckedInitialBrightness = false
+        savedPreLaunchBrightness = nil
     }
 
     func handleDidBecomeActive(screen: UIScreen?) {
         if let screen {
             activeScreen = screen
-            savedPreLaunchBrightness = screen.brightness
+            if !hasCheckedInitialBrightness {
+                savedPreLaunchBrightness = screen.brightness
+            }
+        }
+        if sensors.telemetry.activeTier != savedSensorTier || savedSensorTier == .tier2Microphone {
+            sensors.setTier(savedSensorTier)
         }
         weatherService.refreshTimeZoneOffset()
         let now = realWallClock()
@@ -246,7 +267,8 @@ final class PortraitSessionController {
         }
 
         let thermal = currentThermalLevel()
-        let onPower = sensors.telemetry.isOnExternalPower
+        let sensor = sensors.telemetry
+        let onPower = sensor.isOnExternalPower
         let previewOverride = previewWallClockOverride()
         let snap = engine.renderSnapshot(
             thermalLevel: thermal,
@@ -254,8 +276,6 @@ final class PortraitSessionController {
             displayTimestampOverride: previewOverride
         )
 
-        // Drive physical screen brightness exclusively from the real wall clock at all hours,
-        // so the time-preview slider never mutates hardware backlight and daytime never sticks at 06:00.
         if nightDimEnabled, let screen {
             let realLighting: LightingWeights
             if previewOverride == nil {
@@ -267,34 +287,37 @@ final class PortraitSessionController {
                     displayTimestampOverride: nil
                 ).lighting
             }
-            // Slew brightness and white point with a 45 s exponential filter instead of stepping the
-            // backlight, so dawn/dusk transitions are invisible on a wall-hung 24/7 frame.
-            let target = realLighting.displayBrightness
+            if savedPreLaunchBrightness == nil {
+                savedPreLaunchBrightness = screen.brightness
+            }
+            let ambientEV = sensor.ambientEV(at: uptime)
+            let target = AmbientDisplaySlewState.targetDisplayState(
+                ambientEV: ambientEV,
+                almanacTargetBrightness: realLighting.displayBrightness,
+                isNightDimWindow: realLighting.isNightDimWindow
+            )
             var slew = displaySlew ?? AmbientDisplaySlewState(
-                initialBrightness: target,
-                initialWhitePointKelvin: AmbientDisplaySlewState.targetDisplayState(
-                    ambientEV: nil, almanacTargetBrightness: target, isNightDimWindow: false
-                ).whitePointKelvin
+                initialBrightness: target.brightness,
+                initialWhitePointKelvin: target.whitePointKelvin
             )
             let dt = displaySlew == nil ? 0 : uptime - lastDisplaySlewUptime
-            slew.step(dtSeconds: dt, ambientEV: nil, almanacTargetBrightness: target, isNightDimWindow: false)
+            slew.step(
+                dtSeconds: dt,
+                ambientEV: ambientEV,
+                almanacTargetBrightness: realLighting.displayBrightness,
+                isNightDimWindow: realLighting.isNightDimWindow
+            )
             displaySlew = slew
             lastDisplaySlewUptime = uptime
             let wp = slew.whitePointLinearMultiplier
             displayWhitePoint = SIMD3<Float>(Float(wp.r), Float(wp.g), Float(wp.b))
 
             let desired = CGFloat(slew.currentBrightness)
-            // 0.004 steps are below perceptual threshold yet keep UIScreen writes to a few per minute.
             if !hasCheckedInitialBrightness || abs(lastAppliedBrightness - desired) > 0.004 {
                 screen.brightness = desired
                 lastAppliedBrightness = desired
             }
             hasCheckedInitialBrightness = true
-        }
-
-        if !nightDimEnabled {
-            displayWhitePoint = SIMD3<Float>(1, 1, 1)
-            displaySlew = nil
         }
 
         return snap
@@ -326,7 +349,11 @@ final class PortraitSessionController {
             packageVersion: "0.1.0",
             engine: engine
         )
-        try? store.save(state)
+        do {
+            try store.save(state)
+        } catch {
+            print("[LookingGlass] Could not save world checkpoint")
+        }
     }
 
     private func applySettingsInPlace() {

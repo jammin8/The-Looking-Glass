@@ -1,5 +1,3 @@
-/// Legal character pose/activity states.
-/// Transitions are strictly checked by `PoseTransitionGraph` so characters never teleport or hard-cut.
 public enum PoseState: String, Sendable, Codable, Equatable, CaseIterable, Hashable {
     case sleeping
     case lyingAwake
@@ -14,7 +12,6 @@ public enum PoseState: String, Sendable, Codable, Equatable, CaseIterable, Hasha
     case offscreen
 }
 
-/// Authoritative legal transition graph (A03 / A04 invariant).
 public enum PoseTransitionGraph {
     public static func allowedNextStates(from state: PoseState) -> [PoseState] {
         switch state {
@@ -47,7 +44,6 @@ public enum PoseTransitionGraph {
         allowedNextStates(from: from).contains(to)
     }
 
-    /// Returns the immediate next legal step toward a desired target pose (multi-step safe).
     public static func nextLegalStep(from current: PoseState, toward goal: PoseState) -> PoseState {
         if isLegalTransition(from: current, to: goal) {
             return goal
@@ -74,10 +70,10 @@ public enum PoseTransitionGraph {
 }
 
 public struct DogTemperament: Sendable, Codable, Equatable {
-    public let curiosity: Double    // 0.0...1.0
-    public let sociability: Double  // 0.0...1.0
-    public let playfulness: Double  // 0.0...1.0
-    public let restfulness: Double  // 0.0...1.0
+    public let curiosity: Double
+    public let sociability: Double
+    public let playfulness: Double
+    public let restfulness: Double
 
     public init(curiosity: Double, sociability: Double, playfulness: Double, restfulness: Double) {
         self.curiosity = max(0.0, min(1.0, curiosity))
@@ -111,7 +107,6 @@ public struct DogProfile: Sendable, Codable, Equatable, Identifiable {
         self.walkSpeedUnitsPerSecond = walkSpeedUnitsPerSecond
     }
 
-    /// Neutral, original placeholder demo dogs for the public repository & App Store demo portrait.
     public static let demoTrio: [DogProfile] = [
         DogProfile(
             id: "demo-dog-1",
@@ -145,12 +140,11 @@ public struct DogState: Sendable, Codable, Equatable, Identifiable {
     public var pose: PoseState
     public var desiredPose: PoseState
     public var facing: FacingDirection
-    public var energy: Double // 0.0 (sleepy) ... 1.0 (fresh)
-    public var socialNeed: Double // 0.0 ... 1.0
+    public var energy: Double
+    public var socialNeed: Double
     public var nextDecisionTime: PortraitTimestamp
     public var enteredPoseAt: PortraitTimestamp
     public var offscreenSince: PortraitTimestamp?
-    /// Optional subtle look-at bias toward viewer [-1...1], fades back to 0 automatically.
     public var viewerGlanceBias: Double
     public var viewerGlanceUntil: PortraitTimestamp?
     public var recentPoses: [PoseState]
@@ -183,7 +177,6 @@ public struct DogState: Sendable, Codable, Equatable, Identifiable {
     }
 }
 
-/// Small bounded persisted state for lived-in room traces (aftermath, blanket, toy).
 public struct PropsState: Sendable, Codable, Equatable {
     public var hearthBlanketRumpled: Bool
     public var toySpotID: String
@@ -217,7 +210,6 @@ public enum ThermalLevel: Int, Sendable, Codable, Equatable, Comparable {
     }
 }
 
-/// Complete, pure render draw-list description emitted by `WorldEngine` for the Metal compositor.
 public struct RenderSnapshot: Sendable, Codable, Equatable {
     public struct DogRenderItem: Sendable, Codable, Equatable {
         public let dogID: String
@@ -246,7 +238,6 @@ public struct RenderSnapshot: Sendable, Codable, Equatable {
     public let spectralIntensity: Double
 }
 
-/// Non-sensitive aggregate counters used for diagnostics and A04/A08 verification.
 public struct SimulationDiagnostics: Sendable, Codable, Equatable {
     public var totalTransitions: Int = 0
     public var illegalTransitionAttempts: Int = 0
@@ -263,8 +254,6 @@ public struct SimulationDiagnostics: Sendable, Codable, Equatable {
     }
 }
 
-/// Pure, interruptible discrete-event world simulation engine.
-/// Evaluates decisions only at `nextDecisionTime` or upon an accepted `WorldObservation`.
 public struct WorldEngine: Sendable {
     public let worldSeed: UInt64
     public private(set) var room: RoomGraph
@@ -281,6 +270,7 @@ public struct WorldEngine: Sendable {
     public private(set) var ledger: EventConsumptionLedger
     public private(set) var debouncer: ObservationDebouncer
     public private(set) var activeRareEvent: ActiveRareEvent?
+    private var previewEvent: ActiveRareEvent?
     public private(set) var liveWeather: LiveWeatherSnapshot?
     public private(set) var diagnostics: SimulationDiagnostics
 
@@ -293,7 +283,7 @@ public struct WorldEngine: Sendable {
         profiles: [DogProfile] = DogProfile.demoTrio,
         location: CoarseLocation = .fictionalStorybookDefault,
         nightDim: NightDimSchedule = .defaultOvernight,
-        initialWallClock: PortraitTimestamp = PortraitTimestamp(unixSeconds: 1_765_324_800), // 2025-12-10 00:00Z
+        initialWallClock: PortraitTimestamp = PortraitTimestamp(unixSeconds: 1_765_324_800),
         initialMonotonicSeconds: Int64 = 0,
         maxEnabledTier: SensorPrivacyTier = .tier1AmbientAndKnock,
         maxOffscreenSeconds: Int64 = 1800
@@ -361,7 +351,6 @@ public struct WorldEngine: Sendable {
         self.lastPresenceMonotonicSeconds = nil
     }
 
-    /// Earliest timestamp when any dog needs its next discrete-event evaluation.
     public var nextScheduledDecisionTime: PortraitTimestamp {
         dogs.map(\.nextDecisionTime).min() ?? clockGuard.lastTrustedCheckpoint.adding(seconds: 60)
     }
@@ -374,14 +363,10 @@ public struct WorldEngine: Sendable {
         debouncer.maxEnabledTier = tier
     }
 
-    /// Updates coarse location (including DST UTC offset) in place without resetting dogs,
-    /// props, RNG state, or the rare-event consumption ledger.
     public mutating func updateLocation(_ location: CoarseLocation) {
         almanac = Almanac(worldSeed: worldSeed, location: location, nightDim: almanac.nightDim)
     }
 
-    /// Updates the UTC timezone offset in place (e.g., across a Daylight Saving Time transition)
-    /// while preserving all simulated entity and ledger state.
     public mutating func updateUtcOffsetSeconds(_ utcOffsetSeconds: Int64) {
         let updated = CoarseLocation(
             latitudeDegrees: almanac.location.latitudeDegrees,
@@ -391,12 +376,10 @@ public struct WorldEngine: Sendable {
         updateLocation(updated)
     }
 
-    /// Updates the overnight dimming schedule in place without wiping world state.
     public mutating func updateNightDim(_ nightDim: NightDimSchedule) {
         almanac = Almanac(worldSeed: worldSeed, location: almanac.location, nightDim: nightDim)
     }
 
-    /// Updates the room navigation graph in place while preserving dogs, props, RNG, and ledger.
     public mutating func updateRoomGraph(_ newRoom: RoomGraph) {
         room = newRoom
         let fallbackSpot = newRoom.spots.first?.id ?? "hearth_rug_center"
@@ -409,13 +392,11 @@ public struct WorldEngine: Sendable {
         }
     }
 
-    /// Developer / owner preview of the rare manifestation. Never mutates `ledger` or normal history.
     public mutating func triggerRareEventPreview(at wallClock: PortraitTimestamp, monotonicSeconds: Int64) {
         let (now, _) = clockGuard.resolve(wallClock: wallClock, monotonicSeconds: monotonicSeconds)
-        activeRareEvent = rareScheduler.makePreviewEvent(at: now)
+        previewEvent = rareScheduler.makePreviewEvent(at: now)
     }
 
-    /// Injects a real or synthetic sensor observation, pre-empting dog decision timers if accepted.
     @discardableResult
     public mutating func ingest(
         observation: WorldObservation,
@@ -424,7 +405,6 @@ public struct WorldEngine: Sendable {
         let (now, _) = clockGuard.resolve(wallClock: wallClock, monotonicSeconds: observation.monotonicSeconds)
         guard debouncer.accept(observation) else { return false }
 
-        // Update continuous presence tracker (transient only; never persisted)
         if observation.kind == .personApproach || observation.kind == .personLinger || observation.kind == .motionPassBy {
             if let last = lastPresenceMonotonicSeconds, observation.monotonicSeconds - last <= 45 {
                 continuousPresenceSeconds += max(0, observation.monotonicSeconds - last)
@@ -436,7 +416,6 @@ public struct WorldEngine: Sendable {
 
         let localDate = CivilDate(timestamp: now, utcOffsetSeconds: almanac.location.utcOffsetSeconds)
 
-        // Subtle probabilistic reaction: never synchronize all 3 dogs.
         var reactedCount = 0
         for i in dogs.indices {
             guard reactedCount < 2 else { break }
@@ -444,7 +423,6 @@ public struct WorldEngine: Sendable {
             let dog = dogs[i]
             if dog.pose == .offscreen { continue }
 
-            // Sleeping dogs mostly keep sleeping unless a knock/approach wakes a curious dog
             let wakeChance: Double
             switch observation.kind {
             case .touchTap, .frameKnock:
@@ -463,7 +441,6 @@ public struct WorldEngine: Sendable {
             reactedCount += 1
             diagnostics.sensorReactionsTriggered += 1
 
-            // Morning greeting delight: first presence of the day triggers a stretch or warm approach
             let isMorningGreeting = (localDate.hour >= 6 && localDate.hour <= 11)
                 && props.morningGreetingDoneDayEpoch != localDate.daysSinceEpoch
                 && (observation.kind == .personApproach || observation.kind == .motionPassBy)
@@ -473,7 +450,7 @@ public struct WorldEngine: Sendable {
                 dogs[i].desiredPose = .stretching
                 dogs[i].viewerGlanceBias = observation.coarseHorizontalZone
                 dogs[i].viewerGlanceUntil = now.adding(seconds: 25)
-                dogs[i].nextDecisionTime = now.adding(seconds: 1) // 0.5–2s responsive reaction
+                dogs[i].nextDecisionTime = now.adding(seconds: 1)
             } else if observation.kind == .roomLightsOff {
                 dogs[i].viewerGlanceBias = 0.0
                 dogs[i].viewerGlanceUntil = now.adding(seconds: 6)
@@ -501,8 +478,6 @@ public struct WorldEngine: Sendable {
         return true
     }
 
-    /// Handles large offline gaps or reboots cleanly without a replay storm (spec §8.2 / A05).
-    /// Resamples plausible resting states from time-of-day priors rather than simulating thousands of missed events.
     public mutating func reconcileAfterResume(
         wallClock: PortraitTimestamp,
         monotonicSeconds: Int64
@@ -518,7 +493,6 @@ public struct WorldEngine: Sendable {
     }
 
     private mutating func reconcileResolved(now: PortraitTimestamp) {
-        // Clear stale active rare event and expired aftermath traces
         if let active = activeRareEvent, !active.isActive(at: now) {
             activeRareEvent = nil
         }
@@ -530,17 +504,23 @@ public struct WorldEngine: Sendable {
         let localDate = CivilDate(timestamp: now, utcOffsetSeconds: almanac.location.utcOffsetSeconds)
         let isNight = localDate.hour < 7 || localDate.hour >= 22
 
+        reservations = SpotReservationTable()
         for i in dogs.indices {
             dogs[i].targetSpotID = nil
             dogs[i].pathRemaining = []
-            if dogs[i].pose == .offscreen {
-                // Bring any long-offscreen dog safely back to a valid visible spot
-                if let fallback = findAvailableVisibleSpot(for: profiles[i]) {
-                    reservations.reserve(spotID: fallback, for: dogs[i].id, in: room)
-                    dogs[i].currentSpotID = fallback
-                    dogs[i].offscreenSince = nil
+            let current = dogs[i].currentSpotID
+            if room.spot(id: current)?.isOffscreen != false ||
+                !reservations.reserve(spotID: current, for: dogs[i].id, in: room) {
+                guard let fallback = findAvailableVisibleSpot(for: profiles[i]) else {
+                    dogs[i].pose = .offscreen
+                    dogs[i].offscreenSince = now
+                    dogs[i].nextDecisionTime = now.adding(seconds: 30)
+                    continue
                 }
+                reservations.reserve(spotID: fallback, for: dogs[i].id, in: room)
+                dogs[i].currentSpotID = fallback
             }
+            dogs[i].offscreenSince = nil
             let settledPose: PoseState = isNight ? .sleeping : (i % 2 == 0 ? .lyingAwake : .sitting)
             dogs[i].pose = settledPose
             dogs[i].desiredPose = settledPose
@@ -550,7 +530,6 @@ public struct WorldEngine: Sendable {
         }
     }
 
-    /// Advances the discrete-event world to `wallClock`. Safe to call at 1 Hz or in big jumps.
     public mutating func advance(
         wallClock: PortraitTimestamp,
         monotonicSeconds: Int64
@@ -558,7 +537,6 @@ public struct WorldEngine: Sendable {
         let prev = clockGuard.lastTrustedCheckpoint
         let (now, _) = clockGuard.resolve(wallClock: wallClock, monotonicSeconds: monotonicSeconds)
 
-        // If a large wall-clock jump happened (e.g., > 30 min suspend), reconcile cleanly instead of replay storm
         if now.unixSeconds - prev.unixSeconds > 1800 {
             reconcileResolved(now: now)
             return
@@ -571,13 +549,11 @@ public struct WorldEngine: Sendable {
         monotonicSeconds: Int64
     ) {
 
-        // Decay presence if no recent sensor pulse
         if let last = lastPresenceMonotonicSeconds, monotonicSeconds - last > 60 {
             continuousPresenceSeconds = 0
             lastPresenceMonotonicSeconds = nil
         }
 
-        // Expire finished rare event or morning aftermath trace
         if let active = activeRareEvent, !active.isActive(at: now) {
             activeRareEvent = nil
         }
@@ -588,7 +564,6 @@ public struct WorldEngine: Sendable {
 
         let localDate = CivilDate(timestamp: now, utcOffsetSeconds: almanac.location.utcOffsetSeconds)
 
-        // Evaluate rare event opportunity window
         if activeRareEvent == nil {
             let sensorsActive = debouncer.maxEnabledTier >= .tier2Microphone
             if let triggered = rareScheduler.evaluate(
@@ -600,7 +575,6 @@ public struct WorldEngine: Sendable {
             ) {
                 activeRareEvent = triggered.event
                 diagnostics.rareEventsFired += 1
-                // Aftermath lingers until ~09:00 the next morning
                 let morningExpiry = PortraitTimestamp(
                     unixSeconds: (localDate.daysSinceEpoch + (localDate.hour >= 12 ? 1 : 0)) * 86_400
                         + 9 * 3600
@@ -611,7 +585,6 @@ public struct WorldEngine: Sendable {
             }
         }
 
-        // Process dogs whose `nextDecisionTime <= now`
         for i in dogs.indices {
             if let until = dogs[i].viewerGlanceUntil, now >= until {
                 dogs[i].viewerGlanceBias = 0.0
@@ -627,7 +600,6 @@ public struct WorldEngine: Sendable {
         let profile = profiles[index]
         var dog = dogs[index]
 
-        // Update physiological needs based on dwell time
         let dwell = max(1, now.unixSeconds - dog.enteredPoseAt.unixSeconds)
         let dwellMinutes = Double(dwell) / 60.0
         switch dog.pose {
@@ -642,7 +614,6 @@ public struct WorldEngine: Sendable {
         }
         dog.socialNeed = min(1.0, dog.socialNeed + 0.015 * dwellMinutes)
 
-        // 1. Enforce maximum offscreen absence
         if dog.pose == .offscreen, let since = dog.offscreenSince,
            now.unixSeconds - since.unixSeconds >= maxOffscreenSeconds {
             if let returnSpot = findAvailableVisibleSpot(for: profile),
@@ -655,7 +626,6 @@ public struct WorldEngine: Sendable {
             }
         }
 
-        // 2. If currently walking along a path, advance one hop
         if dog.pose == .walking, !dog.pathRemaining.isEmpty {
             let nextHop = dog.pathRemaining.removeFirst()
             let prevPos = room.spot(id: dog.currentSpotID)?.position ?? ScenePoint(x: 0.5, y: 0.3)
@@ -689,7 +659,6 @@ public struct WorldEngine: Sendable {
             }
         }
 
-        // 3. If mid-transition toward `desiredPose`, take the next legal step
         if dog.pose != dog.desiredPose {
             let step = PoseTransitionGraph.nextLegalStep(from: dog.pose, toward: dog.desiredPose)
             applyTransition(&dog, to: step, at: now)
@@ -699,17 +668,14 @@ public struct WorldEngine: Sendable {
             return
         }
 
-        // 4. Choose a fresh utility-scored intent
         let isNight = localDate.hour < 6 || localDate.hour >= 22
         let isDawnOrMorning = localDate.hour >= 6 && localDate.hour < 11
 
-        // Attempt a social proposal with another awake dog if sociable & energetic
         if !isNight && dog.pose != .offscreen && dog.energy > 0.45 && dog.socialNeed > 0.55 {
             if let partnerIdx = findSocialPartner(for: index, now: now) {
                 let partnerProfile = profiles[partnerIdx]
                 let acceptProb = 0.35 + 0.50 * partnerProfile.temperament.sociability
                 if rng.nextUnitDouble() < acceptProb {
-                    // Propose shared play or resting near companion
                     let sharedSpotID = dogs[partnerIdx].currentSpotID
                     if reservations.canReserve(spotID: sharedSpotID, for: dog.id, in: room),
                        let path = room.shortestPath(from: dog.currentSpotID, to: sharedSpotID) {
@@ -737,13 +703,11 @@ public struct WorldEngine: Sendable {
             }
         }
 
-        // Score candidate activities for this dog
         let roll = rng.nextUnitDouble()
         let sleepWeight = isNight ? 0.78 : (1.0 - dog.energy) * (0.45 + 0.35 * profile.temperament.restfulness)
         let relocateWeight = isNight ? 0.08 : (0.28 + 0.25 * profile.temperament.curiosity)
 
         if dog.pose == .offscreen {
-            // Return from archway
             if let target = findAvailableVisibleSpot(for: profile),
                let path = room.shortestPath(from: dog.currentSpotID, to: target),
                path.count > 1 {
@@ -779,7 +743,6 @@ public struct WorldEngine: Sendable {
                 dog.nextDecisionTime = now.adding(seconds: Int64(rng.nextInt(in: 45...150)))
             }
         } else {
-            // In-place expressive action (stretch, yawn, watch window, sniff, sit)
             let spot = room.spot(id: dog.currentSpotID)
             let targetPose: PoseState
             if spot?.allowedActivities.contains(.watchWindow) == true && rng.nextUnitDouble() < 0.55 {
@@ -868,7 +831,6 @@ public struct WorldEngine: Sendable {
         for spot in room.spots {
             if spot.id == currentSpotID { continue }
             if spot.isOffscreen && (!allowOffscreen || offscreenOrHeadingCount >= max(1, dogs.count - 1)) {
-                // Always keep at least 1 dog visible in the painting (accounting for dogs en route offscreen)
                 continue
             }
             if reservations.canReserve(spotID: spot.id, for: profile.id, in: room) {
@@ -877,7 +839,6 @@ public struct WorldEngine: Sendable {
         }
         guard !candidates.isEmpty else { return nil }
 
-        // Weight preferred spots higher
         var weights: [Double] = []
         var total = 0.0
         for spot in candidates {
@@ -898,8 +859,6 @@ public struct WorldEngine: Sendable {
         return candidates.last?.id
     }
 
-    /// Restores persisted world entities (dogs, reservations, props, RNG, rare-event ledger)
-    /// before `reconcileAfterResume` fast-forwards across offline downtime.
     public mutating func restore(from persisted: PersistedWorldState) {
         self.rng = persisted.rng
         if persisted.dogs.count == self.profiles.count {
@@ -910,8 +869,6 @@ public struct WorldEngine: Sendable {
         self.ledger = persisted.ledger
     }
 
-    /// Emits a pure render draw-list snapshot for the Metal compositor & thermal/FPS governor.
-    /// `displayTimestampOverride` previews lighting/sky at another time without mutating `clockGuard`.
     public func renderSnapshot(
         thermalLevel: ThermalLevel = .nominal,
         isOnExternalPower: Bool = true,
@@ -929,9 +886,11 @@ public struct WorldEngine: Sendable {
             isOnExternalPower: isOnExternalPower
         )
 
+        let eventTime = clockGuard.lastTrustedCheckpoint
+        let visibleEvent = previewEvent?.isActive(at: eventTime) == true ? previewEvent : activeRareEvent
         let anyActiveMotion = dogs.contains {
             $0.pose == .walking || $0.pose == .playing || $0.pose == .stretching
-        } || activeRareEvent != nil
+        } || visibleEvent != nil
 
         let targetFPS: Int
         let poseUpdateHz: Int
@@ -951,7 +910,7 @@ public struct WorldEngine: Sendable {
                 poseUpdateHz = 10
             } else {
                 targetFPS = anyActiveMotion ? 30 : 12
-                poseUpdateHz = 12 // "On twos" storybook cadence
+                poseUpdateHz = 12
             }
         }
 
@@ -972,9 +931,8 @@ public struct WorldEngine: Sendable {
         }
 
         let spectral: Double
-        if let rare = activeRareEvent, rare.isActive(at: now) {
-            let p = rare.progress(at: now)
-            // Gentle bell-shaped luminous envelope (fade in -> glow -> fade out)
+        if let rare = visibleEvent, rare.isActive(at: eventTime) {
+            let p = rare.progress(at: eventTime)
             spectral = OfflineAstronomy.polySin(p * 3.14159265358979323846)
         } else {
             spectral = 0.0
@@ -991,7 +949,7 @@ public struct WorldEngine: Sendable {
             poseUpdateHz: poseUpdateHz,
             dogs: dogItems,
             props: props,
-            activeRareEvent: activeRareEvent,
+            activeRareEvent: visibleEvent,
             spectralIntensity: spectral
         )
     }

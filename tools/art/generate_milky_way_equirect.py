@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""
-Pure-stdlib J2000 Equatorial Milky Way Equirectangular Texture Generator (1024x512).
-
-Generates a scientifically aligned galactic-plane Milky Way dust-lane & star-cloud
-equirectangular map (RA 0..360 deg horizontally, Dec +90..-90 deg vertically) ready
-for Apple A12 ASTC 4x4 packing (~1.0 MiB) — eliminating dead-pixel procedural dots
-inside the stone Gothic vault dome!
-
-Optionally ingests a public-domain NASA SVS Deep Star Map equirectangular PNG if
-passed via `--nasa-input`, normalizing luminance to museum-grade subtle ceiling levels.
-"""
 
 from __future__ import annotations
 
@@ -20,8 +9,6 @@ import sys
 import zlib
 from pathlib import Path
 
-# J2000 North Galactic Pole (RA = 192.85948 deg, Dec = +27.12825 deg)
-# and Galactic Center (RA = 266.405 deg, Dec = -28.936 deg)
 NGP_RA = math.radians(192.85948)
 NGP_DEC = math.radians(27.12825)
 L_NCP = math.radians(122.93192)
@@ -68,7 +55,6 @@ def fbm3(x: float, y: float, z: float, octaves: int = 4) -> float:
 
 
 def equatorial_to_galactic(ra: float, dec: float) -> tuple[float, float]:
-    """Convert J2000 equatorial (ra, dec) radians to Galactic (l, b) radians."""
     sd = math.sin(dec)
     cd = math.cos(dec)
     s_ngp = math.sin(NGP_DEC)
@@ -101,24 +87,19 @@ def generate_milky_way(out_path: Path, width: int = 1024, height: int = 512) -> 
     two_pi = 2.0 * math.pi
 
     for py in range(height):
-        rows.append(0)  # PNG filter type 0
-        # Dec +90 at top row (py=0) -> -90 at bottom row
+        rows.append(0)
         dec = (0.5 - (py + 0.5) / height) * math.pi
         for px in range(width):
             ra = ((px + 0.5) / width) * two_pi
             gal_l, gal_b = equatorial_to_galactic(ra, dec)
 
-            # Galactic center sits near l = 0 (wrapped to [-pi, pi])
             l_signed = gal_l if gal_l <= math.pi else gal_l - two_pi
 
-            # Broad faint outer stellar halo + tighter bright galactic plane band
             plane_wide = math.exp(-(gal_b * gal_b) / (2.0 * 0.24 * 0.24))
             plane_core = math.exp(-(gal_b * gal_b) / (2.0 * 0.085 * 0.085))
-            # Bulge peaks gently around Sagittarius (l ~ 0) + secondary Cygnus/Carina clouds
             bulge = 0.55 + 0.65 * math.exp(-(l_signed * l_signed) / (2.0 * 0.65 * 0.65))
             cygnus = 0.35 * math.exp(-((gal_l - math.radians(78.0)) ** 2) / (2.0 * 0.28 * 0.28))
 
-            # Seamless 3D galactic-sphere coordinates (zero seam across l = 0 / Sagittarius!)
             cb = math.cos(gal_b)
             gx = cb * math.cos(gal_l)
             gy = cb * math.sin(gal_l)
@@ -131,13 +112,11 @@ def generate_milky_way(out_path: Path, width: int = 1024, height: int = 512) -> 
             density = (plane_wide * 0.36 + plane_core * (bulge + cygnus) * 0.88) * (0.42 + 0.82 * cloud_n) * dust_absorb
             lum = max(0.0, min(1.0, density * 0.72))
 
-            # Warm golden-ivory core in Sagittarius, cool slate-sapphire outer arms
             warm_mix = max(0.0, min(1.0, math.exp(-(l_signed * l_signed) / 0.55) * plane_core))
             r = lum * (0.76 + 0.32 * warm_mix)
             g = lum * (0.82 + 0.14 * warm_mix)
             b = lum * (0.98 - 0.18 * warm_mix)
 
-            # Encode gently into sRGB
             def to_u8(v: float) -> int:
                 c = max(0.0, min(1.0, v))
                 s = c * 12.92 if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055

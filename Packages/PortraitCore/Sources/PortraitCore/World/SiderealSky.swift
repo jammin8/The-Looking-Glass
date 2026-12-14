@@ -1,15 +1,10 @@
 import Foundation
 
-/// Compact J2000 bright-star catalogue entry for the real-sky vault dome projection.
 public struct BrightStar: Sendable, Codable, Equatable {
     public let name: String
-    /// Right ascension in degrees (0..<360, J2000).
     public let raDeg: Double
-    /// Declination in degrees (-90...90, J2000).
     public let decDeg: Double
-    /// Apparent visual magnitude V (smaller = brighter, e.g., Sirius = -1.46).
     public let magnitude: Double
-    /// B-V color index (-0.3 blue-white ... +1.8 deep amber-red).
     public let bvIndex: Double
 
     public init(name: String, raDeg: Double, decDeg: Double, magnitude: Double, bvIndex: Double) {
@@ -20,7 +15,6 @@ public struct BrightStar: Sendable, Codable, Equatable {
         self.bvIndex = bvIndex
     }
 
-    /// Unit direction vector in J2000 equatorial Cartesian coordinates.
     public var equatorialUnitVector: (x: Double, y: Double, z: Double) {
         let ra = raDeg * .pi / 180.0
         let dec = decDeg * .pi / 180.0
@@ -28,29 +22,24 @@ public struct BrightStar: Sendable, Codable, Equatable {
         return (cd * cos(ra), cd * sin(ra), sin(dec))
     }
 
-    /// Approximate linear RGB tint derived from B-V stellar color index (Ballesteros / Planckian fit).
     public var linearRGB: (r: Double, g: Double, b: Double) {
         let bv = max(-0.35, min(2.0, bvIndex))
         let tempK = 4600.0 * (1.0 / (0.92 * bv + 1.7) + 1.0 / (0.92 * bv + 0.62))
         return SiderealSky.kelvinToLinearRGB(tempK)
     }
 
-    /// Relative photon flux normalized so V = 0.0 -> 1.0.
     public var relativeFlux: Double {
         pow(10.0, -0.4 * magnitude)
     }
 }
 
-/// Named celestial night when faint gold-leaf constellation stick-lines glint softly for 90 s.
 public struct ConstellationHighlight: Sendable, Codable, Equatable {
     public let id: String
     public let month: Int
     public let day: Int
-    /// Pairs of star names from `SiderealSky.brightStars` defining stick segments.
     public let segments: [[String]]
 }
 
-/// Deterministic meteor (shooting star) event active at a specific night timestamp.
 public struct MeteorEvent: Sendable, Codable, Equatable {
     public let startUnixSeconds: Int64
     public let durationSeconds: Double
@@ -60,39 +49,28 @@ public struct MeteorEvent: Sendable, Codable, Equatable {
     public let endAltitudeRad: Double
 }
 
-/// Living Sundial solar/lunar directional key parameters driving the shared `key` light group.
 public struct LivingSundialState: Sendable, Codable, Equatable {
     public let solarAltitudeDeg: Double
     public let solarAzimuthDeg: Double
     public let lunarAltitudeDeg: Double
     public let lunarAzimuthDeg: Double
     public let moonIllumination: Double
-    /// Linear tint RGB for the directional `key` light group (2400 K dawn/dusk -> 5600 K noon -> 9500 K moon).
     public let keyTintR: Double
     public let keyTintG: Double
     public let keyTintB: Double
-    /// Overall gain scalar for the directional `key` light group.
     public let keyGain: Double
-    /// Normalized blending weights across 3 optional baked azimuth pools (morning, noon, afternoon).
     public let azimuthWeights: [Double]
-    /// Night-only vault galaxy intensity scalar, strictly capped <= 0.06 peak white luminance.
     public let galaxyPeakLuminance: Double
-    /// 0...1 gold-leaf constellation glint intensity (non-zero only during the 90 s window on ~8 named nights).
     public let constellationGlint: Double
-    /// Active meteor progress (0...1) or nil when no meteor is crossing.
     public let activeMeteor: MeteorEvent?
     public let meteorProgress: Double
 }
 
-/// Pure deterministic sidereal astronomy, real bright-star catalogue, Living Sundial ephemeris,
-/// and night-only stone-vault galaxy restraint math (zero UIKit dependency, bit-reproducible).
 public enum SiderealSky {
-    /// Converts Unix timestamp to Julian Date (UTC).
     public static func julianDate(for timestamp: PortraitTimestamp) -> Double {
         2_440_587.5 + Double(timestamp.unixSeconds) / 86_400.0
     }
 
-    /// Greenwich Mean Sidereal Time in degrees [0, 360) using the IAU 1982 / Meeus formula (< 0.01° error).
     public static func gmstDegrees(for timestamp: PortraitTimestamp) -> Double {
         let jd = julianDate(for: timestamp)
         let d = jd - 2_451_545.0
@@ -105,7 +83,6 @@ public enum SiderealSky {
         return wrapped >= 0.0 ? wrapped : wrapped + 360.0
     }
 
-    /// Local Sidereal Time in degrees [0, 360) at observer longitude (east positive).
     public static func localSiderealTimeDegrees(
         for timestamp: PortraitTimestamp,
         longitudeDegrees: Double
@@ -114,8 +91,6 @@ public enum SiderealSky {
         return lst >= 0.0 ? lst : lst + 360.0
     }
 
-    /// Row-major 3x3 orthogonal matrix transforming Horizontal (East=+X, North=+Y, Zenith=+Z)
-    /// unit vectors into J2000 Equatorial Cartesian unit vectors for the viewer's latitude/longitude.
     public static func equatorialFromHorizontalMatrix(
         timestamp: PortraitTimestamp,
         location: CoarseLocation
@@ -125,14 +100,10 @@ public enum SiderealSky {
         let sp = sin(phi), cp = cos(phi)
         let sl = sin(lst), cl = cos(lst)
 
-        // East unit vector in EQ: (-sin(LST), cos(LST), 0)
         let ex = -sl, ey = cl, ez = 0.0
-        // North unit vector in EQ: (-sin(phi)*cos(LST), -sin(phi)*sin(LST), cos(phi))
         let nx = -sp * cl, ny = -sp * sl, nz = cp
-        // Zenith unit vector in EQ: (cos(phi)*cos(LST), cos(phi)*sin(LST), sin(phi))
         let zx = cp * cl, zy = cp * sl, zz = sp
 
-        // Columns are E, N, Z -> row-major 3x3:
         return [
             ex, nx, zx,
             ey, ny, zy,
@@ -140,7 +111,6 @@ public enum SiderealSky {
         ]
     }
 
-    /// Transforms a Horizontal direction (East, North, Up) into J2000 Equatorial (x, y, z).
     public static func horizontalToEquatorial(
         east: Double,
         north: Double,
@@ -154,7 +124,6 @@ public enum SiderealSky {
         )
     }
 
-    /// Low-precision solar position (altitude & azimuth in degrees, azimuth 0=N, 90=E, 180=S, 270=W).
     public static func solarHorizontalPosition(
         timestamp: PortraitTimestamp,
         location: CoarseLocation
@@ -170,7 +139,6 @@ public enum SiderealSky {
         return equatorialToAltAz(raRad: ra, decRad: dec, timestamp: timestamp, location: location)
     }
 
-    /// Low-precision lunar position + illuminated fraction [0, 1].
     public static func lunarHorizontalPosition(
         timestamp: PortraitTimestamp,
         location: CoarseLocation
@@ -188,7 +156,6 @@ public enum SiderealSky {
         let dec = asin(max(-1.0, min(1.0, sin(lat) * cos(eps) + cos(lat) * sin(eps) * sin(lon))))
         let (alt, az) = equatorialToAltAz(raRad: ra, decRad: dec, timestamp: timestamp, location: location)
 
-        // Synodic lunar phase (29.53058867 days from known new moon J2000 epoch 2451550.1)
         let synodic = 29.53058867
         let age = ((julianDate(for: timestamp) - 2_451_550.1) / synodic)
         let phase = age - floor(age)
@@ -215,7 +182,6 @@ public enum SiderealSky {
         return (alt * 180.0 / .pi, az)
     }
 
-    /// Evaluates the full Living Sundial & restrained night-only vault galaxy state.
     public static func evaluateSundial(
         timestamp: PortraitTimestamp,
         location: CoarseLocation,
@@ -225,7 +191,6 @@ public enum SiderealSky {
         let sun = solarHorizontalPosition(timestamp: timestamp, location: location)
         let moon = lunarHorizontalPosition(timestamp: timestamp, location: location)
 
-        // Shared `key` light group smoothly blends golden dawn/dusk (2400 K) -> noon (5600 K) -> moonlight (9500 K)
         let sunActive = max(0.0, min(1.0, (sun.altitudeDeg + 4.0) / 14.0))
         let cloudAtten = 1.0 - 0.65 * max(0.0, min(1.0, cloudCover))
         let sunGain = max(0.0, min(1.0, (sun.altitudeDeg + 3.0) / 36.0)) * cloudAtten
@@ -242,7 +207,6 @@ public enum SiderealSky {
         let keyG = sunTint.g * wSun + moonTint.g * wMoon
         let keyB = sunTint.b * wSun + moonTint.b * wMoon
 
-        // Smooth 3-azimuth blending weights (morning ~105°, noon ~180°, afternoon ~255°)
         let az = sunActive > 0.15 ? sun.azimuthDeg : moon.azimuthDeg
         let wMorn = max(0.0, 1.0 - abs(az - 105.0) / 85.0)
         let wNoon = max(0.0, 1.0 - abs(az - 180.0) / 85.0)
@@ -250,16 +214,12 @@ public enum SiderealSky {
         let azSum = max(1e-4, wMorn + wNoon + wAft)
         let azWeights = [wMorn / azSum, wNoon / azSum, wAft / azSum]
 
-        // Night-only vault galaxy restraint curve (Round 2 Synthesis):
-        // Smooth 20-minute fade after astronomical dusk (sun < -12°, approximated over -10°..-15°),
-        // modulated by (1 - candlelight) * (1 - 0.6 * moonIllum), strictly capped at <= 6% white luminance!
         let duskRamp = max(0.0, min(1.0, (-10.0 - sun.altitudeDeg) / 5.0))
         let roomDimFactor = max(0.12, 1.0 - 0.72 * max(0.0, min(1.0, candlelight)))
         let moonFactor = 1.0 - 0.60 * moon.illumination
         let rawGalaxy = duskRamp * roomDimFactor * moonFactor * 0.06
         let galaxyPeak = max(0.0, min(0.06, rawGalaxy))
 
-        // Named-night 90-second gold-leaf constellation trace window (22:15:00 .. 22:16:30 local)
         let localDate = CivilDate(timestamp: timestamp, utcOffsetSeconds: location.utcOffsetSeconds)
         var constellationGlint = 0.0
         if duskRamp > 0.2 {
@@ -275,7 +235,6 @@ public enum SiderealSky {
             }
         }
 
-        // Deterministic shooting star (~1 meteor every 3 nights)
         let (meteor, meteorProg) = evaluateMeteor(timestamp: timestamp, localDate: localDate, duskRamp: duskRamp)
 
         return LivingSundialState(
@@ -306,7 +265,6 @@ public enum SiderealSky {
         let hash = (nightKey &* 6_364_136_223_846_793_005) &+ 1_442_695_040_888_963_407
         guard (hash % 3) == 0 else { return (nil, 0.0) }
 
-        // Deterministic minute inside 21:30..23:55 local
         let offsetSec = Int(hash % 8700)
         let startSecOfDay = 21 * 3600 + 30 * 60 + offsetSec
         let curSec = localDate.secondsOfDay
@@ -326,7 +284,6 @@ public enum SiderealSky {
         return (ev, max(0.0, min(1.0, dt / dur)))
     }
 
-    /// Approximate blackbody Kelvin -> normalized linear RGB tint.
     public static func kelvinToLinearRGB(_ kelvin: Double) -> (r: Double, g: Double, b: Double) {
         let t = max(1200.0, min(20_000.0, kelvin)) / 100.0
         let r: Double
@@ -345,14 +302,12 @@ public enum SiderealSky {
             g = max(0.0, min(1.0, (288.1221695283 * pow(t - 60.0, -0.0755148492)) / 255.0))
             b = 1.0
         }
-        // Convert sRGB curve to linear light
         func toLin(_ c: Double) -> Double {
             c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
         }
         return (toLin(r), toLin(g), toLin(b))
     }
 
-    /// 8 named astronomical nights for 90-second gold-leaf constellation glints.
     public static let namedConstellationNights: [ConstellationHighlight] = [
         ConstellationHighlight(
             id: "winter_solstice",
@@ -404,8 +359,6 @@ public enum SiderealSky {
         )
     ]
 
-    /// Core real-sky J2000 bright-star catalogue (naked-eye anchor stars spanning the full celestial sphere;
-    /// deterministic faint background stars supplement up to 300 total PSF stars on GPU).
     public static let brightStars: [BrightStar] = [
         BrightStar(name: "Sirius", raDeg: 101.287, decDeg: -16.716, magnitude: -1.46, bvIndex: 0.00),
         BrightStar(name: "Canopus", raDeg: 95.988, decDeg: -52.696, magnitude: -0.74, bvIndex: 0.15),

@@ -8,13 +8,11 @@ struct LivingRitualsTests {
     @Test("Housekeeping empties corridor recess, includes Sunday-only duster, and clears pine needles")
     func housekeepingAndSeasonalNeedles() {
         var ctrl = LivingRitualsController(worldSeed: 12345)
-        // Transition out of Winter Yule leaves 3 fallen pine needles
         let idleSnap = HousekeepingSnapshot(phase: .idle, phaseProgress: 0, recessToolsVisible: true, actorUVX: 0.5, actorUVY: 0.5, emitCanineTailThumpCue: false)
         ctrl.observeSeasonAndHousekeeping(season: .winterYule, housekeeping: idleSnap)
         ctrl.observeSeasonAndHousekeeping(season: .springBlossom, housekeeping: idleSnap)
         #expect(ctrl.fallenPineNeedlesCount == 3)
 
-        // Find active housekeeping second on a Sunday (2026-03-01 is a Sunday)
         var sawBesom = false
         var sawMop = false
         var sawDuster = false
@@ -38,10 +36,8 @@ struct LivingRitualsTests {
             }
         }
         #expect(sawBesom && sawMop && sawDuster)
-        // Besom swept away the 3 changeover pine needles!
         #expect(ctrl.fallenPineNeedlesCount == 0)
 
-        // On Monday (2026-03-02), feather duster never appears
         var sawMondayDuster = false
         for sec in (9 * 3600 + 45 * 60)...(10 * 3600 + 45 * 60) {
             let d = CivilDate(year: 2026, month: 3, day: 2, hour: sec / 3600, minute: (sec % 3600) / 60, second: sec % 60)
@@ -62,7 +58,6 @@ struct LivingRitualsTests {
         #expect(snap.emitCanineTailThumpCue == true)
         #expect(abs(snap.corridorSpanT - 0.50) < 1e-6)
 
-        // 9 minutes later, chamber candles are 100% lit
         let afterCascade = CivilDate(year: 2026, month: 12, day: 10, hour: 17, minute: 39, second: 30)
         let done = ctrl.evaluateLamplighter(localDate: afterCascade, civilDuskSecondsOfDay: duskSec)
         #expect(done.phase == .idle)
@@ -74,11 +69,8 @@ struct LivingRitualsTests {
         var ctrl = LivingRitualsController(worldSeed: 99)
         let t0 = PortraitTimestamp(unixSeconds: 1_767_268_800)
 
-        // Warm day rejected
         #expect(ctrl.triggerNosePrintIfEligible(at: t0, outdoorTempCelsius: 14.0, absenceSeconds: 3600) == false)
-        // Cold day after absence accepted
         #expect(ctrl.triggerNosePrintIfEligible(at: t0, outdoorTempCelsius: 2.5, absenceSeconds: 3600) == true)
-        // Second trigger within 7 days blocked
         #expect(ctrl.triggerNosePrintIfEligible(at: t0.adding(seconds: 86_400), outdoorTempCelsius: 1.0, absenceSeconds: 3600) == false)
 
         let bloom = ctrl.evaluateNosePrint(at: t0.adding(seconds: 7))

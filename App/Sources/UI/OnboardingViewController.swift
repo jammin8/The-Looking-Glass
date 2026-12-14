@@ -2,9 +2,6 @@ import PortraitCore
 import UIKit
 import UniformTypeIdentifiers
 
-/// 4-page storybook onboarding & owner settings sheet.
-/// Styled with warm parchment & antique ink aesthetics; shown on first launch
-/// and revisit-able anytime via the documented 3-finger double-tap gesture.
 @MainActor
 final class OnboardingViewController: UIViewController {
     var onRoomSelected: ((RoomStyleID) -> Void)?
@@ -171,13 +168,11 @@ final class OnboardingViewController: UIViewController {
             buildSensorsPage()
         default:
             titleLabel.text = "Ready to Frame"
-            subtitleLabel.text = "Import a custom portrait package (.lppkg) or enjoy the built-in companions. Reopen settings anytime with five 2-finger taps in a row."
+            subtitleLabel.text = "Check a portrait package (.lppkg) while using the built-in companions. Reopen settings anytime with five 2-finger taps in a row."
             nextButton.setTitle("Enter the Painting", for: .normal)
             buildFinishPage()
         }
     }
-
-    // MARK: - Page 1: Multi-Room & Orientation Picker
 
     private func buildRoomPickerPage() {
         for room in RoomDefinition.builtInRooms {
@@ -222,8 +217,6 @@ final class OnboardingViewController: UIViewController {
         }, for: .valueChanged)
         bodyStack.addArrangedSubview(orientSeg)
     }
-
-    // MARK: - Page 2: Location & Weather
 
     private func buildLocationPage() {
         let locBtn = UIButton(type: .system)
@@ -294,14 +287,12 @@ final class OnboardingViewController: UIViewController {
         )
     }
 
-    // MARK: - Page 3: Privacy-Ordered Sensor Consent
-
     private func buildSensorsPage() {
         let rows: [(SensorPrivacyTier, String, String)] = [
             (.tier0Touch, "Touch Only (Zero Indicators)", "Companions respond gently to taps. No permissions or OS dots."),
             (.tier1AmbientAndKnock, "Touch + Frame Knock (Zero Indicators)", "Adds subtle reaction to knocking on the wooden frame. Still zero OS dots."),
-            (.tier2Microphone, "Add Sound Transients (Orange OS Dot)", "Opt-in local clap/knock detection. Never records or uploads audio."),
-            (.tier3Camera, "Add Camera Presence & Room Lights (Green OS Dot)", "Opt-in low-FPS motion & room-light sensing. Shows Apple's green dot on screen.")
+            (.tier2Microphone, "Sound Transients (Orange OS Dot)", "Opt-in local clap/knock detection. Never records or uploads audio."),
+            (.tier3Camera, "Camera Presence & Room Lights (Green OS Dot)", "Camera only, without microphone access. Shows Apple's green dot on screen.")
         ]
 
         for (tier, title, desc) in rows {
@@ -325,8 +316,6 @@ final class OnboardingViewController: UIViewController {
         }
     }
 
-    // MARK: - Page 4: Night Dim, Package Import & Gift Mode
-
     private func buildFinishPage() {
         let dimSwitch = UISwitch()
         dimSwitch.isOn = nightDimEnabled
@@ -349,7 +338,7 @@ final class OnboardingViewController: UIViewController {
 
         let importBtn = UIButton(type: .system)
         var impCfg = UIButton.Configuration.bordered()
-        impCfg.title = "Import Portrait Package (.lppkg)"
+        impCfg.title = "Check Portrait Package (.lppkg)"
         impCfg.baseForegroundColor = inkUmber
         importBtn.configuration = impCfg
         importBtn.addAction(UIAction { [weak self] _ in
@@ -359,7 +348,7 @@ final class OnboardingViewController: UIViewController {
 
         packageStatusLabel.font = .italicSystemFont(ofSize: 13)
         packageStatusLabel.textColor = mutedInk
-        packageStatusLabel.text = "Active package: Built-in Demo Companions (or add via Finder / Apple Configurator)"
+        packageStatusLabel.text = "The built-in companions stay active after a package check."
         packageStatusLabel.numberOfLines = 0
         bodyStack.addArrangedSubview(packageStatusLabel)
 
@@ -415,14 +404,30 @@ final class OnboardingViewController: UIViewController {
 extension OnboardingViewController: UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let data = try Data(contentsOf: url)
-            let entries = try PackageValidator.inspectStoreOnlyZip(data)
-            packageStatusLabel.text = "Validated store-only package (\(entries.count) entries) ready for activation."
-        } catch {
-            packageStatusLabel.text = "Package rejected by safety validator: \(error)"
+        packageStatusLabel.text = "Checking package…"
+        Task { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                    guard info.isRegularFile == true, let size = info.fileSize,
+                          size > 0, size <= PackageValidator.maxTotalBytes else {
+                        return "Choose a nonempty portrait package within the size limit."
+                    }
+                    let data = try Data(contentsOf: url, options: .alwaysMapped)
+                    let entries = try PackageValidator.inspectStoreOnlyZip(data)
+                    guard let entry = entries.first(where: { $0.path == "manifest.json" }),
+                          entry.byteLength <= 1_048_576 else { return "Missing or oversized manifest." }
+                    let json = data.subdata(in: entry.dataOffset..<(entry.dataOffset + entry.byteLength))
+                    let manifest = try JSONDecoder().decode(PortraitPackageManifest.self, from: json)
+                    try PackageValidator.validateManifest(manifest, presentPaths: Set(entries.map(\.path)))
+                    return "Manifest and file list checked. Built-in companions remain active."
+                } catch {
+                    return "Could not validate this portrait package."
+                }
+            }.value
+            self?.packageStatusLabel.text = result
         }
     }
 }

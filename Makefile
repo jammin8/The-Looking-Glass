@@ -18,6 +18,5 @@ verify-pack:
 
 verify: hygiene test sim
 
-# Mac only: compress a room pack's orientation folders to ASTC 4x4 .ktx (needs astcenc).
 pack-astc:
 	./tools/art/pack_astc.sh $(PACK_DIR)/portrait $(PACK_DIR)/landscape

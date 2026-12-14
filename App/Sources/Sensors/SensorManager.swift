@@ -12,17 +12,19 @@ struct SensorTelemetry: Sendable {
     var cameraActive: Bool = false
     var cameraFormatSummary: String = "inactive"
     var lastBrightnessValueEV: Double? = nil
+    var lastBrightnessUptime: TimeInterval = 0
+
+    func ambientEV(at uptime: TimeInterval) -> Double? {
+        guard activeTier == .tier3Camera, cameraActive, uptime - lastBrightnessUptime < 10 else { return nil }
+        return lastBrightnessValueEV
+    }
+
     var lastScreenBrightness: Double = 0.0
     var batteryLevel: Float = -1.0
     var isOnExternalPower: Bool = true
     var eventsEmittedCount: Int = 0
 }
 
-/// Implements the 4-tier privacy ladder (ADR-001).
-/// - Tier 0: Touch taps (handled by PortraitViewController).
-/// - Tier 1: CoreMotion 25 Hz frame-knock accelerometer + battery state (zero permissions, zero OS dots).
-/// - Tier 2: Opt-in AVAudioEngine RMS/crest-factor transient detector (zero retention, orange dot).
-/// - Tier 3: Opt-in continuous low-FPS front camera Y-plane motion + EXIF BrightnessValue (zero retention, green dot).
 final class SensorManager: NSObject, @unchecked Sendable {
     var onObservation: (@Sendable (WorldObservation) -> Void)?
 
@@ -32,8 +34,12 @@ final class SensorManager: NSObject, @unchecked Sendable {
     private let motionManager = CMMotionManager()
     private let motionQueue = OperationQueue()
 
-    private var audioEngine: AVAudioEngine?
-    private var audioNoiseFloor: Float = 0.01
+    @MainActor private var audioEngine: AVAudioEngine?
+    private final class MicrophoneState: @unchecked Sendable {
+        var noiseFloor: Float = 0.01
+    }
+
+    @MainActor private var microphoneRequest = 0
 
     private var captureSession: AVCaptureSession?
     private let captureQueue = DispatchQueue(label: "com.lookingglass.camera", qos: .utility)
@@ -73,6 +79,7 @@ final class SensorManager: NSObject, @unchecked Sendable {
         stateLock.unlock()
     }
 
+    @MainActor
     func setTier(_ tier: SensorPrivacyTier) {
         stateLock.lock()
         _telemetry.activeTier = tier
@@ -84,7 +91,7 @@ final class SensorManager: NSObject, @unchecked Sendable {
             stopAccelerometerKnock()
         }
 
-        if tier >= .tier2Microphone {
+        if tier == .tier2Microphone {
             requestAndStartMicrophone()
         } else {
             stopMicrophone()
@@ -97,13 +104,10 @@ final class SensorManager: NSObject, @unchecked Sendable {
         }
     }
 
+    @MainActor
     func stopAll() {
-        stopAccelerometerKnock()
-        stopMicrophone()
-        stopCamera()
+        setTier(.tier0Touch)
     }
-
-    // MARK: - Tier 1: CoreMotion 25 Hz Frame-Knock Detector (Zero Permissions / Zero Dots)
 
     private func startAccelerometerKnock() {
         guard motionManager.isAccelerometerAvailable, !motionManager.isAccelerometerActive else { return }
@@ -142,29 +146,35 @@ final class SensorManager: NSObject, @unchecked Sendable {
         stateLock.unlock()
     }
 
-    // MARK: - Tier 2: Opt-in Transient Microphone Detector (Zero Retention)
-
+    @MainActor
     private func requestAndStartMicrophone() {
-        AVAudioApplication.requestRecordPermission { [weak self] granted in
-            guard let self, granted else { return }
-            guard self.telemetry.activeTier >= .tier2Microphone else { return }
-            self.startMicrophoneCapture()
+        microphoneRequest &+= 1
+        let request = microphoneRequest
+        AVAudioApplication.requestRecordPermission { @Sendable [weak self] granted in
+            Task { @MainActor [weak self] in
+                guard let self, granted, request == self.microphoneRequest,
+                      self.telemetry.activeTier == .tier2Microphone else { return }
+                self.startMicrophoneCapture()
+            }
         }
     }
 
+    @MainActor
     private func startMicrophoneCapture() {
-        guard audioEngine == nil else { return }
+        if audioEngine?.isRunning == true { return }
+        stopMicrophone()
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement, options: [])
-            try session.setActive(true)
-
+            try PortraitAudioSession.setRecording(true)
             let engine = AVAudioEngine()
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
-            guard format.channelCount > 0 else { return }
+            guard format.channelCount > 0, format.sampleRate > 0 else {
+                try? PortraitAudioSession.setRecording(false)
+                return
+            }
 
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            let state = MicrophoneState()
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable [weak self] buffer, _ in
                 guard let self, let samples = buffer.floatChannelData?[0] else { return }
                 let n = Int(buffer.frameLength)
                 guard n > 0 else { return }
@@ -176,11 +186,10 @@ final class SensorManager: NSObject, @unchecked Sendable {
                     if s > peak { peak = s }
                 }
                 let rms = (sumSq / Float(n)).squareRoot()
-                self.audioNoiseFloor = self.audioNoiseFloor * 0.97 + rms * 0.03
+                state.noiseFloor = state.noiseFloor * 0.97 + rms * 0.03
                 let crest = rms > 1e-5 ? (peak / rms) : 0
 
-                // Sharp transient (knock, clap, whistle) well above ambient noise floor
-                if peak > 0.18 && rms > max(0.035, self.audioNoiseFloor * 3.5) && crest > 3.2 {
+                if peak > 0.18 && rms > max(0.035, state.noiseFloor * 3.5) && crest > 3.2 {
                     let obs = WorldObservation(
                         kind: .acousticTransient,
                         tier: .tier2Microphone,
@@ -192,26 +201,31 @@ final class SensorManager: NSObject, @unchecked Sendable {
                 }
             }
 
-            try engine.start()
             self.audioEngine = engine
+            try engine.start()
             stateLock.lock()
             _telemetry.microphoneActive = true
             stateLock.unlock()
         } catch {
+            if audioEngine == nil {
+                try? PortraitAudioSession.setRecording(false)
+            }
             stopMicrophone()
         }
     }
 
+    @MainActor
     private func stopMicrophone() {
-        audioEngine?.inputNode.removeTap(onBus: 0)
-        audioEngine?.stop()
+        microphoneRequest &+= 1
+        guard let engine = audioEngine else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
         audioEngine = nil
+        try? PortraitAudioSession.setRecording(false)
         stateLock.lock()
         _telemetry.microphoneActive = false
         stateLock.unlock()
     }
-
-    // MARK: - Tier 3: Opt-in Low-FPS Front Camera (Y-Plane Motion + EXIF BrightnessValue)
 
     private func requestAndStartCamera() {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -232,7 +246,7 @@ final class SensorManager: NSObject, @unchecked Sendable {
     }
 
     private func startCameraSession() {
-        guard captureSession == nil else { return }
+        guard telemetry.activeTier == .tier3Camera, captureSession == nil else { return }
         guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) else {
             return
         }
@@ -248,9 +262,8 @@ final class SensorManager: NSObject, @unchecked Sendable {
             }
             session.addInput(input)
 
-            // Select smallest resolution format & clamp hardware FPS to its minimum to minimize A12 ISP heat.
             var bestFormat: AVCaptureDevice.Format?
-            var bestMinFPS: Double = 60.0
+            var bestRange: AVFrameRateRange?
             var bestPixels = Int.max
             for fmt in camera.formats {
                 let dims = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
@@ -258,19 +271,19 @@ final class SensorManager: NSObject, @unchecked Sendable {
                 guard let range = fmt.videoSupportedFrameRateRanges.min(by: { $0.minFrameRate < $1.minFrameRate }) else {
                     continue
                 }
-                if pixels < bestPixels || (pixels == bestPixels && range.minFrameRate < bestMinFPS) {
+                if pixels < bestPixels || (pixels == bestPixels && range.minFrameRate < (bestRange?.minFrameRate ?? .infinity)) {
                     bestPixels = pixels
-                    bestMinFPS = range.minFrameRate
+                    bestRange = range
                     bestFormat = fmt
                 }
             }
 
             var summary = "default"
-            if let chosen = bestFormat {
+            if let chosen = bestFormat, let range = bestRange {
                 try camera.lockForConfiguration()
                 camera.activeFormat = chosen
-                let minFPS = max(1.0, bestMinFPS)
-                let minDuration = CMTime(value: 1, timescale: CMTimeScale(minFPS.rounded()))
+                let minFPS = range.minFrameRate
+                let minDuration = range.maxFrameDuration
                 camera.activeVideoMinFrameDuration = minDuration
                 camera.activeVideoMaxFrameDuration = minDuration
                 camera.unlockForConfiguration()
@@ -291,8 +304,9 @@ final class SensorManager: NSObject, @unchecked Sendable {
             }
             session.addOutput(output)
             session.commitConfiguration()
+            guard telemetry.activeTier == .tier3Camera else { return }
             session.startRunning()
-
+            guard session.isRunning else { return }
             captureSession = session
             stateLock.lock()
             _telemetry.cameraActive = true
@@ -313,6 +327,7 @@ final class SensorManager: NSObject, @unchecked Sendable {
             self.baselineBrightnessEV = nil
             self.stateLock.lock()
             self._telemetry.cameraActive = false
+            self._telemetry.lastBrightnessValueEV = nil
             self._telemetry.cameraFormatSummary = "inactive"
             self.stateLock.unlock()
         }
@@ -320,6 +335,12 @@ final class SensorManager: NSObject, @unchecked Sendable {
 
     private func emit(_ obs: WorldObservation) {
         stateLock.lock()
+        let tier = _telemetry.activeTier
+        let enabled = obs.tier == .tier1AmbientAndKnock ? tier >= obs.tier : tier == obs.tier
+        guard enabled else {
+            stateLock.unlock()
+            return
+        }
         _telemetry.eventsEmittedCount += 1
         stateLock.unlock()
         onObservation?(obs)
@@ -332,16 +353,17 @@ extension SensorManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        // 1. Read EXIF BrightnessValue for reliable room-light on/off sensing (immune to auto-exposure flattening)
+        guard telemetry.activeTier == .tier3Camera else { return }
         if let metadata = CMCopyDictionaryOfAttachments(
             allocator: kCFAllocatorDefault,
             target: sampleBuffer,
             attachmentMode: kCMAttachmentMode_ShouldPropagate
         ) as? [String: Any],
            let exif = metadata[kCGImagePropertyExifDictionary as String] as? [String: Any],
-           let bv = exif[kCGImagePropertyExifBrightnessValue as String] as? Double {
+           let bv = exif[kCGImagePropertyExifBrightnessValue as String] as? Double, bv.isFinite {
             stateLock.lock()
             _telemetry.lastBrightnessValueEV = bv
+            _telemetry.lastBrightnessUptime = ProcessInfo.processInfo.systemUptime
             stateLock.unlock()
 
             if let base = baselineBrightnessEV {
@@ -364,7 +386,6 @@ extension SensorManager: AVCaptureVideoDataOutputSampleBufferDelegate {
             }
         }
 
-        // 2. Coarse 16x12 Y-plane luma motion diff (transient only; buffer released immediately)
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }

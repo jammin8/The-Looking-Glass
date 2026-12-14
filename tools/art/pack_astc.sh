@@ -16,7 +16,7 @@ for dir in "$@"; do
   for name in $SRGB_LAYERS $LINEAR_LAYERS; do
     png="$dir/$name.png"; [ -f "$png" ] || continue
     mode=-cs; case " $LINEAR_LAYERS " in *" $name "*) mode=-cl;; esac
-    "$ASTCENC" "$mode" "$png" "$dir/$name.ktx" 4x4 -thorough -silent
+    "$ASTCENC" "$mode" "$png" "$dir/$name.ktx" 4x4 -thorough -j "${ASTC_JOBS:-4}" -silent
     echo "packed $png -> $name.ktx ($(wc -c < "$dir/$name.ktx") bytes)"
   done
 done

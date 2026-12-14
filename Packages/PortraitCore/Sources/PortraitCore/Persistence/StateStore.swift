@@ -1,7 +1,5 @@
 import Foundation
 
-/// Schema-versioned persisted world checkpoint. Contains ONLY fictional world state,
-/// never raw sensor data, presence logs, or household timelines.
 public struct PersistedWorldState: Sendable, Codable, Equatable {
     public static let currentSchemaVersion = 1
 
@@ -41,7 +39,6 @@ public enum StateLoadResult: Sendable, Equatable {
     case missingOrCorrupt
 }
 
-/// Atomic file persistence with a maintained `last-good` backup checkpoint.
 public struct WorldStateStore: Sendable {
     public let primaryURL: URL
     public let backupURL: URL
@@ -60,24 +57,12 @@ public struct WorldStateStore: Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(state)
 
-        // Preserve existing valid primary as last-good backup before swapping
         if fm.fileExists(atPath: primaryURL.path),
            (try? decodeAndValidate(from: primaryURL)) != nil,
            let existing = try? Data(contentsOf: primaryURL) {
-            let backupTmp = dir.appendingPathComponent("world-state.backup.tmp")
-            try existing.write(to: backupTmp, options: [.atomic])
-            if fm.fileExists(atPath: backupURL.path) {
-                try fm.removeItem(at: backupURL)
-            }
-            try fm.moveItem(at: backupTmp, to: backupURL)
+            try existing.write(to: backupURL, options: .atomic)
         }
-
-        let tmpURL = dir.appendingPathComponent("world-state.tmp")
-        try data.write(to: tmpURL, options: [.atomic])
-        if fm.fileExists(atPath: primaryURL.path) {
-            try fm.removeItem(at: primaryURL)
-        }
-        try fm.moveItem(at: tmpURL, to: primaryURL)
+        try data.write(to: primaryURL, options: .atomic)
     }
 
     public func load() -> StateLoadResult {
