@@ -27,34 +27,31 @@ actor CompanionLibrary {
     static let shared = CompanionLibrary()
     private let store = PortraitPackageStore(directoryURL: URL.applicationSupportDirectory.appendingPathComponent("PortraitPackages"))
 
-    func load(from url: URL?) throws -> sending [CompanionTextures] {
-        func textures(_ installed: InstalledPortraitPackage) throws -> sending [CompanionTextures] {
-            guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
-                throw CocoaError(.fileReadUnknown)
-            }
-            return try installed.companions.map { try CompanionTextures(companion: $0, device: device, queue: queue) }
+    private static func textures(_ installed: InstalledPortraitPackage) throws -> sending [CompanionTextures] {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw CocoaError(.fileReadUnknown)
         }
-        var result: [CompanionTextures] = []
+        return try installed.companions.map { try CompanionTextures(companion: $0, device: device, queue: queue) }
+    }
+
+    func load(from url: URL?) throws -> sending [CompanionTextures] {
         #if DEBUG
         if url == nil, ProcessInfo.processInfo.environment["LG_TEST_LIBRARY"] == "1" {
             let scratch = PortraitPackageStore(directoryURL: URL.cachesDirectory.appendingPathComponent("FixtureLibrary"))
             defer { try? scratch.reset() }
             let testURL = URL.cachesDirectory.appendingPathComponent("fixture.lppkg")
-            return try textures(scratch.activate(from: testURL))
+            return try scratch.activate(from: testURL, validateBeforeCommit: Self.textures)
         }
         #endif
         if let url {
             let accessed = url.startAccessingSecurityScopedResource()
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-            _ = try store.activate(from: url) { installed in
-                result = try textures(installed)
-            }
+            return try store.activate(from: url, validateBeforeCommit: Self.textures)
         } else if let saved = store.activePackage() {
-            return try textures(saved)
+            return try Self.textures(saved)
         } else {
             return []
         }
-        return result
     }
 
     func reset() throws {

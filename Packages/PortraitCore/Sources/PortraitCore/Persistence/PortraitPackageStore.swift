@@ -75,10 +75,14 @@ public struct PortraitPackageStore: Sendable {
         }
     }
 
-    public func activate(
+    public func activate(from archiveURL: URL) throws -> InstalledPortraitPackage {
+        try activate(from: archiveURL) { $0 }
+    }
+
+    public func activate<Result>(
         from archiveURL: URL,
-        validateBeforeCommit: (InstalledPortraitPackage) throws -> Void = { _ in }
-    ) throws -> InstalledPortraitPackage {
+        validateBeforeCommit: (InstalledPortraitPackage) throws -> Result
+    ) throws -> Result {
         try Self.lock.withLock {
             let manager = FileManager.default
             try Self.checkFile(archiveURL, maxBytes: 160 * 1024 * 1024)
@@ -95,11 +99,11 @@ public struct PortraitPackageStore: Sendable {
                 try manager.removeItem(at: source)
                 try JSONEncoder().encode(receipt).write(to: staging.appendingPathComponent("receipt.json"), options: .atomic)
                 let result = try receipt.installation(at: staging)
-                try validateBeforeCommit(result)
+                let validated = try validateBeforeCommit(result)
                 let keep = [id] + (previous.map { [$0] } ?? [])
                 try JSONEncoder().encode(keep).write(to: index, options: .atomic)
                 purge(except: keep)
-                return result
+                return validated
             } catch {
                 try? manager.removeItem(at: staging)
                 throw error
