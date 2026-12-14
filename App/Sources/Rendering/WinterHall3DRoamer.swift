@@ -234,6 +234,13 @@ final class WinterHall3DRoamer {
         for (name, coords) in scene.walkableNavMesh.nodes where coords.count == 3 {
             parsedNodes[name] = SIMD3<Float>(coords[0], coords[1], coords[2])
         }
+        if var rug = parsedNodes["persian_rug"], let bed = scene.walkableNavMesh.obstacles?["daybed"],
+           bed.count == 4, rug.x < bed[0] {
+            let restingHalfWidth: Float = 0.45
+            let clearance: Float = 0.10
+            rug.x = min(rug.x, bed[0] - restingHalfWidth - clearance)
+            parsedNodes["persian_rug"] = rug
+        }
         self.nodes = parsedNodes
 
         var adj: [String: [String]] = [:]

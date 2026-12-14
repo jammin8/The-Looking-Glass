@@ -530,6 +530,18 @@ fragment float4 roomFinalCompositeFragment(
     return float4(clamp(encoded + dither, 0.0, 1.0), 1.0);
 }
 
+inline float4 sampleDogPose(texture2d<float> pose, sampler filtering, float2 coord, float height) {
+    float4 center = pose.sample(filtering, coord);
+    if (height >= 0.29) return center;
+    float2 offset = float2(0.0, 3.5 / float(pose.get_height()));
+    float4 above = pose.sample(filtering, coord - offset);
+    float4 below = pose.sample(filtering, coord + offset);
+    float coverage = above.a + below.a + 2.0 * center.a;
+    float3 premultiplied = above.rgb * above.a + below.rgb * below.a + 2.0 * center.rgb * center.a;
+    float4 softened = float4(premultiplied / max(coverage, 0.001), coverage * 0.25);
+    return mix(center, softened, invSmoothstep(0.18, 0.29, height));
+}
+
 inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM, float3 patchTodTint,
     float breath, constant RoamUniforms& r, constant LivingHallFXUniforms& fx,
     texture2d<float> sceneFloorMask, texture2d<float> sceneLightmap,
@@ -610,15 +622,17 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
             float breathOffsetV = breath * 0.008 * clamp(r.padRoam0, 0.0, 1.0) * breathZone;
             float sampleU = (r.flipX > 0.5) ? (1.0 - sUV.x) : sUV.x;
             float sampleV = clamp(1.0 - sUV.y + breathOffsetV, 0.001, 0.999);
-            float4 dogA = roamingDogA.sample(dogS, float2(sampleU, sampleV));
+            float4 dogA = sampleDogPose(roamingDogA, dogS, float2(sampleU, sampleV), sUV.y);
             float4 dogSample = dogA;
             if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
-                float4 dogB = roamingDogB.sample(dogS, float2(sUV.x, sampleV));
+                float4 dogB = sampleDogPose(roamingDogB, dogS, float2(sUV.x, sampleV), sUV.y);
                 dogSample = mix(dogA, dogB, clamp(r.poseCrossfade, 0.0, 1.0));
             }
             float finalAlpha = dogSample.a * depthVis * r.spriteWeight;
             if (finalAlpha > 0.004) {
                 float3 dogLin = pow(max(dogSample.rgb, float3(0.0)), float3(0.91));
+                float shadowDetail = smoothstep(0.30, 0.53, sUV.y) * invSmoothstep(0.015, 0.16, dot(dogLin, float3(0.2126, 0.7152, 0.0722)));
+                dogLin += 0.085 * shadowDetail * sqrt(dogLin);
                 float bodyGrad = mix(0.74, 1.08, smoothstep(kGroundOffset, 0.72, sUV.y));
                 float footAO = mix(0.64, 1.0, smoothstep(kGroundOffset, kGroundOffset + 0.14, sUV.y));
                 float3 litDog = dogLin * dogTint * bodyGrad * footAO;
