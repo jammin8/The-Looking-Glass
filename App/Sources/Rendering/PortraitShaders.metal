@@ -591,7 +591,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
         const float kGroundOffset = 0.0808;
         float2 sizeUV = max(r.spriteSizeUV, float2(0.012));
         float cushion = saturate(r.surfaceMotion.y);
-        float2 contact = r.footUV - float2(0.0, r.surfaceMotion.y * sizeUV.y * 0.048);
+        float2 contact = r.footUV - float2(0.0, r.surfaceMotion.y * sizeUV.y * 0.056);
         float2 quadBottomLeft = contact - sizeUV * float2(0.5, kGroundOffset);
 
         float heightAboveSurface = max(0.0, r.elevationM - r.supportElevationM);
@@ -689,6 +689,13 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                 dogSample = mix(dogA, dogB, clamp(r.poseCrossfade, 0.0, 1.0));
             }
             float finalAlpha = dogSample.a * depthVis * r.spriteWeight;
+            if (cushion > 0.01 && sUV.y < 0.25 && dogSample.a < 0.995) {
+                float2 furUV = float2(sampleU, sampleV);
+                float nearEdge = roamingDogA.sample(s, furUV - float2(0.0, 0.012)).a;
+                float farEdge = roamingDogA.sample(s, furUV - float2(0.0, 0.034)).a;
+                float seam = (nearEdge * 0.36 + farEdge * 0.19) * invSmoothstep(0.16, 0.25, sUV.y);
+                col *= 1.0 - seam * cushion * shadowOcc * r.spriteWeight;
+            }
             if (finalAlpha > 0.004) {
                 float3 dogLin = pow(max(dogSample.rgb, float3(0.0)), float3(0.91));
                 float shadowDetail = smoothstep(0.30, 0.53, sUV.y) * invSmoothstep(0.015, 0.16, dot(dogLin, float3(0.2126, 0.7152, 0.0722)));
@@ -708,17 +715,26 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                     float3 coolRim = r.coolIrradiance.rgb * coolSide * (0.45 + 0.55 * upperRim) * 0.55;
                     litDog *= 0.97 + warmRim + coolRim;
                     litDog += sqrt(dogLin) * warmRim * 0.18;
+                    if (sUV.y > 0.22 && cushion < 0.01) {
+                        float facing = r.flipX > 0.5 ? -1.0 : 1.0;
+                        float2 towardLight = float2(facing * rimDir * 0.012, -0.011);
+                        float2 furUV = float2(sampleU, sampleV);
+                        float exposed = 1.0 - roamingDogA.sample(s, furUV + towardLight).a;
+                        float skylit = 1.0 - roamingDogA.sample(s, furUV + float2(-towardLight.x, -0.007)).a;
+                        float3 grazing = exposed * warmRim + skylit * coolRim;
+                        litDog += grazing * (0.05 + 0.52 * sqrt(dogLin)) * smoothstep(0.22, 0.42, sUV.y);
+                    }
                 }
                 if (r.eyeCenters.x > 0.0 && r.poseCrossfade < 0.96) {
                     float2 eye = sampleU < 0.727 ? r.eyeCenters.xy : r.eyeCenters.zw;
                     float2 local = (float2(sampleU, sampleV) - eye) * 1024.0;
                     float2 iris = local / float2(12.0, 7.5);
-                    float2 glint = (local - float2(-3.0, -1.8)) / float2(2.4, 1.9);
+                    float2 glint = (local - float2(-3.0, -1.8)) / float2(4.1, 2.7);
                     float openness = invSmoothstep(0.02, 0.85, r.poseCrossfade);
                     float hearth = fx.hearthFireLive * (1.0 + 0.16 * fx.hearthPulse);
-                    float3 bounce = float3(0.032, 0.015, 0.006) * exp(-dot(iris, iris)) * (0.75 + 0.45 * hearth);
+                    float3 bounce = float3(0.040, 0.020, 0.009) * exp(-dot(iris, iris)) * (0.75 + 0.45 * hearth);
                     float highlight = exp(-dot(glint, glint));
-                    float3 reflection = mix(float3(0.14, 0.17, 0.21), float3(0.36, 0.29, 0.19), saturate(hearth));
+                    float3 reflection = mix(float3(0.046, 0.058, 0.076), float3(0.132, 0.101, 0.067), saturate(hearth));
                     litDog += (bounce + reflection * highlight) * openness * patchTodTint;
                 }
                 col = mix(col, litDog, clamp(finalAlpha, 0.0, 1.0));
