@@ -155,6 +155,10 @@ final class PortraitViewController: UIViewController {
     }
 
     @objc private func onDisplayLink(_ link: CADisplayLink) {
+        #if LG_PROFILE
+        let began = FrameBenchmark.shared.begin(renderer)
+        defer { FrameBenchmark.shared.end(began) }
+        #endif
         let snapshot = session.stepIfNeeded(screen: activeScreen, visibleMotion: renderer?.hallMotion)
         let target = Float(max(6, min(30, snapshot.targetFPS)))
         if link.preferredFrameRateRange.preferred != target {

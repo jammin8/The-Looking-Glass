@@ -1404,6 +1404,9 @@ final class MetalPortraitRenderer {
     }
 
     private func trackCompletion(_ buffer: any MTLCommandBuffer) {
+        #if LG_PROFILE
+        let submitted = CACurrentMediaTime()
+        #endif
         buffer.addCompletedHandler { [weak self] completed in
             guard completed.status == .completed else { return }
             let gpuMs = (completed.gpuEndTime - completed.gpuStartTime) * 1000
@@ -1411,6 +1414,9 @@ final class MetalPortraitRenderer {
                 guard let self else { return }
                 self.onFrameCompleted?()
                 guard gpuMs > 0 && gpuMs < 500 else { return }
+                #if LG_PROFILE
+                FrameBenchmark.shared.completed(submitted, milliseconds: gpuMs)
+                #endif
                 self.telemetry.rollingGPUMs = self.telemetry.rollingGPUMs == 0
                     ? gpuMs : self.telemetry.rollingGPUMs * 0.9 + gpuMs * 0.1
             }
