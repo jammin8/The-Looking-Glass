@@ -4,10 +4,10 @@
 
 Use the same physical iPad mini 5, orientation, lighting, companions, display scale and power conditions for both runs. Build Release with the Swift compilation condition `LG_PROFILE` added to the inherited conditions. Launch with `LG_BENCHMARK=1`. Neither ordinary Release builds nor launches without this environment variable trigger walks for profiling.
 
-The benchmark leaves the first five seconds for loading. It measures normal behavior from seconds 5 to 30. From second 30 it requests the next destination whenever the hall is still. It excludes the first second of that transition and reports sample counts and p50, p95 and p99 milliseconds at second 55. Read the separate footprint and thermal sample after one minute. Relaunch normally after a test. A natural event can interrupt either window. Verify actual visual state alongside timing.
+The benchmark leaves the first five seconds for loading. It measures normal behavior from seconds 5 to 30. From second 30 it requests the next destination whenever the hall is still. It excludes the first second of that transition and reports sample counts and p50, p95 and p99 milliseconds at second 56 after a one-second drain. Read the separate footprint and thermal sample after one minute. Relaunch normally after a test. A natural event can interrupt either window. Verify actual visual state alongside timing.
 
 - The display callback measurement includes work and waits for drawable availability. It cannot measure CPU utilization or energy.
-- GPU duration comes from completed Metal command buffers. Frame intervals use consecutive display callbacks within each window.
+- GPU duration comes from completed Metal command buffers. Callback intervals use consecutive display callbacks within each window. Presentation intervals use sorted positive Metal presented times grouped by submission window. Compare submitted and displayed counts. A late gap exceeds the intended period by half a refresh at 60 Hz.
 - At 30 FPS a frame has 33.33 ms. Idle operation uses a lower cadence to save power. Long-term framed thermal acceptance needs an uninterrupted run outside the benchmark.
 
 ## Choices
@@ -23,3 +23,11 @@ The resting finish reuses the existing paper texture to vary stroke direction, e
 ## Visual regression
 
 Only a Debug build can write canvas captures. Use `LG_INSPECT_FRAME=1` with `LG_INSPECT_SERIES=1` to inspect quiet, painted, departure, flight, landing and walking frames. The series requests a walk at second 27. Review the seven private cache files in both orientations. Check halos, furniture edges, paws, changing shadows, flicker and readable faces. Keep captures private. Still frames do not establish smooth motion.
+
+## Full-resolution workload changes
+
+When all light groups are available the hall can omit three fallback plates. On a wired mini 5 the first pass at d580972 also indexed stars and bounded local effects. Peak footprint moved from 105.5 to 96.2 MiB versus 5c09295. Quiet and moving GPU p95 went from 37.109 and 33.612 ms to 33.478 and 31.222 ms. Moving median went from 22.815 to 23.853 ms. These are short samples with variable scene conditions.
+
+The next pass specializes the hall shader for one visible companion while retaining a general pipeline for guests and fallback. Both reuse the same bounds for depth and dog shading. Each candle gets a single oscillation and lean calculation per frame. The floor mask remains lossless. Package loading shares identical sprite bytes within one transaction. Different art still requires distinct textures. Starting a walk discards elapsed time from the previous idle frame.
+
+See Apple's [function specialization](https://developer.apple.com/documentation/metal/using-function-specialization-to-build-pipeline-variants) and [drawable presentation timing](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime).

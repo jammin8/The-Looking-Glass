@@ -70,10 +70,10 @@ struct CandleEmitterGPU {
     float2 uv;
     float radiusUV;
     float intensity;
-    float phaseSeed;
+    float flicker;
     int groupId;
     float litWeight;
-    float pad0;
+    float lean;
 };
 
 struct LivingHallFXUniforms {
@@ -559,17 +559,21 @@ inline float4 sampleDogPose(texture2d<float> pose, sampler filtering, float2 coo
     return mix(center, softened, invSmoothstep(0.18, 0.29, height));
 }
 
+inline bool dogCoversPixel(float2 uv, constant RoamUniforms& r) {
+    if (r.isActive == 0 || r.spriteWeight <= 0.005) return false;
+    float2 extent = max(r.spriteSizeUV, float2(0.012));
+    float2 delta = max(float2(0.0), abs(uv - r.footUV) - float2(0.0, abs(r.contactMotion.w)));
+    float2 castExtent = 0.52 * abs(r.castShadowDirUV) + 2.5 * max(extent * float2(0.48, 0.055), abs(r.castShadowDirUV) * float2(0.85, 0.90));
+    return all(delta <= max(extent * float2(1.5, 1.05), castExtent + float2(0.0, 0.05 * extent.y)));
+}
+
 inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM, float3 patchTodTint,
     float breath, constant RoamUniforms& r, constant LivingHallFXUniforms& fx,
     texture2d<float> sceneFloorMask, texture2d<float> sceneLightmap,
     texture2d<float> roamingDogA, texture2d<float> roamingDogB) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     constexpr sampler dogS(filter::linear, mip_filter::linear, address::clamp_to_edge);
-    if (r.isActive != 0 && r.spriteWeight > 0.005 && roamingDogA.get_width() > 4) {
-        float2 extent = max(r.spriteSizeUV, float2(0.012));
-        float2 delta = max(float2(0.0), abs(uv - r.footUV) - float2(0.0, abs(r.contactMotion.w)));
-        float2 castExtent = 0.52 * abs(r.castShadowDirUV) + 2.5 * max(extent * float2(0.48, 0.055), abs(r.castShadowDirUV) * float2(0.85, 0.90));
-        if (any(delta > max(extent * float2(1.5, 1.05), castExtent + float2(0.0, 0.05 * extent.y)))) return col;
+    if (roamingDogA.get_width() > 4) {
         float effectiveDogDepth = max(r.depthMinM, r.dogDepthM - r.depthBiasM);
         float rawDepthVis = smoothstep(effectiveDogDepth - 0.24, effectiveDogDepth - 0.06, roomDepthM);
         float depthVis = mix(rawDepthVis, 1.0, clamp(r.skipDepthOcc, 0.0, 1.0));
@@ -695,6 +699,8 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
     return col;
 }
 
+constant bool supportsGuest [[function_constant(0)]];
+
 fragment float4 roomOilPaintingFragment(
     FullscreenVertexOut in [[stage_in]],
     texture2d<float> plateDay [[texture(0)]],
@@ -734,7 +740,6 @@ fragment float4 roomOilPaintingFragment(
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     constexpr sampler tileS(filter::linear, address::repeat);
     constexpr sampler equirectS(filter::linear, s_address::repeat, t_address::clamp_to_edge);
-    float4 canvas = paperTexture.sample(tileS, in.uv * u.resolution / 512.0);
     float2 uv = in.uv;
     float2 texUV = float2(uv.x, 1.0 - uv.y);
 
@@ -778,7 +783,8 @@ fragment float4 roomOilPaintingFragment(
     float glassMask = hallMask.r;
     float oakSheenMask = hallMask.g;
     float vaultMask = hallMask.b;
-    float moistureVal = (moistureFieldTex.get_width() > 4) ? moistureFieldTex.sample(s, uv).r : 0.0;
+    bool needsMoisture = (fx.emitterCount > 0 && oakSheenMask > 0.05) || glassMask > 0.04 || fx.galaxyCenterAndFlags.z > 0.01;
+    float moistureVal = (needsMoisture && moistureFieldTex.get_width() > 4) ? moistureFieldTex.sample(s, uv).r : 0.0;
 
     if (r.isActive != 0 && r.padRoam1 > 0.015 && r.daybedPatchWeight < 0.5) {
         float2 dentDelta = (uv - u.fireAnchorUV) / float2(0.068, 0.026);
@@ -833,8 +839,10 @@ fragment float4 roomOilPaintingFragment(
         }
     }
 
+    bool drawLead = dogCoversPixel(uv, r);
+    bool drawGuest = supportsGuest && dogCoversPixel(uv, guest);
     bool depthNeeded = oakSheenMask > 0.0 || abs(fx.passage.z) > 0.001 || fx.summerFirefliesWeight > 0.05
-        || (r.isActive != 0 && r.spriteWeight > 0.005) || guest.isActive != 0;
+        || drawLead || drawGuest;
     float roomDepthM = (depthNeeded && sceneDepth16.get_width() > 4)
         ? mix(r.depthMinM, r.depthMaxM, sceneDepth16.sample(s, texUV).r)
         : 10.0;
@@ -852,11 +860,13 @@ fragment float4 roomOilPaintingFragment(
         col /= 1.0 + distantOak * dot(col, float3(0.2126, 0.7152, 0.0722)) * 1.25;
     }
     bool guestBehind = guest.dogDepthM >= r.dogDepthM;
-    if (guest.isActive != 0 && guestBehind) {
+    if (drawGuest && guestBehind) {
         col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, 1.0, guest, fx, sceneFloorMask, sceneLightmap, guestA, guestB);
     }
-    col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, u.dogBreathAmount, r, fx, sceneFloorMask, sceneLightmap, roamingDogA, roamingDogB);
-    if (guest.isActive != 0 && !guestBehind) {
+    if (drawLead) {
+        col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, u.dogBreathAmount, r, fx, sceneFloorMask, sceneLightmap, roamingDogA, roamingDogB);
+    }
+    if (drawGuest && !guestBehind) {
         col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, 1.0, guest, fx, sceneFloorMask, sceneLightmap, guestA, guestB);
     }
 
@@ -876,15 +886,13 @@ fragment float4 roomOilPaintingFragment(
             float rad = max(0.006, em.radiusUV);
             if (abs(dUV.x) > rad * 1.8 / aspect + 0.0008 || abs(dUV.y) > rad * 2.4) continue;
 
-            float f1 = floor((4.4 + fract(em.phaseSeed) * 3.8) * 10.0) * 0.1;
-            float f2 = floor((9.1 + fract(em.phaseSeed * 2.3) * 4.5) * 10.0) * 0.1;
-            float osc = 0.60 * sin(smoothT * f1 + em.phaseSeed)
-                      + 0.40 * sin(smoothT * f2 + em.phaseSeed * 1.9);
-            float leanX = sin(smoothT * 3.1 + em.phaseSeed) * 0.0007 * clamp((dUV.y + rad * 0.3) / rad, 0.0, 1.0);
-            float dist = length(float2((dUV.x - leanX) * aspect, dUV.y * 0.85)) / rad;
-            if (dist < 1.8) {
-                float core = exp(-dist * dist * 4.2);
-                float halo = exp(-dist * dist * 1.15);
+            float osc = em.flicker;
+            float leanX = em.lean * clamp((dUV.y + rad * 0.3) / rad, 0.0, 1.0);
+            float2 offset = float2((dUV.x - leanX) * aspect, dUV.y * 0.85) / rad;
+            float dist2 = dot(offset, offset);
+            if (dist2 < 3.24) {
+                float core = exp(-dist2 * 4.2);
+                float halo = exp(-dist2 * 1.15);
                 float gain = (0.04 + 0.095 * osc) * em.intensity * em.litWeight;
                 col += float3(1.15, 0.78, 0.28) * core * max(0.0, gain) * 0.85;
                 col *= (1.0 + halo * osc * 0.075 * em.litWeight);
@@ -1112,6 +1120,7 @@ fragment float4 roomOilPaintingFragment(
     float nightToe = sg.fireFlagsAndToe.w * (wNight / wSum);
     col = max(col, float3(nightToe * 1.0, nightToe * 0.88, nightToe * 0.78));
 
+    float4 canvas = paperTexture.sample(tileS, in.uv * u.resolution / 512.0);
     col = oilGlaze(col, canvas, in.position.xy, u.oilFinish);
     float paperHeight = canvas.r;
     col *= mix(1.0 - u.grainStrength * 0.65, 1.0 + u.grainStrength * 0.50, paperHeight);

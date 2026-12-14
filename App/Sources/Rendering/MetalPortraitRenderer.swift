@@ -162,6 +162,7 @@ final class MetalPortraitRenderer {
     private let slowRoomPipeline: any MTLRenderPipelineState
     private let bakedRoomPipeline: any MTLRenderPipelineState
     private let oilPaintingPipeline: any MTLRenderPipelineState
+    private let soloHallPipeline: (any MTLRenderPipelineState)?
     private let dogCardPipeline: any MTLRenderPipelineState
     private let compositePipeline: any MTLRenderPipelineState
 
@@ -414,9 +415,21 @@ final class MetalPortraitRenderer {
 
             let oilDesc = MTLRenderPipelineDescriptor()
             oilDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
-            oilDesc.fragmentFunction = library.makeFunction(name: "roomOilPaintingFragment")
+            func hallFunction(supportsGuest: Bool) throws -> any MTLFunction {
+                let constants = MTLFunctionConstantValues()
+                var value = supportsGuest
+                constants.setConstantValue(&value, type: .bool, index: 0)
+                return try library.makeFunction(name: "roomOilPaintingFragment", constantValues: constants)
+            }
+            oilDesc.fragmentFunction = try hallFunction(supportsGuest: true)
             oilDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
             self.oilPaintingPipeline = try device.makeRenderPipelineState(descriptor: oilDesc)
+            if let solo = try? hallFunction(supportsGuest: false) {
+                oilDesc.fragmentFunction = solo
+                self.soloHallPipeline = try? device.makeRenderPipelineState(descriptor: oilDesc)
+            } else {
+                self.soloHallPipeline = nil
+            }
         } catch {
             Self.lastInitError = "Pipeline creation failed: \(error)"
             print("[LookingGlass] ERROR: \(Self.lastInitError!)")
@@ -640,7 +653,7 @@ final class MetalPortraitRenderer {
                     var linearOpts = opts
                     linearOpts[.SRGB] = false
                     sceneWinterDepth16Tex = primaryDepthTex
-                    if let baseURL = baseDepthResource,
+                    if let baseURL = baseDepthResource, baseURL != primaryDepthURL,
                        let baseTex = Self.uploadGrayscale16DepthTexture(device: device, url: baseURL) {
                         sceneBaseDepth16Tex = baseTex
                     } else {
@@ -1142,6 +1155,7 @@ final class MetalPortraitRenderer {
             }
 
             var livingFX = atmosphere.update(
+                shaderTime: wrappedTime,
                 elapsedSeconds: elapsedSeconds,
                 snapshot: snapshot,
                 resolvedSeason: resolvedSeason,
@@ -1289,7 +1303,7 @@ final class MetalPortraitRenderer {
             finalPass.colorAttachments[0].loadAction = .dontCare
             finalPass.colorAttachments[0].storeAction = .store
             if let enc = cmdBuf.makeRenderCommandEncoder(descriptor: finalPass) {
-                enc.setRenderPipelineState(oilPaintingPipeline)
+                enc.setRenderPipelineState(guestUniforms.isActive == 0 ? (soloHallPipeline ?? oilPaintingPipeline) : oilPaintingPipeline)
                 enc.setFragmentTexture(activeBaseDay, index: 0)
                 enc.setFragmentTexture(activeBaseDusk, index: 1)
                 enc.setFragmentTexture(activeBaseNight, index: 2)
@@ -1358,7 +1372,7 @@ final class MetalPortraitRenderer {
             #if DEBUG
             inspection.capture(drawable.texture, in: cmdBuf, elapsed: elapsedSeconds)
             #endif
-            trackCompletion(cmdBuf)
+            trackCompletion(cmdBuf, drawable: drawable)
             cmdBuf.present(drawable)
             cmdBuf.commit()
             let frameMs = (CACurrentMediaTime() - startTime) * 1000.0
@@ -1460,7 +1474,7 @@ final class MetalPortraitRenderer {
             print("[LookingGlass] First frame submitted: drawable=\(Int(size.width))x\(Int(size.height)) baked=\(telemetry.usingBakedRoomTextures) heroDog=\(uniforms.hasHeroDogSprite) sun=\(uniforms.windowSun) sky=\(uniforms.exteriorSky) fire=\(uniforms.hearthFire) candle=\(uniforms.candlelight) moon=\(uniforms.moonlight) stride=\(MemoryLayout<MetalRoomUniforms>.stride)")
         }
 
-        trackCompletion(cmdBuf)
+        trackCompletion(cmdBuf, drawable: drawable)
 
         cmdBuf.present(drawable)
         cmdBuf.commit()
@@ -1473,9 +1487,10 @@ final class MetalPortraitRenderer {
         telemetry.drawableSize = size
     }
 
-    private func trackCompletion(_ buffer: any MTLCommandBuffer) {
+    private func trackCompletion(_ buffer: any MTLCommandBuffer, drawable: any CAMetalDrawable) {
         #if LG_PROFILE
         let submitted = CACurrentMediaTime()
+        FrameBenchmark.shared.observe(drawable, submitted: submitted)
         #endif
         buffer.addCompletedHandler { [weak self] completed in
             guard completed.status == .completed else { return }

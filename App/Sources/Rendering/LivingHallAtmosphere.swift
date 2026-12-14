@@ -37,10 +37,10 @@ struct MetalCandleEmitterGPU {
     var uv: SIMD2<Float>
     var radiusUV: Float
     var intensity: Float
-    var phaseSeed: Float
+    var flicker: Float
     var groupId: Int32
     var litWeight: Float
-    var pad0: Float
+    var lean: Float
 }
 
 struct MetalLivingHallFXUniforms {
@@ -133,10 +133,10 @@ final class LivingHallAtmosphereController {
                 uv: SIMD2<Float>(u, v),
                 radiusUV: e.radiusUV,
                 intensity: e.intensity,
-                phaseSeed: e.phaseSeed,
+                flicker: 0,
                 groupId: Int32(clamping: e.groupId),
                 litWeight: 1.0,
-                pad0: 0.0
+                lean: 0.0
             )
         }
         indexCandles()
@@ -155,6 +155,7 @@ final class LivingHallAtmosphereController {
     }
 
     func update(
+        shaderTime: Float,
         elapsedSeconds: Double,
         snapshot: RenderSnapshot,
         resolvedSeason: HallSeasonMode,
@@ -199,6 +200,14 @@ final class LivingHallAtmosphereController {
                 let staggerThreshold = Float(i) / Float(max(1, gpuEmitters.count)) * 0.45
                 let lit = max(0.0, min(1.0, (candleBase - staggerThreshold) / 0.25))
                 gpuEmitters[i].litWeight = lit
+                guard lit >= 0.02 else { continue }
+                let seed = entries[i].phaseSeed
+                let scaled = seed * 2.3
+                let slow = floor((4.4 + (seed - floor(seed)) * 3.8) * 10) * 0.1
+                let fast = floor((9.1 + (scaled - floor(scaled)) * 4.5) * 10) * 0.1
+                gpuEmitters[i].flicker = 0.60 * sin(shaderTime * slow + seed)
+                    + 0.40 * sin(shaderTime * fast + seed * 1.9)
+                gpuEmitters[i].lean = sin(shaderTime * 3.1 + seed) * 0.0007
             }
         }
 

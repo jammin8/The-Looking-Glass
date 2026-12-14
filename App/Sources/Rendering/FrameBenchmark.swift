@@ -1,6 +1,7 @@
 #if LG_PROFILE
 import Foundation
 import QuartzCore
+import Metal
 
 @MainActor
 final class FrameBenchmark {
@@ -11,6 +12,8 @@ final class FrameBenchmark {
     private var cpu = [[Double](), [Double]()]
     private var gpu = [[Double](), [Double]()]
     private var intervals = [[Double](), [Double]()]
+    private var submissions = [0, 0]
+    private var presented = [[Double](), [Double]()]
     private var last = 0.0
 
     func begin(_ renderer: MetalPortraitRenderer?) -> Double {
@@ -18,14 +21,18 @@ final class FrameBenchmark {
         let now = CACurrentMediaTime()
         if start == 0 { start = now }
         let elapsed = now - start
-        if elapsed >= 55 {
+        if elapsed >= 56 {
             finished = true
             for i in 0...1 {
+                let times = presented[i].sorted()
+                let gaps = zip(times, times.dropFirst()).map { ($1 - $0) * 1000 }
+                let late = gaps.filter { $0 > (i == 0 ? 91.67 : 41.67) }.count
+                print("[Benchmark] stage=\(i) submitted=\(submissions[i]) displayed=\(times.count) presentation=\(summary(gaps)) late=\(late) maxMs=\(gaps.max() ?? 0)")
                 print("[Benchmark] stage=\(i) cpu=\(summary(cpu[i])) gpu=\(summary(gpu[i])) interval=\(summary(intervals[i])) thermal=\(ProcessInfo.processInfo.thermalState.rawValue)")
             }
             return 0
         }
-        if elapsed >= 30, renderer?.hallMotion == false { renderer?.triggerNextRoamZone() }
+        if elapsed >= 30, elapsed < 55, renderer?.hallMotion == false { renderer?.triggerNextRoamZone() }
         return now
     }
 
@@ -35,6 +42,18 @@ final class FrameBenchmark {
         guard let stage = stage(time), stage == self.stage(last) else { return }
         cpu[stage].append((CACurrentMediaTime() - time) * 1000)
         intervals[stage].append((time - last) * 1000)
+    }
+
+    func observe(_ drawable: any CAMetalDrawable, submitted: Double) {
+        guard enabled, !finished, let index = stage(submitted) else { return }
+        submissions[index] += 1
+        drawable.addPresentedHandler { frame in
+            let timestamp = frame.presentedTime
+            guard timestamp > 0 else { return }
+            Task { @MainActor in
+                FrameBenchmark.shared.presented[index].append(timestamp)
+            }
+        }
     }
 
     func completed(_ time: Double, milliseconds: Double) {

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Metal
 import PortraitCore
@@ -9,16 +10,22 @@ struct CompanionTextures {
 
     subscript(_ pose: RoamingDogPose) -> any MTLTexture { frames[pose.rawValue] }
 
-    init(companion: PortraitCompanion, device: any MTLDevice, queue: any MTLCommandQueue) throws {
+    init(companion: PortraitCompanion, device: any MTLDevice, queue: any MTLCommandQueue, cache: inout [SHA256.Digest: any MTLTexture]) throws {
         name = companion.name
         frames = try ["walk_right_01", "walk_right_02", "walk_right_03", "sit_window", "rest_loaf", "rest_loaf_blink"].map { suffix in
             let url = companion.directoryURL.appendingPathComponent("\(companion.id)_\(suffix).png")
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-                  let texture = MetalPortraitRenderer.uploadStraightSRGBTexture(
-                    device: device, commandQueue: queue, cgImage: image, generateMipmaps: false
-                  ) else { throw CocoaError(.fileReadCorruptFile) }
-            return texture
+            return try autoreleasepool {
+                let data = try Data(contentsOf: url, options: .mappedIfSafe)
+                let key = SHA256.hash(data: data)
+                if let existing = cache[key] { return existing }
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                      let texture = MetalPortraitRenderer.uploadStraightSRGBTexture(
+                        device: device, commandQueue: queue, cgImage: image, generateMipmaps: false
+                      ) else { throw CocoaError(.fileReadCorruptFile) }
+                cache[key] = texture
+                return texture
+            }
         }
     }
 }
@@ -31,7 +38,10 @@ actor CompanionLibrary {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
             throw CocoaError(.fileReadUnknown)
         }
-        return try installed.companions.map { try CompanionTextures(companion: $0, device: device, queue: queue) }
+        var cache = [SHA256.Digest: any MTLTexture]()
+        return try installed.companions.map {
+            try CompanionTextures(companion: $0, device: device, queue: queue, cache: &cache)
+        }
     }
 
     func load(from url: URL?) throws -> sending [CompanionTextures] {

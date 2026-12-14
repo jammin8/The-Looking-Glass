@@ -648,6 +648,7 @@ final class WinterHall3DRoamer {
         segmentStartPos = worldPos
         segmentEndPos = nextPos
         segmentProgress = 0.0
+        if fromRest { lastUpdateTime = nil }
         segmentStartsFromRest = fromRest
         let deltaU = projectWorldToUV(nextPos).x - projectWorldToUV(worldPos).x
         if abs(deltaU) > 0.005 {
