@@ -259,6 +259,13 @@ final class WinterHall3DRoamer {
             adj[edge[0], default: []].append(edge[1])
             adj[edge[1], default: []].append(edge[0])
         }
+        if adj["chaise_aisle"] != nil && adj["dining_aisle"] != nil,
+           let aisle = parsedNodes["chaise_aisle"], let dining = parsedNodes["dining_aisle"],
+           let box = scene.walkableNavMesh.obstacles?["crimson_fauteuil"], box.count == 4,
+           max(aisle.x, dining.x) + 0.65 < box[0] {
+            adj["chaise_aisle", default: []].append("dining_aisle")
+            adj["dining_aisle", default: []].append("chaise_aisle")
+        }
         self.adjacency = adj
 
         var jumps: Set<String> = []
@@ -452,11 +459,13 @@ final class WinterHall3DRoamer {
         lastUpdateTime = elapsedSeconds
 
         let tangentNow = (segmentControlPos - segmentStartPos) * (1 - segmentProgress) + (segmentEndPos - segmentControlPos) * segmentProgress
-        let target = isWalking ? atan2(tangentNow.y, tangentNow.x) : (motion.heading ?? 0)
+        let facingRoom = currentNode == "daybed" && motion.rise < 0.44
+        let target = facingRoom ? Float(-0.62) : isWalking ? atan2(tangentNow.y, tangentNow.x) : (motion.heading ?? 0)
         let steering = isWalking || motion.heading != nil ? motion.steer(toward: target, moving: isWalking, seconds: Float(dt)) : 0
         let startOfStep = worldPos
-        let jumping = segmentIsJump && segmentProgress < 1
+        var jumping = segmentIsJump && segmentProgress < 1
         var flight: Float = 0
+        var landing: Float = 0
         var jumpCompression: Float = 0
         var airborne = false
         var loadedNode = currentNode
@@ -471,19 +480,20 @@ final class WinterHall3DRoamer {
             let prevUV = projectWorldToUV(worldPos)
             let previous = worldPos
             if segmentIsJump {
-                let jump = SurfaceJump(rise: segmentEndPos.z - segmentStartPos.z)
-                segmentProgress = min(1, segmentProgress + (segmentProgress == 0 && steering < 0.97 ? 0 : Float(dt) / jump.duration))
+                let diff = segmentEndPos - segmentStartPos
+                let jump = BedTraversal(rise: diff.z, distance: simd_length(SIMD2(diff.x, diff.y)))
+                let waiting = segmentProgress == 0 && steering < 0.97
+                segmentProgress = min(1, segmentProgress + (waiting ? 0 : Float(dt) / jump.duration))
                 let sample = jump.sample(progress: segmentProgress)
-                flight = sample.travel
-                worldPos = segmentStartPos + (segmentEndPos - segmentStartPos) * sample.travel
+                flight = sample.flight
+                landing = sample.landing
+                worldPos = segmentStartPos + diff * sample.travel
                 worldPos.z = segmentStartPos.z + sample.height
                 jumpCompression = sample.compression
-                airborne = sample.travel > 0 && sample.travel < 1
-                loadedNode = sample.travel < 1 ? segmentStartNode : segmentEndNode
-                if segmentStartNode == "daybed" {
-                    let remaining = (jump.preparation - segmentProgress * jump.duration) / 0.10
-                    liftOff = min(1, max(0, remaining))
-                }
+                airborne = flight > 0 && flight < 1
+                loadedNode = flight < 1 ? segmentStartNode : segmentEndNode
+                liftOff = sample.load
+                jumping = !sample.stepping
                 let onBed = scene.walkableNavMesh.obstacles?["daybed"].map { box in
                     box.count == 4 && worldPos.x >= box[0] && worldPos.x <= box[1] && worldPos.y >= box[2] && worldPos.y <= box[3]
                 } ?? false
@@ -604,8 +614,8 @@ final class WinterHall3DRoamer {
             let right = SIMD4<Float>(sin(heading), -cos(heading), 0, 0)
             let basis = simd_float4x4(columns: (forward, SIMD4<Float>(0, 0, 1, 0), right, SIMD4(footPos, 1)))
             let h = heightUV * (1.34 / currentSpriteHeightM)
-            let pose = CaninePose(motion: motion, flight: flight, compression: jumpCompression, seconds: Float(elapsedSeconds))
-            walkProjection = WalkProjection(motion: motion, pose: pose, transform: viewProjMat * basis,
+            let pose = CaninePose(motion: motion, flight: flight, compression: jumpCompression, seconds: Float(elapsedSeconds), landing: landing)
+            walkProjection = WalkProjection(motion: motion, pose: pose, origin: SIMD2(worldPos.x, worldPos.y), onBed: onChaise, transform: viewProjMat * basis,
                                             framing: SIMD4(footUV.x, footUV.y, h / max(0.5, drawableAspect), h))
         }
         let shadowUV = airborne ? projectWorldToUV(SIMD3<Float>(worldPos.x, worldPos.y, supportSurfaceZ)) : footUV

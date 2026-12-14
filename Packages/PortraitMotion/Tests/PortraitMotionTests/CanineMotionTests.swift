@@ -1,3 +1,4 @@
+import Foundation
 import PortraitMotion
 import Testing
 
@@ -37,4 +38,44 @@ func reversalRequiresFootwork(fps: Int) {
     #expect(abs(pose(1).hip - pose(0).hip) < 0.0001)
     for _ in 0..<40 { _ = dog.steer(toward: 1, moving: false, seconds: 1 / 30) }
     #expect(pose(0).hip == resting.hip)
+}
+
+@Test(arguments: [Float(-0.5), 0.5])
+func stepsStayOnCushion(rise: Float) {
+    let traversal = BedTraversal(rise: rise, distance: 2.21)
+    var previous: Float = 0
+    for i in 0...300 {
+        let p = traversal.sample(progress: Float(i) / 300)
+        #expect(p.travel >= previous)
+        if p.stepping {
+            #expect(p.height == max(0, rise))
+            #expect(p.load == 1)
+        }
+        if p.flight > 0 && p.flight < 1 { #expect(p.load == 0) }
+        previous = p.travel
+    }
+    #expect(abs(previous - 1) < 0.00001)
+}
+
+@Test func plantedToeStaysOnFloorThroughTurn() {
+    var foot = GroundPlant()
+    for i in 0..<12 {
+        let heading = Float(i) * 0.02
+        let origin = SIMD2<Float>(0.004 * Float(i), 0)
+        let p = foot.position(local: SIMD2(0.14, 0.07), origin: origin, heading: heading, contact: true, swing: 0, weight: 1)
+        let x = origin.x + cos(heading) * p.x + sin(heading) * p.y
+        let y = origin.y + sin(heading) * p.x - cos(heading) * p.y
+        #expect(abs(x - 0.14) < 0.00001)
+        #expect(abs(y + 0.07) < 0.00001)
+    }
+}
+
+@Test func forepawsAbsorbLandingFirst() {
+    let traversal = BedTraversal(rise: -0.5, distance: 2)
+    let contact = traversal.duration - traversal.jump.recovery
+    let sample = traversal.sample(progress: contact / traversal.duration)
+    let pose = CaninePose(motion: CanineMotion(), flight: sample.flight, compression: sample.compression, seconds: contact, landing: sample.landing)
+    #expect(pose.rearLift > 0.085)
+    #expect(abs(pose.tuck) < 0.001)
+    #expect(traversal.sample(progress: 1).landing == 0)
 }
