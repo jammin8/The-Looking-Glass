@@ -3,9 +3,9 @@ import Metal
 import PortraitCore
 import ImageIO
 
-struct CompanionTextures: Sendable {
+struct CompanionTextures {
     let name: String
-    let frames: [any MTLTexture]
+    private let frames: [any MTLTexture]
 
     subscript(_ pose: RoamingDogPose) -> any MTLTexture { frames[pose.rawValue] }
 
@@ -27,9 +27,12 @@ actor CompanionLibrary {
     static let shared = CompanionLibrary()
     private let store = PortraitPackageStore(directoryURL: URL.applicationSupportDirectory.appendingPathComponent("PortraitPackages"))
 
-    func load(from url: URL?, device: any MTLDevice, queue: any MTLCommandQueue) throws -> [CompanionTextures] {
-        func textures(_ installed: InstalledPortraitPackage) throws -> [CompanionTextures] {
-            try installed.companions.map { try CompanionTextures(companion: $0, device: device, queue: queue) }
+    func load(from url: URL?) throws -> sending [CompanionTextures] {
+        func textures(_ installed: InstalledPortraitPackage) throws -> sending [CompanionTextures] {
+            guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            return try installed.companions.map { try CompanionTextures(companion: $0, device: device, queue: queue) }
         }
         var result: [CompanionTextures] = []
         #if DEBUG

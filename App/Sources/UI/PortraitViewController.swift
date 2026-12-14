@@ -155,9 +155,11 @@ final class PortraitViewController: UIViewController {
     }
 
     @objc private func onDisplayLink(_ link: CADisplayLink) {
-        let snapshot = session.stepIfNeeded(screen: activeScreen)
+        let snapshot = session.stepIfNeeded(screen: activeScreen, visibleMotion: renderer?.hallMotion)
         let target = Float(max(6, min(30, snapshot.targetFPS)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: max(6, target - 2), maximum: target, preferred: target)
+        if link.preferredFrameRateRange.preferred != target {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: max(6, target - 2), maximum: target, preferred: target)
+        }
 
         let elapsed = CACurrentMediaTime() - launchMediaTime
         renderer?.displayWhitePoint = session.displayWhitePoint

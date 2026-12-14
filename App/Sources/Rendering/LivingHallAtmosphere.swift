@@ -44,6 +44,7 @@ struct MetalCandleEmitterGPU {
 }
 
 struct MetalLivingHallFXUniforms {
+    var passage = SIMD4<Float>.zero
     var groupFlicker: SIMD4<Float>
     var hearthArchRect: SIMD4<Float>
     var dogBreathPane: SIMD4<Float>
@@ -202,7 +203,7 @@ final class LivingHallAtmosphereController {
         let exhaleProgress = max(0.0, min(1.0, (breathPhase - 0.34) / 0.60))
         let exhalePulse = atColdWindow ? Float(sin(exhaleProgress * .pi)) : 0
         if atColdWindow {
-            breathFogEnvelope = min(1.0, breathFogEnvelope + Float(dt) * (0.28 * exhalePulse) - Float(dt) * 0.045)
+            breathFogEnvelope = max(0, min(1.0, breathFogEnvelope + Float(dt) * (0.28 * exhalePulse) - Float(dt) * 0.045))
         } else {
             breathFogEnvelope = max(0.0, breathFogEnvelope - Float(dt) * 0.055)
         }

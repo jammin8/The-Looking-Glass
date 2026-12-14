@@ -318,6 +318,15 @@ final class WinterHall3DRoamer {
 
     var sceneMetadata: Room3DSceneMetadata { scene }
 
+    func corridorLight(at progress: Double) -> SIMD2<Float>? {
+        guard let east = nodes["corridor_east_branch"], let west = nodes["corridor_west_branch"],
+              let center = nodes["corridor_crossing"] else { return nil }
+        let t = Float(progress)
+        let route = t < 0.5 ? simd_mix(east, center, SIMD3<Float>(repeating: t * 2))
+                            : simd_mix(center, west, SIMD3<Float>(repeating: t * 2 - 1))
+        return projectWorldToUV(route + SIMD3<Float>(0, 0, 1.2))
+    }
+
     func projectedWindowBreathPaneUV() -> SIMD2<Float>? {
         guard let ws = nodes["window_seat"] else { return nil }
         let noseWorld = SIMD3<Float>(ws.x - 0.38, ws.y + 0.38, ws.z + 0.92)

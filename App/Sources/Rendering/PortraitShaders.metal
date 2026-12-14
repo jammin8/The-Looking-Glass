@@ -75,6 +75,7 @@ struct CandleEmitterGPU {
 };
 
 struct LivingHallFXUniforms {
+    float4 passage;
     float4 groupFlicker;
     float4 hearthArchRect;
     float4 dogBreathPane;
@@ -772,6 +773,15 @@ fragment float4 roomOilPaintingFragment(
     float roomDepthM = (sceneDepth16.get_width() > 4)
         ? mix(r.depthMinM, r.depthMaxM, sceneDepth16.sample(s, texUV).r)
         : 10.0;
+    if (abs(fx.passage.z) > 0.001 && roomDepthM > 8.0) {
+        float2 delta = (uv - fx.passage.xy) * float2(u.resolution.x / u.resolution.y, 1.0);
+        float light = dot(delta, delta);
+        float halo = exp(-light * 3800.0);
+        float pin = exp(-light * 85000.0);
+        col += float3(1.0, 0.48, 0.17) * max(fx.passage.z, 0.0) * (0.035 * halo + 0.32 * pin);
+        col *= 1.0 - 0.24 * max(-fx.passage.z, 0.0) * halo;
+    }
+    col += float3(0.023, 0.032, 0.046) * fx.passage.w * glassMask;
     bool guestBehind = guest.dogDepthM >= r.dogDepthM;
     if (guest.isActive != 0 && guestBehind) {
         col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, 1.0, guest, fx, sceneFloorMask, sceneLightmap, guestA, guestB);

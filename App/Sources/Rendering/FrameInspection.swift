@@ -27,10 +27,11 @@ final class FrameInspection {
                      sourceSize: MTLSize(width: width, height: height, depth: 1), to: buffer,
                      destinationOffset: 0, destinationBytesPerRow: stride, destinationBytesPerImage: length)
         encoder.endEncoding()
+        let readback = FrameReadback(buffer: buffer)
         command.addCompletedHandler { result in
             guard result.status == .completed else { return }
             DispatchQueue.global(qos: .utility).async {
-                let pixels = Data(bytes: buffer.contents(), count: length)
+                let pixels = Data(bytes: readback.buffer.contents(), count: length)
                 let flags = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
                 let url = URL.cachesDirectory.appendingPathComponent("hall-inspection.png")
                 guard let provider = CGDataProvider(data: pixels as CFData),
@@ -44,5 +45,9 @@ final class FrameInspection {
             }
         }
     }
+}
+
+private struct FrameReadback: @unchecked Sendable {
+    let buffer: any MTLBuffer
 }
 #endif

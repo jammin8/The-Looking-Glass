@@ -4,6 +4,16 @@ import Testing
 
 @Suite("Dog behavior scheduler", .serialized)
 struct DogBehaviorSchedulerTests {
+    @Test("Hall movement drives frame pacing within thermal ceilings")
+    func activePacing() {
+        let engine = WorldEngine()
+        #expect(engine.renderSnapshot(visibleMotion: false).targetFPS <= 12)
+        #expect(engine.renderSnapshot(visibleMotion: true).targetFPS == 30)
+        #expect(engine.renderSnapshot(thermalLevel: .fair, visibleMotion: true).targetFPS == 20)
+        #expect(engine.renderSnapshot(thermalLevel: .serious, visibleMotion: true).targetFPS == 10)
+        #expect(engine.renderSnapshot(thermalLevel: .critical, visibleMotion: true).targetFPS == 6)
+    }
+
     @Test("Manual navigation wakes a sleeping dog and cancels the scheduled departure")
     func manualNavigation() throws {
         var dog = DogBehaviorScheduler(seed: 42)

@@ -265,7 +265,7 @@ final class PortraitSessionController {
         engine.triggerRareEventPreview(at: realWallClock(), monotonicSeconds: monotonicSecondsNow())
     }
 
-    func stepIfNeeded(screen: UIScreen?) -> RenderSnapshot {
+    func stepIfNeeded(screen: UIScreen?, visibleMotion: Bool?) -> RenderSnapshot {
         let uptime = ProcessInfo.processInfo.systemUptime
         if uptime - lastTickUptime >= 0.5 {
             lastTickUptime = uptime
@@ -299,6 +299,7 @@ final class PortraitSessionController {
         let snap = engine.renderSnapshot(
             thermalLevel: thermal,
             isOnExternalPower: onPower,
+            visibleMotion: visibleMotion,
             displayTimestampOverride: previewOverride
         )
 

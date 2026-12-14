@@ -196,6 +196,12 @@ final class MetalPortraitRenderer {
     private var lastDrawElapsedSeconds: Double? = nil
     private let atmosphere = LivingHallAtmosphereController()
     private var roamer3D: WinterHall3DRoamer?
+    var hallMotion: Bool? {
+        guard let roamer3D else { return nil }
+        return roamer3D.isWalking || guestRoamer?.isWalking == true || queuedTap != nil || queuedNext
+    }
+    private var lastWelcomeTime: Double = 0
+    private var lastRitualCue = false
     private var guestRoamer: WinterHall3DRoamer?
     private var companions: [CompanionTextures] = []
     private var guestBehavior = DogBehaviorScheduler(seed: 0x524F_5645_52)
@@ -217,7 +223,7 @@ final class MetalPortraitRenderer {
             companions = []
             loadHeroDogSpriteIfAvailable()
         } else {
-            let loaded = try await CompanionLibrary.shared.load(from: url, device: device, queue: commandQueue)
+            let loaded = try await CompanionLibrary.shared.load(from: url)
             guard let lead = loaded.first else { return }
             companions = loaded
             usesLoafBlink = true
@@ -1098,6 +1104,28 @@ final class MetalPortraitRenderer {
             lastDrawElapsedSeconds = elapsedSeconds
 
             let hk = rituals.evaluateHousekeeping(localDate: liveDate)
+            if let roamer3D, liveTime == snapshot.timestamp {
+                let lamp = rituals.evaluateLamplighter(localDate: liveDate, civilDuskSecondsOfDay: (snapshot.sky.sunsetMinutesFromMidnight + 15) * 60)
+                if lamp.phase != .idle, let point = roamer3D.corridorLight(at: lamp.corridorSpanT) {
+                    let envelope = Float(sin(.pi * lamp.corridorSpanT))
+                    livingFX.passage.x = point.x
+                    livingFX.passage.y = point.y
+                    livingFX.passage.z = lamp.isShadowOnlyNight ? -envelope : envelope
+                }
+                let cue = lamp.emitCanineTailThumpCue || hk.emitCanineTailThumpCue
+                if cue && !lastRitualCue { pendingDogCue = .mildSound }
+                lastRitualCue = cue
+                if guestCue == .warmFamiliar {
+                    let temperature = snapshot.weather.temperatureCelsius ?? (resolvedSeason == .winterYule ? 2 : 12)
+                    rituals.triggerNosePrintIfEligible(at: liveTime, outdoorTempCelsius: temperature,
+                                                       absenceSeconds: Int64(max(0, elapsedSeconds - lastWelcomeTime)))
+                    lastWelcomeTime = elapsedSeconds
+                }
+                let storm = snapshot.weather.kind == .rain && snapshot.weather.intensity >= 0.8
+                if storm && !UIAccessibility.isReduceMotionEnabled && !snapshot.lighting.isNightDimWindow {
+                    livingFX.passage.w = Float(rituals.evaluateLightningFlash(at: liveTime, subSecondFraction: Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1), isStormActive: true))
+                }
+            }
             rituals.observeSeasonAndHousekeeping(season: seasonMode.resolvedSeason(at: liveTime, utcOffsetSeconds: utcOffset, northernHemisphere: simLocation.latitudeDegrees >= 0), housekeeping: hk)
             if hk.phase == .mopGliding {
                 moistureFieldPass?.enqueueStamp(

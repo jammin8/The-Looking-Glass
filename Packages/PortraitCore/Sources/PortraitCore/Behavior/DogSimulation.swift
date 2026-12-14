@@ -872,6 +872,7 @@ public struct WorldEngine: Sendable {
     public func renderSnapshot(
         thermalLevel: ThermalLevel = .nominal,
         isOnExternalPower: Bool = true,
+        visibleMotion: Bool? = nil,
         displayTimestampOverride: PortraitTimestamp? = nil
     ) -> RenderSnapshot {
         let now = displayTimestampOverride ?? clockGuard.lastTrustedCheckpoint
@@ -888,9 +889,9 @@ public struct WorldEngine: Sendable {
 
         let eventTime = clockGuard.lastTrustedCheckpoint
         let visibleEvent = previewEvent?.isActive(at: eventTime) == true ? previewEvent : activeRareEvent
-        let anyActiveMotion = dogs.contains {
+        let anyActiveMotion = (visibleMotion ?? dogs.contains {
             $0.pose == .walking || $0.pose == .playing || $0.pose == .stretching
-        } || visibleEvent != nil
+        }) || visibleEvent != nil
 
         let targetFPS: Int
         let poseUpdateHz: Int
