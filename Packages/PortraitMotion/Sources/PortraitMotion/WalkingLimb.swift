@@ -21,7 +21,9 @@ public struct WalkingLimb: Sendable {
         let travel = t * t * t * (10 + t * (6 * t - 15))
         let step = (duty * 0.5 - phase + travel) * length
         let arc = 16 * t * t * (1 - t) * (1 - t)
-        let lift = arc * (hind ? 0.061 : 0.051) * (1.20 - 0.40 * t)
+        let clearance = min(0.025, max(0, depthSeparation))
+        let crossing = arc * arc * (far ? 0 : clearance * 0.75)
+        let lift = arc * (hind ? 0.061 : 0.054) * (1.20 - 0.40 * t) + crossing
         let height = 0.009 * cos(4 * Double.pi * (cycle - (hind ? 0 : 0.25)))
         let side = far ? -0.07 : 0.07
         let center = hind ? 0.286 : 0.635

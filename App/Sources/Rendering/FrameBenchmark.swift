@@ -14,6 +14,7 @@ final class FrameBenchmark {
     private var intervals = [[Double](), [Double]()]
     private var submissions = [0, 0]
     private var presented = [[Double](), [Double]()]
+    private var timeline = [Double]()
     private var last = 0.0
 
     func begin(_ renderer: MetalPortraitRenderer?) -> Double {
@@ -22,6 +23,10 @@ final class FrameBenchmark {
         if start == 0 { start = now }
         let elapsed = now - start
         if elapsed >= 56 {
+            let ordered = timeline.sorted()
+            if let longest = zip(ordered, ordered.dropFirst()).max(by: { a, b in a.1 - a.0 < b.1 - b.0 }) {
+                print("[Presentation] frames=\(ordered.count) longestMs=\((longest.1 - longest.0) * 1000) atSeconds=\(longest.0 - start)")
+            }
             finished = true
             for i in 0...1 {
                 let times = presented[i].sorted()
@@ -45,13 +50,15 @@ final class FrameBenchmark {
     }
 
     func observe(_ drawable: any CAMetalDrawable, submitted: Double) {
-        guard enabled, !finished, let index = stage(submitted) else { return }
-        submissions[index] += 1
+        guard enabled, !finished, submitted - start < 55 else { return }
+        let index = stage(submitted)
+        if let index { submissions[index] += 1 }
         drawable.addPresentedHandler { frame in
             let timestamp = frame.presentedTime
             guard timestamp > 0 else { return }
             Task { @MainActor in
-                FrameBenchmark.shared.presented[index].append(timestamp)
+                FrameBenchmark.shared.timeline.append(timestamp)
+                if let index { FrameBenchmark.shared.presented[index].append(timestamp) }
             }
         }
     }

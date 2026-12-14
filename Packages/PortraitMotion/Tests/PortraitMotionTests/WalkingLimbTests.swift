@@ -79,3 +79,16 @@ func projectedTurn(facing: Double) {
     #expect(maximum - minimum > 0.035)
     #expect(maximum - minimum < 0.06)
 }
+
+@Test func crossingClearance() {
+    for (near, far) in [(LimbID.rearRight, LimbID.rearLeft), (.frontRight, .frontLeft)] {
+        for i in 0...240 {
+            let distance = Double(i) * Double(GroundStride.length) / 240
+            let a = WalkingLimb(near, distance: distance, depthSeparation: 0.022)
+            let b = WalkingLimb(far, distance: distance, depthSeparation: 0.022)
+            if abs(a.paw.z - b.paw.z) < 0.042 {
+                #expect(abs(a.paw.y - b.paw.y) > 0.038)
+            }
+        }
+    }
+}
