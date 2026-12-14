@@ -467,6 +467,7 @@ final class WinterHall3DRoamer {
         var flight: Float = 0
         var landing: Float = 0
         var action: JumpAction?
+        var gaze: Float = 0
         var jumpCompression: Float = 0
         var airborne = false
         var loadedNode = currentNode
@@ -489,6 +490,7 @@ final class WinterHall3DRoamer {
                 flight = sample.flight
                 landing = sample.landing
                 action = sample.action
+                gaze = sample.gaze
                 worldPos = segmentStartPos + diff * sample.travel
                 worldPos.z = segmentStartPos.z + sample.height
                 jumpCompression = sample.compression
@@ -596,7 +598,7 @@ final class WinterHall3DRoamer {
         let lmU = max(0.0, min(1.0, (worldPos.x - fb.x) / max(0.01, fb.y - fb.x)))
         let lmV = max(0.0, min(1.0, (fb.w - worldPos.y) / max(0.01, fb.w - fb.z)))
 
-        let skipDaybedSelfOcc = isHoppingDaybed && (airborne || supportSurfaceZ > 0)
+        let skipDaybedSelfOcc = (isHoppingDaybed && (airborne || supportSurfaceZ > 0)) || (onChaise && motion.rise > 0.08)
         let chaiseDepthBiasM: Float = (!hasDaybedPatch && !isMoving && currentNode == "daybed") ? 0.34 : 0
         var walkProjection: WalkProjection?
         var stance = SIMD2<Float>.zero
@@ -616,7 +618,7 @@ final class WinterHall3DRoamer {
             let right = SIMD4<Float>(sin(heading), -cos(heading), 0, 0)
             let basis = simd_float4x4(columns: (forward, SIMD4<Float>(0, 0, 1, 0), right, SIMD4(footPos, 1)))
             let h = heightUV * (1.34 / currentSpriteHeightM)
-            let pose = CaninePose(motion: motion, flight: flight, compression: jumpCompression, seconds: Float(elapsedSeconds), landing: landing, action: action)
+            let pose = CaninePose(motion: motion, flight: flight, compression: jumpCompression, seconds: Float(elapsedSeconds), landing: landing, action: action, gaze: gaze)
             walkProjection = WalkProjection(motion: motion, pose: pose, origin: SIMD2(worldPos.x, worldPos.y), onBed: onChaise, transform: viewProjMat * basis,
                                             framing: SIMD4(footUV.x, footUV.y, h / max(0.5, drawableAspect), h))
         }

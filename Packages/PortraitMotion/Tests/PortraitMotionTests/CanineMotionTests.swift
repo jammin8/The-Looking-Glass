@@ -123,3 +123,16 @@ func continuousBedVelocity(rise: Float, distance: Float) {
     #expect(landing.front > 0.12)
     #expect(route.jump.flight < 0.44)
 }
+
+@Test func lookBeforeLeavingCushion() throws {
+    let route = BedTraversal(rise: -0.5, distance: 1.745)
+    let start = route.duration - route.jump.duration
+    let push = route.sample(progress: start / route.duration)
+    #expect(push.gaze < -0.35)
+    #expect(push.travel * 1.745 < 0.65)
+    let flight = route.sample(progress: (start + route.jump.preparation + 0.2) / route.duration)
+    let pose = try #require(flight.action)
+    #expect(pose.balance > 0.9)
+    #expect(abs(route.sample(progress: 1).gaze) < 0.001)
+    #expect(abs(route.sample(progress: 1).action?.balance ?? 0) < 0.001)
+}

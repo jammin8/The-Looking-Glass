@@ -45,11 +45,13 @@ public struct CaninePose: Sendable {
     public let rearReach: Float
     public let foreLift: Float
     public let pitch: Float
+    public let gaze: Float
+    public let balance: Float
     public let phase: Float
     public let drive: Float
     public let rise: Float
 
-    public init(motion: CanineMotion, flight: Float, compression: Float, seconds: Float, landing: Float = 0, action: JumpAction? = nil) {
+    public init(motion: CanineMotion, flight: Float, compression: Float, seconds: Float, landing: Float = 0, action: JumpAction? = nil, gaze: Float = 0) {
         let lift = CanineMotion.ease((motion.rise - 0.27) / 0.73)
         let press = CanineMotion.ease(motion.rise / 0.74)
         phase = motion.distance / GroundStride.length * 2 * .pi
@@ -62,10 +64,12 @@ public struct CaninePose: Sendable {
         foreLift = action?.foreLift ?? tuck * 0.085
         rearLift = action?.rearLift ?? reach * 0.74 + landing * 0.091
         pitch = action?.pitch ?? arc * (0.065 - 0.17 * flight)
+        self.gaze = gaze
+        balance = action?.balance ?? 0
         let transfer = cos(2 * phase) * drive * 0.012
         hip = 0.106 + 0.216 * lift + transfer - compression - pitch + (action == nil ? 0.038 * landing : 0)
         shoulder = 0.127 + 0.204 * press - transfer - compression + pitch
-        head = shoulder + 0.119 + pitch * 0.58 + 0.022 * sin(phase * 2 - 0.9) * drive + 0.004 * sin(seconds * 2.3)
+        head = shoulder + 0.119 + pitch * 0.58 + gaze * 0.072 + 0.022 * sin(phase * 2 - 0.9) * drive + 0.004 * sin(seconds * 2.3)
     }
 }
 
@@ -75,6 +79,7 @@ public struct JumpAction: Sendable {
     public let foreLift: Float
     public let rearLift: Float
     public let pitch: Float
+    public let balance: Float
 }
 
 public struct BedTraversal: Sendable {
@@ -88,13 +93,13 @@ public struct BedTraversal: Sendable {
     public init(rise: Float, distance: Float) {
         jump = SurfaceJump(rise: rise)
         self.distance = max(0.01, distance)
-        tread = min(0.41, 0.77 / self.distance)
+        tread = min(0.41, (rise < 0 ? 0.63 : 0.68) / self.distance)
         approach = 1.14
         duration = jump.duration + approach
         speed = self.distance * (1 - tread) / (jump.flight + (jump.preparation + jump.recovery) * 0.5)
     }
 
-    public func sample(progress: Float) -> (travel: Float, height: Float, compression: Float, flight: Float, stepping: Bool, load: Float, landing: Float, action: JumpAction?) {
+    public func sample(progress: Float) -> (travel: Float, height: Float, compression: Float, flight: Float, stepping: Bool, load: Float, landing: Float, action: JumpAction?, gaze: Float) {
         let down = jump.rise < 0
         let time = min(1, max(0, progress)) * duration - (down ? approach : 0)
         let phase = jump.sample(progress: time / jump.duration)
@@ -113,7 +118,10 @@ public struct BedTraversal: Sendable {
         let stepping = time < 0 || time > jump.duration
         let action = stepping ? nil : articulation(push: push, pushed: pushed, flight: phase.travel,
                                                   remaining: remaining, brake: brake, landing: landing)
-        return (min(1, max(0, travel)), phase.height, phase.compression, phase.travel, stepping, CanineMotion.ease(weight), landing, action)
+        let focus = CanineMotion.ease((time + 0.5) / 0.52)
+        let release = CanineMotion.ease((impact + 0.14) / (jump.recovery + 0.14))
+        let gaze = down ? -0.39 * focus * (1 - release) : 0.18 * focus * (1 - CanineMotion.ease(phase.travel / 0.75))
+        return (min(1, max(0, travel)), phase.height, phase.compression, phase.travel, stepping, CanineMotion.ease(weight), landing, action, gaze)
     }
 
     private func articulation(push: Float, pushed: Float, flight: Float, remaining: Float, brake: Float, landing: Float) -> JumpAction {
@@ -130,7 +138,8 @@ public struct BedTraversal: Sendable {
         let rearLift = 0.052 * arc + 0.091 * landing
         let takeoff: Float = down ? -0.018 : 0.054
         let pitch = takeoff * gather * (1 - extend) - (down ? 0.055 : 0.021) * extend * (1 - CanineMotion.ease(brake))
-        return JumpAction(front: front, rear: rear, foreLift: foreLift, rearLift: rearLift, pitch: pitch)
+        let balance = gather * (0.68 + 0.32 * arc) * (1 - CanineMotion.ease((brake + 0.16 * flight) / 1.16))
+        return JumpAction(front: front, rear: rear, foreLift: foreLift, rearLift: rearLift, pitch: pitch, balance: balance)
     }
 }
 

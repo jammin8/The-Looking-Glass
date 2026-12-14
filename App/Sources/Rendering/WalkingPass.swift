@@ -61,38 +61,45 @@ private struct CoatMesh {
         slice(Point(0.215, chest + 0.057, -sway), 0.092, 0.078, 0.701, 0.551, 0.86)
         slice(Point(0.255, pose.head - 0.022, -sway), 0.076, 0.068, 0.746, 0.514, 0.65)
         slice(Point(0.306, pose.head, -sway), 0, 0, 0.796, 0.484)
-        let resting = walk.onBed ? 1 - CanineMotion.ease(pose.rise / 0.66) : 0
-        let yaw = -walk.motion.look + sway * 1.8 + resting * 1.05
-        let base = Point(0.235, pose.head + resting * 0.025, -sway)
+        let resting = walk.onBed ? 1 - CanineMotion.ease((pose.rise - 0.1) / 0.88) : 0
+        let yaw = -walk.motion.look + sway * 1.8 + resting * 1.27
+        let base = Point(0.235, pose.head + resting * 0.063, -sway)
         func skull(_ x: Float, _ y: Float, _ z: Float = 0) -> Point {
-            base + Point(x * cos(yaw) - z * sin(yaw), y, z * cos(yaw) + x * sin(yaw))
+            let reach = x * cos(pose.gaze) - y * sin(pose.gaze)
+            let elevation = x * sin(pose.gaze) + y * cos(pose.gaze)
+            return base + Point(reach * cos(yaw) - z * sin(yaw), elevation, z * cos(yaw) + reach * sin(yaw))
         }
-        slice(skull(-0.045, 0), 0, 0, 0.755, 0.475, yaw: yaw)
-        slice(skull(0.01, 0.012), 0.076, 0.07, 0.778, 0.469, yaw: yaw)
-        slice(skull(0.061, 0.018), 0.088, 0.084, 0.804, 0.46, yaw: yaw)
-        slice(skull(0.102, 0.012), 0.075, 0.066, 0.835, 0.462, yaw: yaw)
-        slice(skull(0.132, 0), 0.046, 0.049, 0.867, 0.476, yaw: yaw)
-        slice(skull(0.188, -0.008), 0.032, 0.035, 0.913, 0.486, yaw: yaw)
-        slice(skull(0.211, -0.005), 0, 0, 0.927, 0.483, yaw: yaw)
+        slice(skull(-0.045, 0), 0, 0, 0.755, 0.475, pose.gaze, yaw: yaw)
+        slice(skull(0.01, 0.012), 0.076, 0.07, 0.778, 0.469, pose.gaze, yaw: yaw)
+        slice(skull(0.061, 0.018), 0.088, 0.084, 0.804, 0.46, pose.gaze, yaw: yaw)
+        slice(skull(0.102, 0.012), 0.075, 0.066, 0.835, 0.462, pose.gaze, yaw: yaw)
+        slice(skull(0.132, 0), 0.046, 0.049, 0.867, 0.476, pose.gaze, yaw: yaw)
+        slice(skull(0.188, -0.008), 0.032, 0.035, 0.913, 0.486, pose.gaze, yaw: yaw)
+        slice(skull(0.211, -0.005), 0, 0, 0.927, 0.483, pose.gaze, yaw: yaw)
         oval(skull(0.198, 0.007), Point(0.019, 0.016, 0.028), 1)
         for sign: Float in [-1, 1] {
             let drift = sign * 0.012 * sin(pose.phase * 2 - 0.6) * pose.drive
-            slice(skull(0.027, 0.045, sign * 0.044), 0, 0, 0.79, 0.415, 1.57, 2, yaw: yaw)
-            slice(skull(0.036, 0.077, sign * 0.055), 0.033, 0.041, 0.79, 0.401, 1.57, 2, yaw: yaw)
-            slice(skull(0.035, 0.121, sign * 0.074), 0.018, 0.026, 0.795, 0.362, 1.57, 2, yaw: yaw)
-            slice(skull(0.05 + drift, 0.177, sign * 0.095), 0, 0, 0.805, 0.336, 1.57, 2, yaw: yaw)
+            slice(skull(0.027, 0.045, sign * 0.044), 0, 0, 0.79, 0.415, 1.57 + pose.gaze, 2, yaw: yaw)
+            slice(skull(0.036, 0.077, sign * 0.055), 0.033, 0.041, 0.79, 0.401, 1.57 + pose.gaze, 2, yaw: yaw)
+            slice(skull(0.035, 0.121, sign * 0.074), 0.018, 0.026, 0.795, 0.362, 1.57 + pose.gaze, 2, yaw: yaw)
+            slice(skull(0.05 + drift, 0.177, sign * 0.095), 0, 0, 0.805, 0.336, 1.57 + pose.gaze, 2, yaw: yaw)
             oval(skull(0.112, 0.035, sign * 0.056), Point(0.012, 0.011, 0.012), 1)
             oval(skull(0.119, 0.039, sign * 0.063), Point(repeating: 0.003), 3)
         }
         for i in 0...16 {
             let t = Float(i) / 16
-            let a = -1.26 - 4.9 * t
+            let a = -1.26 - (4.9 - pose.balance * 1.18) * t
             let radius = 0.11 - 0.049 * t
             let wag = 0.065 * sin(pose.phase - t * 1.3) * pose.drive
             let curl = 1 - 0.54 * (1 - pose.rise)
-            let p = Point(-0.303 + cos(a) * radius * curl, hip + (0.15 + sin(a) * radius) * curl - t * pose.pitch * 0.85, sway + t * wag)
+            let tilt = pose.balance * (0.48 + 0.23 * t)
+            let dx = (cos(a) * radius - 0.034) * curl
+            let dy = (0.105 + sin(a) * radius) * curl
+            let tx = -0.269 + dx * cos(tilt) - dy * sin(tilt)
+            let ty = hip + 0.045 * curl + dx * sin(tilt) + dy * cos(tilt)
+            let p = Point(tx, ty - t * pose.pitch * 0.85, sway + t * wag)
             let r: Float = i == 0 || i == 16 ? 0 : 0.039 * min(1, (1 - t) * 3.8)
-            slice(p, r, r, 0.211 + cos(a) * radius, 0.515 - sin(a) * radius, a - .pi / 2, t > 0.65 ? 4 : 2)
+            slice(p, r, r, 0.211 + cos(a) * radius, 0.515 - sin(a) * radius, a + tilt - .pi / 2, t > 0.65 ? 4 : 2)
         }
         for (index, id) in [LimbID.rearLeft, .frontLeft, .rearRight, .frontRight].enumerated() {
             leg(id, walk, sway, index)
@@ -109,22 +116,23 @@ private struct CoatMesh {
                            hind ? pose.hip : pose.shoulder, side + (hind ? sway : -sway))
         let step = (Float(limb.paw.z) - 0.5 - x) * pose.drive
         let folded = (1 - pose.rise) * (hind ? 0.068 : 0.155)
-        let lift = (Float(limb.paw.y) - 0.081) * pose.drive + (hind ? pose.rearLift : pose.foreLift)
-        let local = SIMD2(x + step + folded + (hind ? pose.rearReach : pose.reach), side)
+        let lead = (side > 0 ? 1 : -1) * min(0.016, (hind ? pose.rearLift : pose.foreLift) * 0.21)
+        let lift = (Float(limb.paw.y) - 0.081) * pose.drive + (hind ? pose.rearLift : pose.foreLift) + lead
+        let local = SIMD2(x + step + folded - lead + (hind ? pose.rearReach : pose.reach), side)
         let toe = plants[index].position(local: local, origin: walk.origin, heading: walk.motion.heading ?? 0,
                                          contact: limb.planted, swing: Float(limb.swing), weight: pose.drive)
         let paw = Point(toe.x, 0.015 + lift, toe.y)
         let flex = Float(limb.roll) * pose.drive
         let offset: Float = hind ? -0.048 : -0.025
         let trailing = CanineMotion.ease(-pose.rearReach / 0.14)
-        let sweep = hind ? 0.077 * trailing : flex * 0.065
+        let sweep = hind ? 0.063 * trailing : flex * 0.065
         let wristHeight: Float = hind ? 0.072 - 0.014 * trailing : 0.047
         let wrist = paw + Point(offset - step * 0.14 + sweep, wristHeight + flex * 0.026, 0)
         func v(_ p: Point) -> Vec3 { Vec3(Double(p.z), Double(p.y), Double(p.x)) }
         let k = TwoBoneIKSolver.solve(hip: v(anchor), targetPaw: v(wrist), upperLen: hind ? 0.152 : 0.163,
                                       lowerLen: hind ? 0.139 : 0.150, bendForward: hind).kneePosition
         let bend = Point(Float(k.z), max(0.036, Float(k.y)), Float(k.x))
-        let extensionWeight = hind ? trailing * 0.59 : CanineMotion.ease(pose.reach / 0.115) * 0.74
+        let extensionWeight = hind ? trailing * 0.24 : CanineMotion.ease(pose.reach / 0.145) * 0.32
         let knee = bend + ((anchor + wrist) * 0.5 - bend) * extensionWeight
         let u: Float = hind ? 0.298 : 0.618
         let angle: Float = -1.570796
