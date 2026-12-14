@@ -1,3 +1,5 @@
+import Foundation
+
 public struct SurfaceJump: Sendable {
     public let rise: Float
     public let launchSpeed: Float
@@ -43,5 +45,25 @@ public struct GroundStride: Sendable {
         let local = step - nearest
         stanceOffset = local * (Self.length * 0.25)
         bodyLift = 0.012 * (drawing.isMultiple(of: 2) ? 1 - 2 * local * local : 2 * local * local)
+    }
+}
+
+public struct CushionResponse: Sendable {
+    public private(set) var depth: Float
+    private var speed: Float = 0
+
+    public init(occupied: Bool) {
+        depth = occupied ? 1 : 0
+    }
+
+    public mutating func advance(seconds: Float, loaded: Bool, compression: Float = 0) {
+        guard seconds > 0 else { return }
+        let target: Float = loaded ? 1 + min(0.32, max(0, compression) * 6) : 0
+        let rate: Float = loaded ? 19 : 7
+        let displacement = depth - target
+        let slope = speed + rate * displacement
+        let decay = exp(-rate * seconds)
+        depth = target + (displacement + slope * seconds) * decay
+        speed = (speed - rate * slope * seconds) * decay
     }
 }

@@ -148,6 +148,8 @@ struct RoamingDogRenderState: Sendable {
     var warmIrradiance: SIMD4<Float> = SIMD4<Float>(0.55, 0.34, 0.16, 0.45)
     var coolIrradiance: SIMD4<Float> = SIMD4<Float>(0.08, 0.12, 0.24, 0.65)
     var stridePhase: Float = 0.0
+    var shadowOffsetX: Float = 0
+    var cushionLoad: Float = 0
     var contactMotion = SIMD4<Float>.zero
     var elevationAngleRad: Float = 0.20
     var chaiseCushionDent: Float = 0.0
@@ -171,7 +173,7 @@ struct RoamerNavigationState: Sendable {
     var walkDistanceM: Float
     var restPoseBlend: Float
     var currentSpriteHeightM: Float
-    var chaiseDentAmount: Float
+    var cushion: CushionResponse
 }
 
 @MainActor
@@ -208,7 +210,7 @@ final class WinterHall3DRoamer {
     private var lastUpdateTime: Double? = nil
     private var restPoseBlend: Float = 1.0
     private var currentSpriteHeightM: Float = 0.90
-    private var chaiseDentAmount: Float = 0.65
+    private var cushion: CushionResponse
     private var visitCounter: Int = 0
 
     private let preferredZones: [String] = [
@@ -263,6 +265,7 @@ final class WinterHall3DRoamer {
         self.jumpPairs = jumps
 
         let start = parsedNodes[initialZone] == nil ? "daybed" : initialZone
+        self.cushion = CushionResponse(occupied: start == "daybed")
         self.currentNode = start
         self.segmentStartNode = start
         self.segmentEndNode = start
@@ -278,7 +281,7 @@ final class WinterHall3DRoamer {
             self.walkDistanceM = s.walkDistanceM
             self.restPoseBlend = s.restPoseBlend
             self.currentSpriteHeightM = s.currentSpriteHeightM
-            self.chaiseDentAmount = s.chaiseDentAmount
+            self.cushion = s.cushion
             if s.segmentProgress < 1.0,
                let p0 = parsedNodes[s.segmentStartNode],
                let p1 = parsedNodes[s.segmentEndNode] {
@@ -320,7 +323,7 @@ final class WinterHall3DRoamer {
             walkDistanceM: walkDistanceM,
             restPoseBlend: restPoseBlend,
             currentSpriteHeightM: currentSpriteHeightM,
-            chaiseDentAmount: chaiseDentAmount
+            cushion: cushion
         )
     }
 
@@ -444,6 +447,8 @@ final class WinterHall3DRoamer {
 
         var jumpCompression: Float = 0
         var airborne = false
+        var loadedNode = currentNode
+        var liftOff: Float = 1
         var supportSurfaceZ = nodes[currentNode]?.z ?? 0
 
         if segmentProgress < 1.0 {
@@ -461,6 +466,11 @@ final class WinterHall3DRoamer {
                 worldPos.z = segmentStartPos.z + sample.height
                 jumpCompression = sample.compression
                 airborne = sample.travel > 0 && sample.travel < 1
+                loadedNode = sample.travel < 1 ? segmentStartNode : segmentEndNode
+                if segmentStartNode == "daybed" {
+                    let remaining = (jump.preparation - segmentProgress * jump.duration) / 0.10
+                    liftOff = min(1, max(0, remaining))
+                }
                 let onBed = scene.walkableNavMesh.obstacles?["daybed"].map { box in
                     box.count == 4 && worldPos.x >= box[0] && worldPos.x <= box[1] && worldPos.y >= box[2] && worldPos.y <= box[3]
                 } ?? false
@@ -502,13 +512,8 @@ final class WinterHall3DRoamer {
         }
 
         let isMoving = isWalking
-        let occupyingChaise = (!isMoving && currentNode == "daybed")
-        if occupyingChaise {
-            chaiseDentAmount = min(1.0, chaiseDentAmount + Float(dt) / 18.0)
-        } else {
-            chaiseDentAmount *= exp(-Float(dt) / 330.0)
-            if chaiseDentAmount < 0.004 { chaiseDentAmount = 0.0 }
-        }
+        let onChaise = !airborne && loadedNode == "daybed"
+        cushion.advance(seconds: Float(dt), loaded: onChaise, compression: jumpCompression)
         let chaiseUV = nodes["daybed"].map { projectWorldToUV($0) } ?? SIMD2<Float>(0.68, 0.24)
 
         let targetRest: Float = isMoving ? 0.0 : 1.0
@@ -576,8 +581,8 @@ final class WinterHall3DRoamer {
             stance = (locked - footUV) / SIMD2<Float>(widthUV, heightUV) * (1 - restPoseBlend)
             bodyLift = stride.bodyLift * (1 - restPoseBlend)
         }
-        let shadowY = airborne ? projectWorldToUV(SIMD3<Float>(worldPos.x, worldPos.y, supportSurfaceZ)).y : footUV.y
-        let contactMotion = SIMD4<Float>(stance.x, stance.y, bodyLift / currentSpriteHeightM, shadowY - footUV.y)
+        let shadowUV = airborne ? projectWorldToUV(SIMD3<Float>(worldPos.x, worldPos.y, supportSurfaceZ)) : footUV
+        let contactMotion = SIMD4<Float>(stance.x, stance.y, bodyLift / currentSpriteHeightM, shadowUV.y - footUV.y)
 
         let probe = lightProbes?.sample(x: worldPos.x, y: worldPos.y) ?? SpatialLightProbeGrid.Sample(
             warm: SIMD3<Float>(0.55, 0.34, 0.16),
@@ -588,10 +593,10 @@ final class WinterHall3DRoamer {
         let shadowTipWorld = SIMD3<Float>(
             worldPos.x - probe.domDirXY.x * 0.72,
             worldPos.y - probe.domDirXY.y * 0.72,
-            worldPos.z
+            supportSurfaceZ
         )
         let shadowTipUV = projectWorldToUV(shadowTipWorld)
-        let rawCastDir = shadowTipUV - footUV
+        let rawCastDir = shadowTipUV - shadowUV
         let castLen = simd_length(rawCastDir)
         let clampedCastDir = castLen > 0.16 ? (rawCastDir * (0.16 / castLen)) : rawCastDir
 
@@ -630,9 +635,11 @@ final class WinterHall3DRoamer {
             warmIrradiance: SIMD4<Float>(probe.warm.x, probe.warm.y, probe.warm.z, probe.fireWeight),
             coolIrradiance: SIMD4<Float>(probe.cool.x, probe.cool.y, probe.cool.z, rimSign),
             stridePhase: stridePhase,
+            shadowOffsetX: shadowUV.x - footUV.x,
+            cushionLoad: onChaise ? cushion.depth * liftOff : 0,
             contactMotion: contactMotion,
             elevationAngleRad: elevAngle,
-            chaiseCushionDent: chaiseDentAmount,
+            chaiseCushionDent: cushion.depth,
             chaiseCushionUV: chaiseUV,
             restBreathWeight: isMoving ? 0.0 : restPoseBlend,
             currentZone: currentNode

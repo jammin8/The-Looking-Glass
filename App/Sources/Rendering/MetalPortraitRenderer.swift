@@ -90,6 +90,7 @@ struct MetalRoamUniforms {
     var padRoam1: Float
     var contactMotion = SIMD4<Float>.zero
     var eyeCenters = SIMD4<Float>.zero
+    var surfaceMotion = SIMD4<Float>.zero
 }
 
 struct MetalStrokeCardInstance {
@@ -943,7 +944,9 @@ final class MetalPortraitRenderer {
         let blinkAmt = Float(roamer3D == nil ? (dog.event == .blink ? dog.eventAmount : 0) : dog.eyelidClosure)
         let earMotion = Float(max(dog.earFlick, dog.earAttention)) * (dog.earSide == .left ? -1 : 1)
         let targetSleep: Float = isSleeping ? 1.0 : 0.0
-        smoothedSleepBlend += (targetSleep - smoothedSleepBlend) * 0.04
+        let frameDt = max(0, min(0.25, elapsedSeconds - (lastDrawElapsedSeconds ?? elapsedSeconds)))
+        lastDrawElapsedSeconds = elapsedSeconds
+        smoothedSleepBlend += (targetSleep - smoothedSleepBlend) * Float(1 - exp(-0.49 * frameDt))
 
         let styleIndex: Int32 = switch roomStyle {
         case .enchantedStoneHearth: 0
@@ -1093,7 +1096,8 @@ final class MetalPortraitRenderer {
                         depthBiasM: rState.depthBiasM,
                         padRoam0: rState.restBreathWeight,
                         padRoam1: rState.chaiseCushionDent,
-                        contactMotion: rState.contactMotion
+                        contactMotion: rState.contactMotion,
+                        surfaceMotion: SIMD4<Float>(rState.shadowOffsetX, rState.cushionLoad, 0, 0)
                     )
                 }
                 roamUniforms = makeUniforms(rState)
@@ -1127,7 +1131,8 @@ final class MetalPortraitRenderer {
                     let textures = companions[guestIndex]
                     guestA = textures[state.pose]
                     guestB = textures[state.nextPose]
-                    if state.pose == .restSphinx && state.nextPose == .restSphinx {
+                    if state.pose == .restSphinx || state.pose == .restAsleep {
+                        guestA = textures[.restSphinx]
                         guestB = textures[.restAsleep]
                         guestUniforms.poseCrossfade = Float(frame.eyelidClosure)
                     }
@@ -1138,11 +1143,15 @@ final class MetalPortraitRenderer {
                 }
                 roamTexA = textureForRoamingPose(rState.pose) ?? clearTex
                 roamTexB = textureForRoamingPose(rState.nextPose) ?? roamTexA
-                if usesLoafBlink, rState.pose == .restSphinx, rState.nextPose == .restSphinx,
+                if usesLoafBlink, rState.pose == .restSphinx || rState.pose == .restAsleep,
+                   let awake = heroDogLoafTex,
                    let blink = heroDogLoafBlinkTex {
+                    roamTexA = awake
                     roamTexB = blink
                     roamUniforms.poseCrossfade = blinkAmt
                     if companions.isEmpty {
+                        roamUniforms.surfaceMotion.z = uniforms.dogAttention
+                        roamUniforms.surfaceMotion.w = uniforms.dogEarMotion
                         roamUniforms.eyeCenters = SIMD4<Float>(684, 469, 805, 466) / 1024
                     }
                 }
@@ -1172,14 +1181,6 @@ final class MetalPortraitRenderer {
             if roomStyle == .candlelitWinterHall {
                 uniforms.hearthFire = livingFX.hearthFireLive
             }
-
-            let frameDt: Double
-            if let prev = lastDrawElapsedSeconds {
-                frameDt = max(0.0, min(0.25, elapsedSeconds - prev))
-            } else {
-                frameDt = 1.0 / 30.0
-            }
-            lastDrawElapsedSeconds = elapsedSeconds
 
             let hk = rituals.evaluateHousekeeping(localDate: liveDate)
             if let roamer3D, liveTime == snapshot.timestamp {
@@ -1266,6 +1267,7 @@ final class MetalPortraitRenderer {
                 let b = fireLuminanceCurve[(frame + 1) % fireLuminanceCurve.count]
                 firePhaseGain = a + (b - a) * (fireContFrame - Float(frame))
             }
+            livingFX.hearthPulse = min(1, max(-1, (firePhaseGain - 1) * 2.5))
             let hasFireFlip = (fireFlipbookTex != nil)
             let yuleLiveGain: Float = showYuleTree ? Float(snapshot.lighting.candlelight) : 0.0
 

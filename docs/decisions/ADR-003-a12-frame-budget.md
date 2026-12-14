@@ -31,3 +31,9 @@ When all light groups are available the hall can omit three fallback plates. On 
 The next pass specializes the hall shader for one visible companion while retaining a general pipeline for guests and fallback. Both reuse the same bounds for depth and dog shading. Each candle gets a single oscillation and lean calculation per frame. The floor mask remains lossless. Package loading shares identical sprite bytes within one transaction. Different art still requires distinct textures. Starting a walk discards elapsed time from the previous idle frame.
 
 See Apple's [function specialization](https://developer.apple.com/documentation/metal/using-function-specialization-to-build-pipeline-variants) and [drawable presentation timing](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime).
+
+## Surface contact and firelight
+
+The narrow shadow samples each drawing near its sole line, with the same facing and planted offset as the visible paws. The wider shadow follows the projected support point in both axes during jumps. Reflection coordinates follow the planted pose. A critically damped cushion takes load at contact and releases it on departure. Its depth and velocity survive orientation changes. Only the painted dent and the seated sprite placement change. The furniture geometry stays fixed.
+
+The hall glow, coat rim and catchlights now share the interpolated luminance of the fire animation. The built-in resting pose has calibrated head and ear landmarks. Imported artwork retains its own silhouette without those assumptions. Test the resting face, both blink extremes, the transition off the seat, and the reflected feet on uncovered wood. The three walk drawings still limit limb articulation.

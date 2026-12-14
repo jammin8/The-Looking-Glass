@@ -43,3 +43,35 @@ struct SurfaceMotionTests {
         }
     }
 }
+
+@Suite("Daybed recovery")
+struct CushionTests {
+    @Test(arguments: [10, 12, 30, 60])
+    func pressureAndRelease(fps: Int) {
+        var cushion = CushionResponse(occupied: false)
+        var reference = cushion
+        let dt = 1 / Float(fps)
+        for loaded in [true, false] {
+            reference.advance(seconds: 0.5, loaded: loaded)
+            for _ in 0..<(fps / 2) {
+                let before = cushion.depth
+                cushion.advance(seconds: dt, loaded: loaded)
+                #expect(loaded ? cushion.depth >= before : cushion.depth <= before)
+            }
+            #expect(abs(cushion.depth - reference.depth) < 0.00001)
+            #expect(loaded ? cushion.depth > 0.99 : cushion.depth > 0.1 && cushion.depth < 0.2)
+        }
+    }
+
+    @Test func quickReturn() {
+        var cushion = CushionResponse(occupied: true)
+        cushion.advance(seconds: 0.1, loaded: false)
+        let dent = cushion.depth
+        cushion.advance(seconds: 0, loaded: true)
+        #expect(cushion.depth == dent)
+        cushion.advance(seconds: 0.18, loaded: true, compression: 0.06)
+        #expect(cushion.depth > 1 && cushion.depth <= 1.32)
+        cushion.advance(seconds: 1, loaded: true)
+        #expect(abs(cushion.depth - 1) < 0.00001)
+    }
+}

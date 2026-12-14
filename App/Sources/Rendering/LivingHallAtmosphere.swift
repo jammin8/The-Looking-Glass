@@ -58,7 +58,7 @@ struct MetalLivingHallFXUniforms {
     var emitterCount: Int32
     var hasGlassOakMask: Int32
     var hasSeasonOverlay: Int32
-    var isWinterWeather: Int32
+    var hearthPulse: Float
 }
 
 @MainActor
@@ -275,7 +275,7 @@ final class LivingHallAtmosphereController {
             emitterCount: Int32(gpuEmitters.count),
             hasGlassOakMask: hasGlassOakMask ? 1 : 0,
             hasSeasonOverlay: hasSeasonOverlay ? 1 : 0,
-            isWinterWeather: isColdEnoughForBreath ? 1 : 0
+            hearthPulse: 0
         )
     }
 }
