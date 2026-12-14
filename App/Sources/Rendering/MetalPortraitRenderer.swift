@@ -1638,7 +1638,7 @@ final class MetalPortraitRenderer {
     }
 
     private static func makeColdPressPaperTexture(device: any MTLDevice, size: Int) -> (any MTLTexture)? {
-        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: size, height: size, mipmapped: false)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: size, height: size, mipmapped: false)
         desc.usage = .shaderRead
         guard let tex = device.makeTexture(descriptor: desc) else { return nil }
 
@@ -1649,7 +1649,7 @@ final class MetalPortraitRenderer {
             coarse[i] = rng.nextUnitDouble()
         }
 
-        var pixels = [UInt8](repeating: 128, count: size * size)
+        var pixels = [UInt8](repeating: 128, count: size * size * 4)
         let scale = Double(coarseN) / Double(size)
         for y in 0..<size {
             let cy = Double(y) * scale
@@ -1668,10 +1668,30 @@ final class MetalPortraitRenderer {
                 let smooth = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
                 let fiber = rng.nextUnitDouble() * 0.28
                 let val = max(0.0, min(1.0, smooth * 0.72 + fiber))
-                pixels[y * size + x] = UInt8((val * 255.0).rounded())
+                pixels[4 * (y * size + x)] = UInt8((val * 255.0).rounded())
             }
         }
-        tex.replace(region: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0, withBytes: pixels, bytesPerRow: size)
+        func grain(_ x: Int, _ y: Int) -> Float {
+            let mask = size - 1
+            return Float(pixels[4 * ((y & mask) * size + (x & mask))]) / 255 - 0.5
+        }
+        func channel(_ value: Float) -> UInt8 {
+            UInt8(clamping: Int((value * 255 + 127.5).rounded()))
+        }
+        for y in 0..<size {
+            for x in 0..<size {
+                let index = 4 * (y * size + x)
+                let bend = Int(grain(x, y) * 4)
+                let along = x
+                let across = y * 2 + x + bend
+                let load = grain(along, across)
+                let ridge = grain(along, across + 3)
+                pixels[index + 1] = channel(load)
+                pixels[index + 2] = channel(ridge * 0.55 - load * 0.25)
+                pixels[index + 3] = channel(load - ridge)
+            }
+        }
+        tex.replace(region: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0, withBytes: pixels, bytesPerRow: size * 4)
         return tex
     }
 

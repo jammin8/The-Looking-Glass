@@ -136,12 +136,22 @@ final class AmbientRoomAudioEngine {
         }
 
         let state = self.synth
-        let node = AVAudioSourceNode { @Sendable _, _, frameCount, audioBufferList -> OSStatus in
+        let node = AVAudioSourceNode { @Sendable silence, _, frameCount, audioBufferList -> OSStatus in
             let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
             let smooth: Float = 0.0005
 
             let hearth = Float(bitPattern: state.targetHearthGain.load(ordering: .relaxed))
             let rain = Float(bitPattern: state.targetRainGain.load(ordering: .relaxed))
+            if hearth == 0 && rain == 0 && state.currentHearthGain < 0.000001 && state.currentRainGain < 0.000001 {
+                for buffer in abl {
+                    if let data = buffer.mData {
+                        memset(data, 0, Int(buffer.mDataByteSize))
+                    }
+                }
+                silence.pointee = true
+                return noErr
+            }
+            silence.pointee = false
             for frame in 0..<Int(frameCount) {
                 state.currentHearthGain += (hearth - state.currentHearthGain) * smooth
                 state.currentRainGain += (rain - state.currentRainGain) * smooth

@@ -2,6 +2,10 @@
 
 The portrait opens in the last room you chose. A single tap on the winter hall asks the lead dog to move toward that part of the floor. The dog may stay still for many minutes between walks.
 
+## Oil painting at rest
+
+After 15 quiet seconds the colors warm and fine brush marks emerge over six seconds. The dogs can keep breathing and blinking. A tap, a walk, a reaction to a visitor or a rare event brings the details back in under half a second. The setting is on by default. Use the switch on the last setup page to turn it off. With Reduce Motion, the finish changes without an animated transition.
+
 ## Owner controls
 
 - Tap five times with two fingers within 3½ seconds to reopen setup.

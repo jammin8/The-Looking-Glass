@@ -164,7 +164,6 @@ struct RoamerNavigationState: Sendable {
     var segmentProgress: Float
     var facingRight: Bool
     var lastWalkStart: Double?
-    var daybedBlend: Float
     var visitCounter: Int
     var worldPos: SIMD3<Float>
     var segmentControlPos: SIMD3<Float>
@@ -207,7 +206,6 @@ final class WinterHall3DRoamer {
     private var walkDistanceM: Float = 0.0
     private var lastWalkStart: Double?
     private var lastUpdateTime: Double? = nil
-    private var daybedBlend: Float = 1.0
     private var restPoseBlend: Float = 1.0
     private var currentSpriteHeightM: Float = 0.90
     private var chaiseDentAmount: Float = 0.65
@@ -235,11 +233,13 @@ final class WinterHall3DRoamer {
         for (name, coords) in scene.walkableNavMesh.nodes where coords.count == 3 {
             parsedNodes[name] = SIMD3<Float>(coords[0], coords[1], coords[2])
         }
-        if var rug = parsedNodes["persian_rug"], let bed = scene.walkableNavMesh.obstacles?["daybed"],
-           bed.count == 4, rug.x < bed[0] {
-            let restingHalfWidth: Float = 0.45
-            let clearance: Float = 0.10
-            rug.x = min(rug.x, bed[0] - restingHalfWidth - clearance)
+        if let bed = scene.walkableNavMesh.obstacles?["daybed"], bed.count == 4,
+           var aisle = parsedNodes["chaise_aisle"], var rug = parsedNodes["persian_rug"] {
+            let halfWidth: Float = 0.51
+            aisle.x = bed[0] - halfWidth - 0.08
+            aisle.y = max(aisle.y, rug.y + 0.78)
+            rug.x = min(rug.x, aisle.x - 0.67)
+            parsedNodes["chaise_aisle"] = aisle
             parsedNodes["persian_rug"] = rug
         }
         self.nodes = parsedNodes
@@ -262,14 +262,12 @@ final class WinterHall3DRoamer {
         self.currentNode = start
         self.segmentStartNode = start
         self.segmentEndNode = start
-        self.daybedBlend = hasDaybedPatch && start == "daybed" ? 1 : 0
         let fallbackPos = parsedNodes[start] ?? parsedNodes.values.first ?? SIMD3<Float>(1.3, 2.7, 0.48)
         if let s = state, let curPos = parsedNodes[s.currentNode] {
             self.currentNode = s.currentNode
             self.pathQueue = s.pathQueue.filter { parsedNodes[$0] != nil }
             self.facingRight = s.facingRight
             self.lastWalkStart = s.lastWalkStart
-            self.daybedBlend = s.daybedBlend
             self.visitCounter = s.visitCounter
             self.segmentControlPos = s.segmentControlPos
             self.segmentStartsFromRest = s.segmentStartsFromRest
@@ -311,7 +309,6 @@ final class WinterHall3DRoamer {
             segmentProgress: segmentProgress,
             facingRight: facingRight,
             lastWalkStart: lastWalkStart,
-            daybedBlend: daybedBlend,
             visitCounter: visitCounter,
             worldPos: worldPos,
             segmentControlPos: segmentControlPos,
@@ -510,17 +507,6 @@ final class WinterHall3DRoamer {
         }
         let chaiseUV = nodes["daybed"].map { projectWorldToUV($0) } ?? SIMD2<Float>(0.68, 0.24)
 
-        let settledOnDaybed = (!isMoving && currentNode == "daybed" && hasDaybedPatch)
-        let targetDaybed: Float = settledOnDaybed ? 1.0 : 0.0
-        let fadeSpeed = Float(dt) * 4.5
-        if daybedBlend < targetDaybed {
-            daybedBlend = min(targetDaybed, daybedBlend + fadeSpeed)
-        } else {
-            daybedBlend = max(targetDaybed, daybedBlend - fadeSpeed)
-        }
-        let patchAlpha: Float = hasDaybedPatch ? daybedBlend * daybedBlend * (3 - 2 * daybedBlend) : 0
-        let spriteAlpha: Float = 1 - patchAlpha
-
         let targetRest: Float = isMoving ? 0.0 : 1.0
         if restPoseBlend < targetRest {
             restPoseBlend = min(targetRest, restPoseBlend + Float(dt) * 5.8)
@@ -538,7 +524,6 @@ final class WinterHall3DRoamer {
         }
 
         let settledPose: RoamingDogPose
-        var poseFlipX = false
         switch currentNode {
         case "window_seat" where !isSleeping:
             settledPose = .sitWindow
@@ -548,24 +533,10 @@ final class WinterHall3DRoamer {
             settledPose = isSleeping ? .restAsleep : .restSphinx
         }
 
-        let activePose: RoamingDogPose
-        let nextPose: RoamingDogPose
-        let poseCrossfade: Float
-        if isMoving {
-            activePose = walkPose
-            nextPose = restPoseBlend > 0 ? settledPose : walkPose
-            poseCrossfade = restPoseBlend
-            poseFlipX = !facingRight
-        } else if restPoseBlend > 0.96 {
-            activePose = settledPose
-            nextPose = settledPose
-            poseCrossfade = 0.0
-        } else {
-            activePose = walkPose
-            poseFlipX = !facingRight
-            nextPose = settledPose
-            poseCrossfade = restPoseBlend
-        }
+        let seated = restPoseBlend >= 0.58 && !airborne
+        let useChairPainting = hasDaybedPatch && seated && currentNode == "daybed"
+        let activePose = seated ? settledPose : walkPose
+        let poseFlipX = !seated && !facingRight
 
         let footPos = SIMD3<Float>(worldPos.x, worldPos.y, worldPos.z)
         let footUV = projectWorldToUV(footPos)
@@ -589,7 +560,7 @@ final class WinterHall3DRoamer {
         let lmU = max(0.0, min(1.0, (worldPos.x - fb.x) / max(0.01, fb.y - fb.x)))
         let lmV = max(0.0, min(1.0, (fb.w - worldPos.y) / max(0.01, fb.w - fb.z)))
 
-        let skipDaybedSelfOcc = isHoppingDaybed
+        let skipDaybedSelfOcc = isHoppingDaybed && (airborne || supportSurfaceZ > 0)
         let chaiseDepthBiasM: Float = (!hasDaybedPatch && !isMoving && currentNode == "daybed") ? 0.34 : 0
         var stance = SIMD2<Float>.zero
         var bodyLift: Float = -jumpCompression
@@ -637,8 +608,8 @@ final class WinterHall3DRoamer {
 
         return RoamingDogRenderState(
             isActive: true,
-            daybedPatchWeight: patchAlpha,
-            spriteWeight: spriteAlpha,
+            daybedPatchWeight: useChairPainting ? 1 : 0,
+            spriteWeight: useChairPainting ? 0 : 1,
             footUV: footUV,
             spriteSizeUV: SIMD2<Float>(widthUV, heightUV),
             axialDepthM: axialDepth,
@@ -647,8 +618,8 @@ final class WinterHall3DRoamer {
             depthBiasM: chaiseDepthBiasM,
             lightmapUV: SIMD2<Float>(lmU, lmV),
             pose: activePose,
-            nextPose: nextPose,
-            poseCrossfade: poseCrossfade,
+            nextPose: activePose,
+            poseCrossfade: 0,
             flipX: poseFlipX,
             skipDepthOcclusion: skipDaybedSelfOcc,
             castShadowDirUV: clampedCastDir,

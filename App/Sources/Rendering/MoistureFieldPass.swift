@@ -1,6 +1,7 @@
 import Foundation
 import Metal
 import simd
+import PortraitCore
 
 struct MetalMoistureStampGPU {
     var centerUV: SIMD2<Float>
@@ -28,16 +29,14 @@ final class MoistureFieldPass {
 
     private let pipeline: any MTLComputePipelineState
     private var textures: [any MTLTexture]
-    private var needsReset = true
-    private var drySeconds: Float = 0
+    private var activity = MoistureActivity()
     private var readIndex: Int = 0
     private var pendingStamps: [MetalMoistureStampGPU] = []
 
-    var currentTexture: (any MTLTexture)? { needsReset ? nil : textures[readIndex] }
+    var currentTexture: (any MTLTexture)? { activity.isDry ? nil : textures[readIndex] }
 
     func reset() {
-        needsReset = true
-        drySeconds = 0
+        activity = MoistureActivity()
         pendingStamps.removeAll(keepingCapacity: true)
     }
 
@@ -82,19 +81,16 @@ final class MoistureFieldPass {
     ) {
         let clampedDt = max(0.0, min(0.25, dtSeconds))
         let count = min(16, pendingStamps.count)
-        if count == 0 && (needsReset || drySeconds >= 120) {
-            needsReset = true
-            return
-        }
+        if count == 0 && activity.isDry { return }
         let writeIndex = 1 - readIndex
         var uniforms = MetalMoistureFieldUniforms(
             hearthHeatUV: hearthHeatUV,
             dtSeconds: clampedDt,
-            baseEvapRate: 0.016,
+            baseEvapRate: MoistureActivity.evaporation,
             edgeErodeGain: 0.14,
             stampCount: Int32(count),
             timePhase: timePhase,
-            resetField: needsReset ? 1 : 0
+            resetField: activity.isDry ? 1 : 0
         )
 
         guard let enc = commandBuffer.makeComputeCommandEncoder() else { return }
@@ -117,8 +113,7 @@ final class MoistureFieldPass {
         let grid = MTLSize(width: Self.width, height: Self.height, depth: 1)
         enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
         enc.endEncoding()
-        drySeconds = count > 0 ? 0 : drySeconds + clampedDt
-        needsReset = false
+        activity.encoded(dt: clampedDt, stamped: count > 0)
         readIndex = writeIndex
     }
 }

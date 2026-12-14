@@ -356,20 +356,8 @@ fragment float4 dogGouacheCardFragment(
     return float4(lit * alpha, alpha);
 }
 
-inline float3 restingBrush(float2 uv, constant RoomUniforms& u, texture2d<float> paper) {
-    if (u.oilFinish <= 0.0) return float3(uv, 0.0);
-    constexpr sampler brush(filter::linear, address::repeat);
-    float2 pixel = uv * u.resolution;
-    float flow = paper.sample(brush, pixel / 6200.0).r;
-    float2 tangent = normalize(float2(0.74, (flow - 0.5) * 3.4));
-    float2 normal = float2(-tangent.y, tangent.x);
-    float bend = (paper.sample(brush, pixel / 1820.0).r - 0.5) * 6.0;
-    float2 strokes = float2(pixel.x * 0.36, pixel.y + bend + pixel.x * 0.27);
-    float load = paper.sample(brush, strokes / 386.0).r - 0.5;
-    float ridge = paper.sample(brush, (strokes + float2(0, 1.6)) / 386.0).r;
-    float2 offset = tangent * (load * 5.5) + normal * ((ridge - 0.5) * 2.1);
-    float2 painted = clamp(uv + offset * u.oilFinish / u.resolution, 0.0, 1.0);
-    return float3(painted, load - (ridge - 0.5));
+inline float2 restingBrush(float2 uv, constant RoomUniforms& u, float2 offset) {
+    return clamp(uv + (offset - 0.5) * float2(5.5, 4.2) * u.oilFinish / u.resolution, 0.0, 1.0);
 }
 
 inline float3 oilGlaze(float3 color, float relief, float amount) {
@@ -395,8 +383,8 @@ fragment float4 roomFinalCompositeFragment(
 ) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     constexpr sampler tileS(filter::linear, address::repeat);
-    float3 stroke = restingBrush(in.uv, u, paperTexture);
-    float2 uv = stroke.xy;
+    float4 canvas = paperTexture.sample(tileS, in.uv * u.resolution / 512.0);
+    float2 uv = restingBrush(in.uv, u, canvas.gb);
     float2 texUV = float2(uv.x, 1.0 - uv.y);
 
     float3 col = slowRoomCache.sample(s, texUV).rgb;
@@ -549,9 +537,8 @@ fragment float4 roomFinalCompositeFragment(
     float3 inkFloor = float3(u.blackFloor, u.blackFloor * 0.85, u.blackFloor * 0.78);
     col = inkFloor + (1.0 - inkFloor) * clamp(col, 0.0, 1.0);
 
-    col = oilGlaze(col, stroke.z, u.oilFinish);
-    float2 paperUV = (in.uv * u.resolution) / 512.0;
-    float paperHeight = paperTexture.sample(tileS, paperUV).r;
+    col = oilGlaze(col, canvas.a - 0.5, u.oilFinish);
+    float paperHeight = canvas.r;
     col *= mix(1.0 - u.grainStrength, 1.0 + u.grainStrength * 0.75, paperHeight);
 
     float3 encoded = linearToSRGB(clamp(col, 0.0, 1.0));
@@ -670,10 +657,12 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
             if (finalAlpha > 0.004) {
                 float3 dogLin = pow(max(dogSample.rgb, float3(0.0)), float3(0.91));
                 float shadowDetail = smoothstep(0.30, 0.53, sUV.y) * invSmoothstep(0.015, 0.16, dot(dogLin, float3(0.2126, 0.7152, 0.0722)));
-                dogLin += 0.085 * shadowDetail * sqrt(dogLin);
+                dogLin += 0.145 * shadowDetail * sqrt(dogLin);
                 float bodyGrad = mix(0.74, 1.08, smoothstep(kGroundOffset, 0.72, sUV.y));
                 float footAO = mix(0.64, 1.0, smoothstep(kGroundOffset, kGroundOffset + 0.14, sUV.y));
                 float3 litDog = dogLin * dogTint * bodyGrad * footAO;
+                float bouncedLight = cushion * shadowDetail * smoothstep(0.015, 0.85, dogSample.a);
+                litDog += float3(0.007, 0.005, 0.004) * bouncedLight;
                 if (r.hasSpatialProbes != 0) {
                     float rimDir = r.coolIrradiance.w;
                     float warmSide = (rimDir >= 0.0) ? smoothstep(0.32, 0.92, sUV.x) : invSmoothstep(0.08, 0.68, sUV.x);
@@ -731,8 +720,8 @@ fragment float4 roomOilPaintingFragment(
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     constexpr sampler tileS(filter::linear, address::repeat);
     constexpr sampler equirectS(filter::linear, s_address::repeat, t_address::clamp_to_edge);
-    float3 stroke = restingBrush(in.uv, u, paperTexture);
-    float2 uv = stroke.xy;
+    float4 canvas = paperTexture.sample(tileS, in.uv * u.resolution / 512.0);
+    float2 uv = restingBrush(in.uv, u, canvas.gb);
     float2 texUV = float2(uv.x, 1.0 - uv.y);
 
     float daylight = clamp(u.windowSun * 0.65 + u.exteriorSky * 0.55, 0.0, 1.0);
@@ -1095,9 +1084,8 @@ fragment float4 roomOilPaintingFragment(
     float nightToe = sg.fireFlagsAndToe.w * (wNight / wSum);
     col = max(col, float3(nightToe * 1.0, nightToe * 0.88, nightToe * 0.78));
 
-    col = oilGlaze(col, stroke.z, u.oilFinish);
-    float2 paperUV = (in.uv * u.resolution) / 512.0;
-    float paperHeight = paperTexture.sample(tileS, paperUV).r;
+    col = oilGlaze(col, canvas.a - 0.5, u.oilFinish);
+    float paperHeight = canvas.r;
     col *= mix(1.0 - u.grainStrength * 0.65, 1.0 + u.grainStrength * 0.50, paperHeight);
 
     float3 encoded = linearToSRGB(clamp(col, 0.0, 1.0));

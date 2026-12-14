@@ -1,4 +1,5 @@
 import AVFoundation
+import Accelerate
 import CoreMotion
 import Foundation
 import ImageIO
@@ -178,14 +179,11 @@ final class SensorManager: NSObject, @unchecked Sendable {
                 guard let self, let samples = buffer.floatChannelData?[0] else { return }
                 let n = Int(buffer.frameLength)
                 guard n > 0 else { return }
-                var sumSq: Float = 0
+                var rms: Float = 0
                 var peak: Float = 0
-                for i in 0..<n {
-                    let s = abs(samples[i])
-                    sumSq += s * s
-                    if s > peak { peak = s }
-                }
-                let rms = (sumSq / Float(n)).squareRoot()
+                let stride = vDSP_Stride(buffer.stride)
+                vDSP_rmsqv(samples, stride, &rms, vDSP_Length(n))
+                vDSP_maxmgv(samples, stride, &peak, vDSP_Length(n))
                 state.noiseFloor = state.noiseFloor * 0.97 + rms * 0.03
                 let crest = rms > 1e-5 ? (peak / rms) : 0
 
@@ -387,7 +385,7 @@ extension SensorManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         }
 
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
 
         guard let yBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) else { return }
@@ -399,43 +397,38 @@ extension SensorManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         let ptr = yBase.assumingMemoryBound(to: UInt8.self)
         let cols = 16
         let rows = 12
-        var grid = [UInt8](repeating: 0, count: cols * rows)
-        for r in 0..<rows {
-            let py = (r * height) / rows
-            for c in 0..<cols {
-                let px = (c * width) / cols
-                grid[r * cols + c] = ptr[py * stride + px]
-            }
-        }
-
-        if prevLumaGrid.count == grid.count {
-            var totalDiff = 0
-            var weightedX = 0.0
-            var activeCells = 0
-            for i in 0..<grid.count {
-                let d = abs(Int(grid[i]) - Int(prevLumaGrid[i]))
-                if d > 18 {
-                    totalDiff += d
+        let primed = prevLumaGrid.count == cols * rows
+        if !primed { prevLumaGrid = Array(repeating: 0, count: cols * rows) }
+        var totalDiff = 0
+        var weightedX = 0.0
+        var activeCells = 0
+        for row in 0..<rows {
+            let line = ptr.advanced(by: (row * height / rows) * stride)
+            for col in 0..<cols {
+                let index = row * cols + col
+                let current = line[col * width / cols]
+                let delta = abs(Int(current) - Int(prevLumaGrid[index]))
+                prevLumaGrid[index] = current
+                if delta > 18 {
+                    totalDiff += delta
                     activeCells += 1
-                    let col = i % cols
-                    weightedX += (Double(col) / Double(cols - 1)) * 2.0 - 1.0
+                    weightedX += Double(col) / Double(cols - 1) * 2 - 1
                 }
             }
-
-            if activeCells >= 12 {
-                let avgZone = weightedX / Double(activeCells)
-                let intensity = min(1.0, Double(totalDiff) / 3500.0)
-                let kind: ObservationKind = activeCells >= 38 ? .personApproach : .motionPassBy
-                emit(WorldObservation(
-                    kind: kind,
-                    tier: .tier3Camera,
-                    monotonicSeconds: monotonicSecondsNow(),
-                    confidence: min(1.0, 0.50 + intensity * 0.50),
-                    intensity: intensity,
-                    coarseHorizontalZone: avgZone
-                ))
-            }
         }
-        prevLumaGrid = grid
+
+        if primed && activeCells >= 12 {
+            let avgZone = weightedX / Double(activeCells)
+            let intensity = min(1.0, Double(totalDiff) / 3500.0)
+            let kind: ObservationKind = activeCells >= 38 ? .personApproach : .motionPassBy
+            emit(WorldObservation(
+                kind: kind,
+                tier: .tier3Camera,
+                monotonicSeconds: monotonicSecondsNow(),
+                confidence: min(1.0, 0.50 + intensity * 0.50),
+                intensity: intensity,
+                coarseHorizontalZone: avgZone
+            ))
+        }
     }
 }
