@@ -11,7 +11,7 @@ public struct SurfaceJump: Sendable {
 
     public init(rise: Float) {
         self.rise = rise
-        let apex = max(0, rise) + 0.13
+        let apex = max(0, rise) + (rise < 0 ? 0.042 : 0.11)
         launchSpeed = (2 * Self.gravity * apex).squareRoot()
         flight = (launchSpeed + (2 * Self.gravity * (apex - rise)).squareRoot()) / Self.gravity
     }

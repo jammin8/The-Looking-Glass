@@ -79,3 +79,47 @@ func stepsStayOnCushion(rise: Float) {
     #expect(abs(pose.tuck) < 0.001)
     #expect(traversal.sample(progress: 1).landing == 0)
 }
+
+@Test(arguments: [Float(-0.5), 0.5], [Float(1.745), 1.875])
+func continuousBedVelocity(rise: Float, distance: Float) {
+    let route = BedTraversal(rise: rise, distance: distance)
+    let impact = rise < 0 ? route.duration - route.jump.recovery : route.jump.preparation + route.jump.flight
+    let launch = impact - route.jump.flight
+    func location(_ t: Float) -> Float { route.sample(progress: t / route.duration).travel * distance }
+    let dt: Float = 0.001
+    #expect(route.speed < 2)
+    for t in [launch, impact] {
+        let left = (location(t) - location(t - dt)) / dt
+        let right = (location(t + dt) - location(t)) / dt
+        #expect(abs(left - right) < 0.015)
+        #expect(abs(route.speed - right) < 0.015)
+    }
+    let contact = location(impact + route.jump.recovery)
+    for i in 0..<18 {
+        let t = impact + Float(i) * route.jump.recovery / 18
+        let sample = route.sample(progress: t / route.duration)
+        let toe = location(t) + (sample.action?.front ?? -1)
+        #expect(abs(toe - contact) < 0.0001)
+        #expect((sample.action?.foreLift ?? 1) < 0.0001)
+    }
+}
+
+@Test func rearPushAndRecovery() throws {
+    let route = BedTraversal(rise: -0.5, distance: 1.75)
+    let contact = route.duration - route.jump.recovery
+    let launch = contact - route.jump.flight
+    let toeAtLaunch = route.sample(progress: launch / route.duration)
+    let action = try #require(toeAtLaunch.action)
+    #expect(action.rear < -0.10)
+    #expect(action.foreLift > 0.07)
+    let earlier = route.sample(progress: (launch - 0.09) / route.duration)
+    let pushing = try #require(earlier.action)
+    #expect(abs((toeAtLaunch.travel - earlier.travel) * 1.75 + action.rear - pushing.rear) < 0.001)
+    let mid = route.sample(progress: (launch + 0.5 * route.jump.flight) / route.duration)
+    #expect((mid.action?.rear ?? 0) < -0.09)
+    let landing = try #require(route.sample(progress: contact / route.duration).action)
+    #expect(landing.rearLift > 0.085)
+    #expect(landing.pitch < -0.04)
+    #expect(landing.front > 0.12)
+    #expect(route.jump.flight < 0.44)
+}

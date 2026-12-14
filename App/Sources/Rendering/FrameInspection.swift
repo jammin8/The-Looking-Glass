@@ -18,9 +18,24 @@ final class FrameInspection {
     private var index = 0
     private let moments = [6.0, 24.0, 27.12, 27.5, 27.91, 28.55, 29.8]
     private var requestedWalk = false
+    private let jumping = ProcessInfo.processInfo.environment["LG_INSPECT_JUMP"] == "1"
+    private var returning = false
+
+    func jumpDestination(at seconds: Double) -> String? {
+        guard enabled, route, jumping else { return nil }
+        if !requestedWalk, seconds >= 3 {
+            requestedWalk = true
+            return "persian_rug"
+        }
+        if requestedWalk, !returning, seconds >= 10 {
+            returning = true
+            return "daybed"
+        }
+        return nil
+    }
 
     func needsWalk(at seconds: Double) -> Bool {
-        guard enabled, series || gait || route, !requestedWalk, seconds >= (gait || route ? 3 : 27) else { return false }
+        guard enabled, !jumping, series || gait || route, !requestedWalk, seconds >= (gait || route ? 3 : 27) else { return false }
         requestedWalk = true
         return true
     }
@@ -38,7 +53,7 @@ final class FrameInspection {
         var source = texture
         let temporarySlot: DispatchSemaphore?
         if route {
-            guard elapsed >= 2, elapsed < 27, index < 760, pending.wait(timeout: .now()) == .success else { return }
+            guard elapsed >= 2, elapsed < (jumping ? 18 : 27), index < 760, pending.wait(timeout: .now()) == .success else { return }
             temporarySlot = pending
             width /= 2
             height /= 2

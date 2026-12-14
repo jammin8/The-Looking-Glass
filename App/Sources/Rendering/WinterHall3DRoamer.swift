@@ -243,7 +243,7 @@ final class WinterHall3DRoamer {
            var aisle = parsedNodes["chaise_aisle"], var rug = parsedNodes["persian_rug"] {
             let halfWidth: Float = 0.51
             aisle.x = bed[0] - halfWidth - 0.08
-            aisle.y = max(aisle.y, rug.y + 0.78)
+            aisle.y = max(bed[3] + 0.42, rug.y + 0.07)
             rug.x = min(rug.x, aisle.x - 0.67)
             parsedNodes["chaise_aisle"] = aisle
             parsedNodes["persian_rug"] = rug
@@ -466,6 +466,7 @@ final class WinterHall3DRoamer {
         var jumping = segmentIsJump && segmentProgress < 1
         var flight: Float = 0
         var landing: Float = 0
+        var action: JumpAction?
         var jumpCompression: Float = 0
         var airborne = false
         var loadedNode = currentNode
@@ -487,6 +488,7 @@ final class WinterHall3DRoamer {
                 let sample = jump.sample(progress: segmentProgress)
                 flight = sample.flight
                 landing = sample.landing
+                action = sample.action
                 worldPos = segmentStartPos + diff * sample.travel
                 worldPos.z = segmentStartPos.z + sample.height
                 jumpCompression = sample.compression
@@ -614,7 +616,7 @@ final class WinterHall3DRoamer {
             let right = SIMD4<Float>(sin(heading), -cos(heading), 0, 0)
             let basis = simd_float4x4(columns: (forward, SIMD4<Float>(0, 0, 1, 0), right, SIMD4(footPos, 1)))
             let h = heightUV * (1.34 / currentSpriteHeightM)
-            let pose = CaninePose(motion: motion, flight: flight, compression: jumpCompression, seconds: Float(elapsedSeconds), landing: landing)
+            let pose = CaninePose(motion: motion, flight: flight, compression: jumpCompression, seconds: Float(elapsedSeconds), landing: landing, action: action)
             walkProjection = WalkProjection(motion: motion, pose: pose, origin: SIMD2(worldPos.x, worldPos.y), onBed: onChaise, transform: viewProjMat * basis,
                                             framing: SIMD4(footUV.x, footUV.y, h / max(0.5, drawableAspect), h))
         }

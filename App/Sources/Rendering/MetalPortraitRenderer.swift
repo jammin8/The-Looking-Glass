@@ -898,7 +898,12 @@ final class MetalPortraitRenderer {
         let utcOffset = simLocation.utcOffsetSeconds
         let localSimDate = CivilDate(timestamp: snapshot.timestamp, utcOffsetSeconds: utcOffset)
         #if DEBUG
-        if inspection.needsWalk(at: elapsedSeconds) { triggerNextRoamZone() }
+        if let destination = inspection.jumpDestination(at: elapsedSeconds) {
+            manualMove = true
+            roamer3D?.navigate(to: destination)
+        } else if inspection.needsWalk(at: elapsedSeconds) {
+            triggerNextRoamZone()
+        }
         #endif
         if guestRoamer?.isWalking != true, let roamer3D, queuedTap != nil || queuedNext {
             manualMove = true

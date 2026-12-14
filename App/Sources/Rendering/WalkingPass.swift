@@ -90,7 +90,7 @@ private struct CoatMesh {
             let radius = 0.11 - 0.049 * t
             let wag = 0.065 * sin(pose.phase - t * 1.3) * pose.drive
             let curl = 1 - 0.54 * (1 - pose.rise)
-            let p = Point(-0.303 + cos(a) * radius * curl, hip + (0.15 + sin(a) * radius) * curl, sway + t * wag)
+            let p = Point(-0.303 + cos(a) * radius * curl, hip + (0.15 + sin(a) * radius) * curl - t * pose.pitch * 0.85, sway + t * wag)
             let r: Float = i == 0 || i == 16 ? 0 : 0.039 * min(1, (1 - t) * 3.8)
             slice(p, r, r, 0.211 + cos(a) * radius, 0.515 - sin(a) * radius, a - .pi / 2, t > 0.65 ? 4 : 2)
         }
@@ -109,26 +109,31 @@ private struct CoatMesh {
                            hind ? pose.hip : pose.shoulder, side + (hind ? sway : -sway))
         let step = (Float(limb.paw.z) - 0.5 - x) * pose.drive
         let folded = (1 - pose.rise) * (hind ? 0.068 : 0.155)
-        let lift = (Float(limb.paw.y) - 0.081) * pose.drive + (hind ? pose.rearLift : pose.tuck * 0.085)
-        let local = SIMD2(x + step + folded + (hind ? -pose.reach : pose.reach), side)
+        let lift = (Float(limb.paw.y) - 0.081) * pose.drive + (hind ? pose.rearLift : pose.foreLift)
+        let local = SIMD2(x + step + folded + (hind ? pose.rearReach : pose.reach), side)
         let toe = plants[index].position(local: local, origin: walk.origin, heading: walk.motion.heading ?? 0,
                                          contact: limb.planted, swing: Float(limb.swing), weight: pose.drive)
         let paw = Point(toe.x, 0.015 + lift, toe.y)
         let flex = Float(limb.roll) * pose.drive
         let offset: Float = hind ? -0.048 : -0.025
-        let wrist = paw + Point(offset - step * 0.14 + (hind ? 0 : flex * 0.065), (hind ? 0.072 : 0.047) + flex * 0.026, 0)
+        let trailing = CanineMotion.ease(-pose.rearReach / 0.14)
+        let sweep = hind ? 0.077 * trailing : flex * 0.065
+        let wristHeight: Float = hind ? 0.072 - 0.014 * trailing : 0.047
+        let wrist = paw + Point(offset - step * 0.14 + sweep, wristHeight + flex * 0.026, 0)
         func v(_ p: Point) -> Vec3 { Vec3(Double(p.z), Double(p.y), Double(p.x)) }
         let k = TwoBoneIKSolver.solve(hip: v(anchor), targetPaw: v(wrist), upperLen: hind ? 0.152 : 0.163,
                                       lowerLen: hind ? 0.139 : 0.150, bendForward: hind).kneePosition
         let bend = Point(Float(k.z), max(0.036, Float(k.y)), Float(k.x))
-        let extensionWeight = hind ? 0 : CanineMotion.ease(pose.reach / 0.115) * 0.74
+        let extensionWeight = hind ? trailing * 0.59 : CanineMotion.ease(pose.reach / 0.115) * 0.74
         let knee = bend + ((anchor + wrist) * 0.5 - bend) * extensionWeight
         let u: Float = hind ? 0.298 : 0.618
         let angle: Float = -1.570796
         slice(anchor + Point(0, 0.081, 0), 0, 0, u, 0.56)
         slice(anchor, hind ? 0.071 : 0.058, 0.046, u, 0.62, angle)
         slice((anchor + knee) * 0.5, hind ? 0.063 : 0.044, 0.038, u, 0.668, angle)
-        slice(knee, 0.034, 0.029, u, 0.694, angle, 4)
+        slice(knee + (anchor - knee) * 0.15, 0.038, 0.031, u, 0.686, angle, 4)
+        slice(knee + (anchor + wrist - knee * 2) * 0.04, 0.034, 0.029, u, 0.694, angle, 4)
+        slice(knee + (wrist - knee) * 0.15, 0.031, 0.026, u, 0.697, angle, 4)
         slice((knee + wrist) * 0.5, 0.027, 0.022, u, 0.699, angle, 4)
         slice(wrist, 0.02, 0.018, u, 0.707, angle, 4)
         slice(paw - Point(0.011, 0, 0), 0.018, 0.017, u, 0.715, angle, 4)
