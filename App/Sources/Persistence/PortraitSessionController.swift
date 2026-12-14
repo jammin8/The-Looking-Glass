@@ -17,6 +17,7 @@ struct ProbeDiagnosticsSnapshot: Sendable {
 @MainActor
 final class PortraitSessionController {
     private var engine: WorldEngine
+    private(set) var liveAudioSnapshot: RenderSnapshot?
     var liveTime: PortraitTimestamp { engine.clockGuard.lastTrustedCheckpoint }
     private let store: WorldStateStore
     let sensors: SensorManager
@@ -87,7 +88,12 @@ final class PortraitSessionController {
         let savedStyle = defaults.string(forKey: Self.roomStyleKey).flatMap(RoomStyleID.init(rawValue:))
         self.selectedRoomStyle = savedStyle ?? .candlelitWinterHall
         let savedOrient = defaults.string(forKey: Self.orientationModeKey).flatMap(FrameOrientationMode.init(rawValue:))
+        #if DEBUG
+        let testOrientation = ProcessInfo.processInfo.environment["LG_TEST_ORIENTATION"].flatMap(FrameOrientationMode.init(rawValue:))
+        self.orientationMode = testOrientation ?? savedOrient ?? .autoFollowDevice
+        #else
         self.orientationMode = savedOrient ?? .autoFollowDevice
+        #endif
         let savedSeason = defaults.string(forKey: Self.seasonModeKey).flatMap(HallSeasonMode.init(rawValue:))
         self.selectedSeasonMode = savedSeason ?? .autoCalendar
         self.nightDimEnabled = defaults.object(forKey: Self.nightDimKey) as? Bool ?? true
@@ -276,17 +282,11 @@ final class PortraitSessionController {
             displayTimestampOverride: previewOverride
         )
 
+        liveAudioSnapshot = previewOverride == nil ? nil : engine.renderSnapshot(
+            thermalLevel: thermal, isOnExternalPower: onPower
+        )
         if nightDimEnabled, let screen {
-            let realLighting: LightingWeights
-            if previewOverride == nil {
-                realLighting = snap.lighting
-            } else {
-                realLighting = engine.renderSnapshot(
-                    thermalLevel: thermal,
-                    isOnExternalPower: onPower,
-                    displayTimestampOverride: nil
-                ).lighting
-            }
+            let realLighting = liveAudioSnapshot?.lighting ?? snap.lighting
             if savedPreLaunchBrightness == nil {
                 savedPreLaunchBrightness = screen.brightness
             }

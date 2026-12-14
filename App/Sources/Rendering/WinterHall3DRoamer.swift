@@ -164,6 +164,13 @@ struct RoamerNavigationState: Sendable {
     var lastWalkStart: Double?
     var daybedBlend: Float
     var visitCounter: Int
+    var worldPos: SIMD3<Float>
+    var segmentControlPos: SIMD3<Float>
+    var segmentStartsFromRest: Bool
+    var walkDistanceM: Float
+    var restPoseBlend: Float
+    var currentSpriteHeightM: Float
+    var chaiseDentAmount: Float
 }
 
 @MainActor
@@ -247,6 +254,12 @@ final class WinterHall3DRoamer {
             self.lastWalkStart = s.lastWalkStart
             self.daybedBlend = s.daybedBlend
             self.visitCounter = s.visitCounter
+            self.segmentControlPos = s.segmentControlPos
+            self.segmentStartsFromRest = s.segmentStartsFromRest
+            self.walkDistanceM = s.walkDistanceM
+            self.restPoseBlend = s.restPoseBlend
+            self.currentSpriteHeightM = s.currentSpriteHeightM
+            self.chaiseDentAmount = s.chaiseDentAmount
             if s.segmentProgress < 1.0,
                let p0 = parsedNodes[s.segmentStartNode],
                let p1 = parsedNodes[s.segmentEndNode] {
@@ -257,11 +270,7 @@ final class WinterHall3DRoamer {
                 self.segmentLengthM = simd_distance(p0, p1)
                 self.segmentProgress = max(0.0, min(1.0, s.segmentProgress))
                 self.segmentIsJump = jumps.contains("\(s.segmentStartNode)->\(s.segmentEndNode)")
-                var pos = simd_mix(p0, p1, SIMD3<Float>(repeating: self.segmentProgress))
-                if self.segmentIsJump {
-                    pos.z += sin(self.segmentProgress * .pi) * 0.24
-                }
-                self.worldPos = pos
+                self.worldPos = s.worldPos
             } else {
                 self.segmentStartNode = s.currentNode
                 self.segmentEndNode = s.currentNode
@@ -287,7 +296,14 @@ final class WinterHall3DRoamer {
             facingRight: facingRight,
             lastWalkStart: lastWalkStart,
             daybedBlend: daybedBlend,
-            visitCounter: visitCounter
+            visitCounter: visitCounter,
+            worldPos: worldPos,
+            segmentControlPos: segmentControlPos,
+            segmentStartsFromRest: segmentStartsFromRest,
+            walkDistanceM: walkDistanceM,
+            restPoseBlend: restPoseBlend,
+            currentSpriteHeightM: currentSpriteHeightM,
+            chaiseDentAmount: chaiseDentAmount
         )
     }
 

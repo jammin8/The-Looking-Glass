@@ -49,7 +49,6 @@ final class PortraitViewController: UIViewController {
         ambientAudio.isEnabled = UserDefaults.standard.bool(forKey: Self.ambientAudioKey)
 
         canvasView.frame = view.bounds
-        canvasView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         canvasView.contentScaleFactor = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2.0
         view.addSubview(canvasView)
 
@@ -100,11 +99,17 @@ final class PortraitViewController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let scale = activeScreen?.nativeScale ?? (traitCollection.displayScale > 0 ? traitCollection.displayScale : 2.0)
+        let bounds = view.bounds
+        let turns = session.orientationMode.canvasQuarterTurns(width: Double(bounds.width), height: Double(bounds.height))
+        let size = turns == 0 ? bounds.size : CGSize(width: bounds.height, height: bounds.width)
+        canvasView.bounds = CGRect(origin: .zero, size: size)
+        canvasView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        canvasView.transform = CGAffineTransform(rotationAngle: CGFloat(turns) * .pi / 2)
         canvasView.contentScaleFactor = scale
         canvasView.metalLayer.contentsScale = scale
         canvasView.metalLayer.drawableSize = CGSize(
-            width: view.bounds.width * scale,
-            height: view.bounds.height * scale
+            width: size.width * scale,
+            height: size.height * scale
         )
     }
 
@@ -149,15 +154,22 @@ final class PortraitViewController: UIViewController {
         let elapsed = CACurrentMediaTime() - launchMediaTime
         renderer?.displayWhitePoint = session.displayWhitePoint
         if ambientAudio.isEnabled {
-            let w = snapshot.weather
+            let audioSnapshot = session.liveAudioSnapshot ?? snapshot
+            let w = audioSnapshot.weather
+            let season = session.selectedSeasonMode.resolvedSeason(
+                at: session.liveTime, utcOffsetSeconds: session.weatherService.lastKnownLocation.utcOffsetSeconds,
+                northernHemisphere: session.weatherService.lastKnownLocation.latitudeDegrees >= 0
+            )
+            let unlit = session.selectedRoomStyle == .candlelitWinterHall && season == .summerGreen
             let rain: Float = (w.kind == .rain || w.kind == .drizzle) ? Float(w.intensity) : 0
             ambientAudio.update(
-                hearthFire: Float(snapshot.lighting.hearthFire),
+                hearthFire: unlit ? 0 : Float(audioSnapshot.lighting.hearthFire),
                 rainIntensity: rain,
-                isNightDimWindow: snapshot.lighting.isNightDimWindow
+                isNightDimWindow: audioSnapshot.lighting.isNightDimWindow
             )
         }
-        renderer?.draw(into: canvasView.metalLayer, snapshot: snapshot, liveTime: session.liveTime, elapsedSeconds: elapsed)
+        renderer?.draw(into: canvasView.metalLayer, snapshot: snapshot, liveTime: session.liveTime,
+                       simLocation: session.weatherService.lastKnownLocation, elapsedSeconds: elapsed)
 
         if isMaintenanceVisible {
             refreshDiagnosticsText()
@@ -407,6 +419,7 @@ final class PortraitViewController: UIViewController {
     }
 
     private func requestOrientation(_ mode: FrameOrientationMode) {
+        view.setNeedsLayout()
         setNeedsUpdateOfSupportedInterfaceOrientations()
         if let windowScene = view.window?.windowScene {
             let mask: UIInterfaceOrientationMask = switch mode {

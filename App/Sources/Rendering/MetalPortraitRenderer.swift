@@ -713,6 +713,7 @@ final class MetalPortraitRenderer {
         into layer: CAMetalLayer,
         snapshot: RenderSnapshot,
         liveTime: PortraitTimestamp,
+        simLocation: CoarseLocation,
         elapsedSeconds: Double
     ) {
         let startTime = CACurrentMediaTime()
@@ -750,7 +751,7 @@ final class MetalPortraitRenderer {
         let aspect = Float(size.width / max(1.0, size.height))
         let firstDog = snapshot.dogs.first
         let firstDogPose = firstDog?.pose
-        let utcOffset = Int64(TimeZone.current.secondsFromGMT())
+        let utcOffset = simLocation.utcOffsetSeconds
         let localSimDate = CivilDate(timestamp: snapshot.timestamp, utcOffsetSeconds: utcOffset)
         behavior.restSurface = roamer3D?.restSurface ?? .floor
         let liveDate = liveTime == snapshot.timestamp ? localSimDate : CivilDate(timestamp: liveTime, utcOffsetSeconds: utcOffset)
@@ -840,7 +841,7 @@ final class MetalPortraitRenderer {
         )
 
         if usingOilPaintingMode, let defaultDuskTex = oilPlateDuskTex {
-            let resolvedSeason = seasonMode.resolvedSeason(at: snapshot.timestamp, utcOffsetSeconds: utcOffset)
+            let resolvedSeason = seasonMode.resolvedSeason(at: snapshot.timestamp, utcOffsetSeconds: utcOffset, northernHemisphere: simLocation.latitudeDegrees >= 0)
             let showYuleTree = seasonMode.isYuleTreeVisible(month: localSimDate.month, day: localSimDate.day)
             telemetry.activeSeason = resolvedSeason
 
@@ -968,8 +969,8 @@ final class MetalPortraitRenderer {
             }
             lastDrawElapsedSeconds = elapsedSeconds
 
-            let hk = rituals.evaluateHousekeeping(localDate: localSimDate)
-            rituals.observeSeasonAndHousekeeping(season: resolvedSeason, housekeeping: hk)
+            let hk = rituals.evaluateHousekeeping(localDate: liveDate)
+            rituals.observeSeasonAndHousekeeping(season: seasonMode.resolvedSeason(at: liveTime, utcOffsetSeconds: utcOffset, northernHemisphere: simLocation.latitudeDegrees >= 0), housekeeping: hk)
             if hk.phase == .mopGliding {
                 moistureFieldPass?.enqueueStamp(
                     centerUV: SIMD2<Float>(Float(hk.actorUVX), Float(hk.actorUVY)),
@@ -986,7 +987,7 @@ final class MetalPortraitRenderer {
                     softness: 1.7
                 )
             }
-            let noseSnap = rituals.evaluateNosePrint(at: snapshot.timestamp)
+            let noseSnap = rituals.evaluateNosePrint(at: liveTime)
             if noseSnap.frontGlassFog > 0.05 {
                 moistureFieldPass?.enqueueStamp(
                     centerUV: SIMD2<Float>(0.50, 0.34),
@@ -1005,11 +1006,6 @@ final class MetalPortraitRenderer {
                 timePhase: slowDriftPhase
             )
 
-            let simLocation = CoarseLocation(
-                latitudeDegrees: CoarseLocation.fictionalStorybookDefault.latitudeDegrees,
-                longitudeDegrees: CoarseLocation.fictionalStorybookDefault.longitudeDegrees,
-                utcOffsetSeconds: utcOffset
-            )
             let sundial = SiderealSky.evaluateSundial(
                 timestamp: snapshot.timestamp,
                 location: simLocation,
