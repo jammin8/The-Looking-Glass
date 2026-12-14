@@ -1162,6 +1162,8 @@ final class MetalPortraitRenderer {
                     roamTexA = pose
                     roamTexB = pose
                     roamUniforms.contactMotion = .zero
+                } else {
+                    walkingPass?.resetContacts()
                 }
                 telemetry.has3DRoaming = true
                 telemetry.roamingZone = rState.currentZone

@@ -52,7 +52,7 @@ final class FrameInspection {
                      destinationOffset: 0, destinationBytesPerRow: stride, destinationBytesPerImage: length)
         encoder.endEncoding()
         let readback = FrameReadback(buffer: buffer)
-        command.addCompletedHandler { result in
+        command.addCompletedHandler { [width, height] result in
             guard result.status == .completed else { return }
             DispatchQueue.global(qos: .utility).async {
                 let pixels = Data(bytes: readback.buffer.contents(), count: length)

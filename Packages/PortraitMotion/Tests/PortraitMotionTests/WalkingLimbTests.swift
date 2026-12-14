@@ -37,3 +37,28 @@ struct WalkingLimbTests {
         }
     }
 }
+
+@Test(arguments: [1.0, -1.0])
+func projectedTurn(facing: Double) {
+    for limb in LimbID.allCases {
+        var contact = PawContact()
+        var anchor: SIMD2<Double>?
+        for i in 0...90 {
+            let t = Double(i) / 90
+            let scale = SIMD2(0.21 * facing, 0.28) * (1 + t * 0.07)
+            let origin = SIMD2(0.5 + facing * 0.21 * t, 0.3 + t * t * 0.02)
+            let leg = WalkingLimb(limb, distance: t, forward: SIMD2(1, t * 0.14))
+            let correction = contact.correction(for: leg, origin: origin, scale: scale)
+            if leg.planted {
+                let point = origin + (SIMD2(leg.paw.z - 0.5, leg.paw.y - 0.0808) + correction) * scale
+                if let anchor {
+                    #expect(abs(point.x - anchor.x) < 1e-8)
+                    #expect(abs(point.y - anchor.y) < 1e-8)
+                }
+                anchor = point
+            } else {
+                anchor = nil
+            }
+        }
+    }
+}

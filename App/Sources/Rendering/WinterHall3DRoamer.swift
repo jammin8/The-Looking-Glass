@@ -583,7 +583,8 @@ final class WinterHall3DRoamer {
                 let projected = (projectWorldToUV(footPos + direction * 0.04) - footUV) / SIMD2<Float>(widthUV, heightUV) / 0.04
                 let along = min(1.04, max(-1.04, poseFlipX ? -projected.x : projected.x))
                 walkProjection = WalkProjection(distance: Double(walkDistanceM),
-                    forward: SIMD2(Double(along), Double(min(0.24, max(-0.24, projected.y)))))
+                    forward: SIMD2(Double(along), Double(min(0.24, max(-0.24, projected.y)))),
+                    origin: SIMD2<Double>(footUV), scale: SIMD2<Double>(Double(poseFlipX ? -widthUV : widthUV), Double(heightUV)))
             }
             let locked = projectWorldToUV(footPos - direction * stride.stanceOffset)
             stance = (locked - footUV) / SIMD2<Float>(widthUV, heightUV) * (1 - restPoseBlend)

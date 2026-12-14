@@ -1187,7 +1187,7 @@ inline float3 limbSurface(float2 p, float2 a, float2 b, float2 radius) {
     float t = saturate(dot(p - a, axis) / max(0.00001, dot(axis, axis)));
     float2 delta = p - mix(a, b, t);
     float width = mix(radius.x, radius.y, t);
-    return float3(length(delta) - width, t, clamp(delta.x / width, -1.0, 1.0));
+    return float3(length(delta) - width, t, clamp(dot(delta, normalize(float2(-axis.y, axis.x))) / width, -1.0, 1.0));
 }
 
 inline float4 walkingLeg(float2 p, float4 upper, float4 lower, float roll, bool hind, bool farSide, texture2d<float> coat) {
@@ -1196,12 +1196,16 @@ inline float4 walkingLeg(float2 p, float4 upper, float4 lower, float roll, bool 
     float2 knee = upper.zw;
     float2 ankle = lower.xy;
     float2 paw = lower.zw;
-    float2 heel = paw + float2(-0.017, 0.019 + roll * 0.036);
-    float2 toe = paw + float2(0.027, 0.015);
-    float3 thigh = limbSurface(p, hip, knee, hind ? float2(0.075, 0.047) : float2(0.062, 0.032));
-    float3 shin = limbSurface(p, knee, ankle, hind ? float2(0.044, 0.021) : float2(0.031, 0.019));
-    float3 wrist = limbSurface(p, ankle, heel, float2(0.021, 0.017));
-    float3 pad = limbSurface(p, heel, toe, float2(0.019, 0.015));
+    float2 heel = paw + float2(-0.014, 0.017 + roll * 0.036);
+    float2 toe = paw + float2(0.023, 0.014);
+    float3 thigh = limbSurface(p, hip, knee, hind ? float2(0.067, 0.037) : float2(0.062, 0.032));
+    float3 shin = limbSurface(p, knee, ankle, hind ? float2(0.036, 0.020) : float2(0.031, 0.019));
+    float3 wrist = limbSurface(p, ankle, heel, float2(0.020, 0.015));
+    float3 pad = limbSurface(p, heel, toe, float2(0.017, 0.014));
+    float blend = saturate(0.5 + 0.5 * (shin.x - thigh.x) / 0.022);
+    float edge = mix(shin.x, thigh.x, blend) - 0.022 * blend * (1.0 - blend);
+    blend = saturate(0.5 + 0.5 * (wrist.x - edge) / 0.014);
+    edge = mix(wrist.x, edge, blend) - 0.014 * blend * (1.0 - blend);
     float3 surface = thigh.x < shin.x ? thigh : shin;
     float v = thigh.x < shin.x ? mix(0.62, 0.74, thigh.y) : mix(0.74, 0.85, shin.y);
     if (wrist.x < surface.x) {
@@ -1215,10 +1219,13 @@ inline float4 walkingLeg(float2 p, float4 upper, float4 lower, float roll, bool 
         u = (hind ? 0.258 : 0.603) + pad.y * 0.037;
         v = 0.904 - clamp(p.y - mix(heel.y, toe.y, pad.y), -0.010, 0.010);
     }
+    surface.x = min(edge, pad.x);
     if (surface.x > 0.003) return 0.0;
     float4 fur = coat.sample(s, float2(u, v));
+    float4 base = coat.sample(s, float2(hind ? 0.304 : 0.619, 0.665));
+    fur.rgb = mix(base.rgb, fur.rgb, 0.58 * fur.a);
     float volume = 0.76 + 0.24 * sqrt(saturate(1.0 - surface.z * surface.z));
-    float light = (farSide ? 0.62 : 1.0) * volume;
+    float light = (farSide ? 0.52 : 1.0) * volume;
     float coverage = invSmoothstep(-0.0015, 0.0015, surface.x);
     return float4(fur.rgb * light, coverage);
 }
@@ -1228,7 +1235,10 @@ fragment float4 articulatedWalk(FullscreenVertexOut in [[stage_in]], texture2d<f
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float2 p = in.uv;
     float spine = mix(joints[0].y - 0.394, joints[2].y - 0.406, smoothstep(0.26, 0.68, p.x));
-    float2 uv = float2(p.x, 1.0 - p.y + spine);
+    float tail = invSmoothstep(0.13, 0.30, p.x) * smoothstep(0.39, 0.52, p.y);
+    float head = smoothstep(0.69, 0.87, p.x);
+    float sway = joints[1].w - joints[5].w;
+    float2 uv = float2(p.x + tail * sway * 0.106, 1.0 - p.y + spine * (1.0 - 0.68 * head) + tail * sway * 0.21);
     float4 body = coat.sample(s, uv);
     if (p.y > 0.48) return body;
     float belly = 0.32 - 0.057 * smoothstep(0.41, 0.57, p.x) + 0.064 * smoothstep(0.66, 0.79, p.x);
