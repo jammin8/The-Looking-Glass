@@ -2,6 +2,8 @@
 
 An enchanted, self-contained **living portrait** engine for iPadOS—designed to turn a framed Apple iPad mini (5th generation, A12 Bionic, iPadOS 26+) into a quiet, autonomous, painterly storybook window that runs 24/7 for years without subscriptions, accounts, or technical maintenance.
 
+[Owner controls, private companion import and unattended operation](docs/owner-guide.md)
+
 ## Design Pillars
 
 - **Living artwork, not an app:** Fixed 4:3 composition with zero HUD, menus, or camera parallax—enjoyable by multiple viewers simultaneously as a framed painting.

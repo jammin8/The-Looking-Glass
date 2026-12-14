@@ -185,6 +185,10 @@ final class WinterHall3DRoamer {
     private let adjacency: [String: [String]]
     private let jumpPairs: Set<String>
 
+    var reservedZone: String?
+    var isWalking: Bool { segmentProgress < 1 || !pathQueue.isEmpty }
+    var destination: String { pathQueue.last ?? segmentEndNode }
+    var zone: String { currentNode }
     private var currentNode: String = "daybed"
     private var pathQueue: [String] = []
     private var segmentStartNode: String = "daybed"
@@ -218,7 +222,7 @@ final class WinterHall3DRoamer {
     private let passThroughNodes: Set<String> = ["corridor_arch", "corridor_crossing"]
     private var flipDeadbandAccumX: Float = 0.0
 
-    init(scene: Room3DSceneMetadata, lightProbes: SpatialLightProbeGrid? = nil, hasDaybedPatch: Bool = true, restoring state: RoamerNavigationState? = nil) {
+    init(scene: Room3DSceneMetadata, lightProbes: SpatialLightProbeGrid? = nil, hasDaybedPatch: Bool = true, initialZone: String = "daybed", restoring state: RoamerNavigationState? = nil) {
         self.scene = scene
         self.lightProbes = lightProbes
         self.hasDaybedPatch = hasDaybedPatch
@@ -246,7 +250,12 @@ final class WinterHall3DRoamer {
         }
         self.jumpPairs = jumps
 
-        let fallbackPos = parsedNodes["daybed"] ?? parsedNodes.values.first ?? SIMD3<Float>(1.3, 2.7, 0.48)
+        let start = parsedNodes[initialZone] == nil ? "daybed" : initialZone
+        self.currentNode = start
+        self.segmentStartNode = start
+        self.segmentEndNode = start
+        self.daybedBlend = hasDaybedPatch && start == "daybed" ? 1 : 0
+        let fallbackPos = parsedNodes[start] ?? parsedNodes.values.first ?? SIMD3<Float>(1.3, 2.7, 0.48)
         if let s = state, let curPos = parsedNodes[s.currentNode] {
             self.currentNode = s.currentNode
             self.pathQueue = s.pathQueue.filter { parsedNodes[$0] != nil }
@@ -351,7 +360,7 @@ final class WinterHall3DRoamer {
         }
         let floorHit = pNear + dir * tFloor
 
-        let candidates = preferredZones.filter { nodes[$0] != nil }
+        let candidates = preferredZones.filter { $0 != reservedZone && nodes[$0] != nil }
         let nearest = candidates.min { a, b in
             let pa = nodes[a]!
             let pb = nodes[b]!
@@ -367,7 +376,7 @@ final class WinterHall3DRoamer {
     }
 
     func triggerNextRoamNow() {
-        let stable = preferredZones.filter { nodes[$0] != nil }
+        let stable = preferredZones.filter { $0 != reservedZone && nodes[$0] != nil }
         guard !stable.isEmpty else { return }
         for _ in 0..<stable.count {
             let target = stable[visitCounter % stable.count]
@@ -396,12 +405,12 @@ final class WinterHall3DRoamer {
         (pathQueue.last ?? segmentEndNode) == "daybed" ? .softBed : .floor
     }
 
-    func update(elapsedSeconds: Double, behavior: DogBehaviorFrame, drawableAspect: Float) -> RoamingDogRenderState {
+    func update(elapsedSeconds: Double, behavior: DogBehaviorFrame, drawableAspect: Float, allowDeparture: Bool = true) -> RoamingDogRenderState {
         let isSleeping = behavior.state.isAsleep
-        if behavior.movement == .walk, lastWalkStart != behavior.stateStartedAt {
+        if allowDeparture, behavior.movement == .walk, lastWalkStart != behavior.stateStartedAt {
             lastWalkStart = behavior.stateStartedAt
             if segmentProgress >= 1, pathQueue.isEmpty {
-                let choices = preferredZones.filter { $0 != currentNode && nodes[$0] != nil }
+                let choices = preferredZones.filter { $0 != currentNode && $0 != reservedZone && nodes[$0] != nil }
                 if !choices.isEmpty {
                     var random = SplitMix64(seed: behavior.stateStartedAt.bitPattern)
                     navigate(to: choices[random.nextInt(upperBound: choices.count)])
@@ -535,15 +544,16 @@ final class WinterHall3DRoamer {
         let poseCrossfade: Float
         if isMoving {
             activePose = walkPose
-            nextPose = walkPose
-            poseCrossfade = 0.0
+            nextPose = restPoseBlend > 0 ? settledPose : walkPose
+            poseCrossfade = restPoseBlend
             poseFlipX = !facingRight
         } else if restPoseBlend > 0.96 {
             activePose = settledPose
             nextPose = settledPose
             poseCrossfade = 0.0
         } else {
-            activePose = .walk2
+            activePose = walkPose
+            poseFlipX = !facingRight
             nextPose = settledPose
             poseCrossfade = restPoseBlend
         }
@@ -648,6 +658,11 @@ final class WinterHall3DRoamer {
         segmentLengthM = simd_distance(segmentStartPos, segmentEndPos)
         segmentProgress = 0.0
         segmentStartsFromRest = fromRest
+        let deltaU = projectWorldToUV(nextPos).x - projectWorldToUV(worldPos).x
+        if abs(deltaU) > 0.005 {
+            facingRight = deltaU > 0
+            flipDeadbandAccumX = 0
+        }
         segmentIsJump = jumpPairs.contains("\(segmentStartNode)->\(segmentEndNode)")
 
         let mid = (segmentStartPos + segmentEndPos) * 0.5
@@ -677,7 +692,7 @@ final class WinterHall3DRoamer {
         while !queue.isEmpty {
             let path = queue.removeFirst()
             guard let last = path.last else { continue }
-            for neighbor in adjacency[last] ?? [] where !visited.contains(neighbor) {
+            for neighbor in adjacency[last] ?? [] where !visited.contains(neighbor) && neighbor != reservedZone {
                 let nextPath = path + [neighbor]
                 if neighbor == goal { return nextPath }
                 visited.insert(neighbor)

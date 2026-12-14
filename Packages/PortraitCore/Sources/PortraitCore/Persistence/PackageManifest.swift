@@ -153,7 +153,7 @@ public enum PackageValidator {
             let dataStart = nameEnd + extraLen
             let dataEnd = dataStart + Int(compSize)
 
-            guard nameEnd <= bytes.count, dataEnd <= bytes.count else {
+            guard (1...512).contains(nameLen), nameEnd <= bytes.count, dataEnd <= bytes.count else {
                 throw PackageValidationError.malformedZipHeader
             }
             guard let path = String(bytes: bytes[nameStart..<nameEnd], encoding: .utf8) else {

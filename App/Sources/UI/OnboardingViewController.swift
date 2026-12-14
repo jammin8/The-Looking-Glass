@@ -9,6 +9,9 @@ final class OnboardingViewController: UIViewController {
     var onTierChanged: ((SensorPrivacyTier) -> Void)?
     var onLocationUpdated: ((CoarseLocation) -> Void)?
     var onNightDimChanged: ((Bool) -> Void)?
+    weak var portraitRenderer: MetalPortraitRenderer?
+    private var changingPackage = false
+    private let bodyScroll = UIScrollView()
     var onOpenDiagnostics: (() -> Void)?
     var onComplete: ((_ armGiftMode: Bool) -> Void)?
 
@@ -108,7 +111,9 @@ final class OnboardingViewController: UIViewController {
         navRow.alignment = .center
         navRow.translatesAutoresizingMaskIntoConstraints = false
 
-        for sub in [pageIndicator, titleLabel, subtitleLabel, bodyStack, navRow] {
+        bodyScroll.translatesAutoresizingMaskIntoConstraints = false
+        bodyScroll.addSubview(bodyStack)
+        for sub in [pageIndicator, titleLabel, subtitleLabel, bodyScroll, navRow] {
             cardView.addSubview(sub)
         }
 
@@ -130,11 +135,16 @@ final class OnboardingViewController: UIViewController {
             subtitleLabel.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 28),
             subtitleLabel.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -28),
 
-            bodyStack.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 18),
-            bodyStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 28),
-            bodyStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -28),
-
-            navRow.topAnchor.constraint(equalTo: bodyStack.bottomAnchor, constant: 22),
+            bodyScroll.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 18),
+            bodyScroll.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 28),
+            bodyScroll.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -28),
+            bodyScroll.heightAnchor.constraint(equalTo: bodyStack.heightAnchor).withPriority(.defaultLow),
+            bodyStack.leadingAnchor.constraint(equalTo: bodyScroll.contentLayoutGuide.leadingAnchor),
+            bodyStack.trailingAnchor.constraint(equalTo: bodyScroll.contentLayoutGuide.trailingAnchor),
+            bodyStack.topAnchor.constraint(equalTo: bodyScroll.contentLayoutGuide.topAnchor),
+            bodyStack.bottomAnchor.constraint(equalTo: bodyScroll.contentLayoutGuide.bottomAnchor),
+            bodyStack.widthAnchor.constraint(equalTo: bodyScroll.frameLayoutGuide.widthAnchor),
+            navRow.topAnchor.constraint(equalTo: bodyScroll.bottomAnchor, constant: 18),
             navRow.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 28),
             navRow.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -28),
             navRow.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -22)
@@ -147,6 +157,7 @@ final class OnboardingViewController: UIViewController {
             v.removeFromSuperview()
         }
 
+        bodyScroll.contentOffset = .zero
         pageIndicator.text = "Page \(currentPage + 1) of 4 · The Looking Glass"
         backButton.isHidden = (currentPage == 0)
 
@@ -158,17 +169,17 @@ final class OnboardingViewController: UIViewController {
             buildRoomPickerPage()
         case 1:
             titleLabel.text = "Where Does This Painting Hang?"
-            subtitleLabel.text = "Optional one-time approximate location aligns sunrise, sunset, moon phase, and live Wi-Fi weather with the real sky outside."
+            subtitleLabel.text = "Choose a region for the sky and weather. The iPad sends rounded coordinates to Open-Meteo over Wi-Fi. Skip this step to stay offline."
             nextButton.setTitle("Next: Living Reactions →", for: .normal)
             buildLocationPage()
         case 2:
             titleLabel.text = "Shall the Dogs Notice You?"
-            subtitleLabel.text = "Every sensor runs strictly on-device with zero recording or uploads. Everything works beautifully even with all sensors off."
+            subtitleLabel.text = "Choose how the portrait responds. Camera and microphone readings stay on this iPad. Touch works without permissions."
             nextButton.setTitle("Next: Companions & Night →", for: .normal)
             buildSensorsPage()
         default:
             titleLabel.text = "Ready to Frame"
-            subtitleLabel.text = "Check a portrait package (.lppkg) while using the built-in companions. Reopen settings anytime with five 2-finger taps in a row."
+            subtitleLabel.text = "To reopen setup, tap five times with two fingers. For quick controls, double-tap with three fingers."
             nextButton.setTitle("Enter the Painting", for: .normal)
             buildFinishPage()
         }
@@ -338,7 +349,7 @@ final class OnboardingViewController: UIViewController {
 
         let importBtn = UIButton(type: .system)
         var impCfg = UIButton.Configuration.bordered()
-        impCfg.title = "Check Portrait Package (.lppkg)"
+        impCfg.title = "Import companions for the winter hall"
         impCfg.baseForegroundColor = inkUmber
         importBtn.configuration = impCfg
         importBtn.addAction(UIAction { [weak self] _ in
@@ -348,13 +359,29 @@ final class OnboardingViewController: UIViewController {
 
         packageStatusLabel.font = .italicSystemFont(ofSize: 13)
         packageStatusLabel.textColor = mutedInk
-        packageStatusLabel.text = "The built-in companions stay active after a package check."
+        let names = portraitRenderer?.companionNames ?? []
+        packageStatusLabel.text = names.isEmpty
+            ? "Using the built-in artwork. Choose a .lppkg file to replace it in the winter hall."
+            : "Winter hall · " + names.joined(separator: ", ")
         packageStatusLabel.numberOfLines = 0
         bodyStack.addArrangedSubview(packageStatusLabel)
 
+        if !names.isEmpty {
+            let reset = UIButton(type: .system)
+            reset.setTitle("Restore built-in artwork", for: .normal)
+            reset.tintColor = inkUmber
+            reset.addAction(UIAction { [weak self] _ in
+                let confirmation = UIAlertController(title: "Restore built-in artwork?", message: "This removes the imported companions from this iPad. Your original package stays in Files.", preferredStyle: .alert)
+                confirmation.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                confirmation.addAction(UIAlertAction(title: "Restore", style: .destructive) { _ in self?.install(nil) })
+                self?.present(confirmation, animated: true)
+            }, for: .touchUpInside)
+            bodyStack.addArrangedSubview(reset)
+        }
+
         let giftBtn = UIButton(type: .system)
         var gCfg = UIButton.Configuration.borderedProminent()
-        gCfg.title = "Arm Gift Mode (First Meeting Greeting)"
+        gCfg.title = "Start with a welcome"
         gCfg.baseBackgroundColor = antiqueGold
         gCfg.baseForegroundColor = .white
         giftBtn.configuration = gCfg
@@ -366,7 +393,7 @@ final class OnboardingViewController: UIViewController {
         bodyStack.addArrangedSubview(giftBtn)
 
         let diagBtn = UIButton(type: .system)
-        diagBtn.setTitle("Live Time Preview & Hardware Diagnostics", for: .normal)
+        diagBtn.setTitle("Preview the light and check the iPad", for: .normal)
         diagBtn.tintColor = mutedInk
         diagBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
         diagBtn.addAction(UIAction { [weak self] _ in
@@ -404,35 +431,40 @@ final class OnboardingViewController: UIViewController {
 extension OnboardingViewController: UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
-        packageStatusLabel.text = "Checking package…"
-        Task { [weak self] in
-            let result = await Task.detached(priority: .utility) {
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                do {
-                    let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                    guard info.isRegularFile == true, let size = info.fileSize,
-                          size > 0, size <= PackageValidator.maxTotalBytes else {
-                        return "Choose a nonempty portrait package within the size limit."
-                    }
-                    let data = try Data(contentsOf: url, options: .alwaysMapped)
-                    let entries = try PackageValidator.inspectStoreOnlyZip(data)
-                    guard let entry = entries.first(where: { $0.path == "manifest.json" }),
-                          entry.byteLength <= 1_048_576 else { return "Missing or oversized manifest." }
-                    let json = data.subdata(in: entry.dataOffset..<(entry.dataOffset + entry.byteLength))
-                    let manifest = try JSONDecoder().decode(PortraitPackageManifest.self, from: json)
-                    try PackageValidator.validateManifest(manifest, presentPaths: Set(entries.map(\.path)))
-                    return "Manifest and file list checked. Built-in companions remain active."
-                } catch {
-                    return "Could not validate this portrait package."
+        install(url)
+    }
+
+    private func install(_ url: URL?) {
+        guard !changingPackage, let portraitRenderer else { return }
+        changingPackage = true
+        bodyStack.isUserInteractionEnabled = false
+        nextButton.isEnabled = false
+        backButton.isEnabled = false
+        packageStatusLabel.text = url == nil ? "Restoring artwork…" : "Checking and preparing companions…"
+        Task {
+            defer {
+                changingPackage = false
+                bodyStack.isUserInteractionEnabled = true
+                nextButton.isEnabled = true
+                backButton.isEnabled = true
+            }
+            do {
+                try await portraitRenderer.changeCompanions(from: url, reset: url == nil)
+                if url != nil {
+                    selectedRoom = .candlelitWinterHall
+                    onRoomSelected?(selectedRoom)
                 }
-            }.value
-            self?.packageStatusLabel.text = result
+                renderPage()
+            } catch {
+                packageStatusLabel.text = url == nil
+                    ? "Could not restore the artwork. Try again."
+                    : "Could not load the companions. Choose a complete, uncompressed .lppkg file with all six poses per dog."
+            }
         }
     }
 }
 
-private extension NSLayoutConstraint {
+extension NSLayoutConstraint {
     func withPriority(_ priority: UILayoutPriority) -> NSLayoutConstraint {
         self.priority = priority
         return self

@@ -196,6 +196,55 @@ final class MetalPortraitRenderer {
     private var lastDrawElapsedSeconds: Double? = nil
     private let atmosphere = LivingHallAtmosphereController()
     private var roamer3D: WinterHall3DRoamer?
+    private var guestRoamer: WinterHall3DRoamer?
+    private var companions: [CompanionTextures] = []
+    private var guestBehavior = DogBehaviorScheduler(seed: 0x524F_5645_52)
+    private var guestIndex = 1
+    private var lastGuestWalk: Double?
+    private var guestReturning = false
+    private var queuedTap: SIMD2<Float>?
+    private var queuedNext = false
+    var onFrameCompleted: (() -> Void)?
+    private(set) var loadingCompanions = false
+    var companionNames: [String] { companions.map(\.name) }
+
+    func changeCompanions(from url: URL? = nil, reset: Bool = false) async throws {
+        guard !loadingCompanions else { throw CocoaError(.fileWriteUnknown) }
+        loadingCompanions = true
+        defer { loadingCompanions = false }
+        if reset {
+            try await CompanionLibrary.shared.reset()
+            companions = []
+            loadHeroDogSpriteIfAvailable()
+        } else {
+            let loaded = try await CompanionLibrary.shared.load(from: url, device: device, queue: commandQueue)
+            guard let lead = loaded.first else { return }
+            companions = loaded
+            usesLoafBlink = true
+            heroDogLoafTex = lead[.restSphinx]
+            heroDogLoafBlinkTex = lead[.restAsleep]
+            heroDogSphinxTex = heroDogLoafTex
+            heroDogAsleepTex = heroDogLoafBlinkTex
+            roamingWalk1Tex = lead[.walk1]
+            roamingWalk2Tex = lead[.walk2]
+            roamingWalk3Tex = lead[.walk3]
+            roamingSitWindowTex = lead[.sitWindow]
+            roamingRestSphinxTex = heroDogLoafTex
+            roamingRestAsleepTex = heroDogAsleepTex
+        }
+        guestIndex = 1
+        guestReturning = false
+        lastGuestWalk = nil
+        guestBehavior = DogBehaviorScheduler(seed: 0x524F_5645_52)
+        behavior = DogBehaviorScheduler(seed: 0x5448_554E_4445_52)
+        guestRoamer = nil
+        roamer3D = nil
+        loadedOrientationIsPortrait = nil
+        queuedTap = nil
+        queuedNext = false
+        print("[LookingGlass] Companion library ready count=\(companions.count)")
+    }
+
     private var hasSpatialLightProbes: Bool = false
     private var roamingWalk1Tex: (any MTLTexture)?
     private var roamingWalk2Tex: (any MTLTexture)?
@@ -360,10 +409,18 @@ final class MetalPortraitRenderer {
         }
     }
 
+    #if DEBUG
+    private let inspection = FrameInspection()
+    #endif
+
     func configureLayer(_ layer: CAMetalLayer) {
         layer.device = device
         layer.pixelFormat = .bgra8Unorm
+        #if DEBUG
+        inspection.configure(layer)
+        #else
         layer.framebufferOnly = true
+        #endif
         layer.isOpaque = true
         layer.maximumDrawableCount = 2
         layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
@@ -424,9 +481,9 @@ final class MetalPortraitRenderer {
             oilPlateNightTex = loadOilRGB("plate_night")
             oilPlateHearthDuskTex = loadOilRGB("plate_dusk_hearth")
             oilPlateSummerDuskTex = loadOilRGB("plate_dusk_summer")
-            oilDogAwakePatchTex = loadOilStraightRGBA("dog_chair_patch")
-            oilDogBlinkPatchTex = loadOilStraightRGBA("dog_chair_blink_patch") ?? loadOilStraightRGBA("dog_blink_patch")
-            oilDogAsleepPatchTex = loadOilStraightRGBA("dog_asleep_patch")
+            oilDogAwakePatchTex = !companions.isEmpty && style == .candlelitWinterHall ? nil : loadOilStraightRGBA("dog_chair_patch")
+            oilDogBlinkPatchTex = !companions.isEmpty && style == .candlelitWinterHall ? nil : loadOilStraightRGBA("dog_chair_blink_patch") ?? loadOilStraightRGBA("dog_blink_patch")
+            oilDogAsleepPatchTex = !companions.isEmpty && style == .candlelitWinterHall ? nil : loadOilStraightRGBA("dog_asleep_patch")
             seasonWinterOverlayTex = loadOilStraightRGBA("season_winter_yule_tree_overlay")
 
             func loadSharedRGB(_ name: String) -> (any MTLTexture)? {
@@ -509,6 +566,8 @@ final class MetalPortraitRenderer {
 
             usingOilPaintingMode = (oilPlateDuskTex != nil)
             if usingOilPaintingMode {
+                let guestState = guestRoamer?.exportNavigationState()
+                guestRoamer = nil
                 let preservedNavState = (style == .candlelitWinterHall) ? roamer3D?.exportNavigationState() : nil
                 sceneDepth16Tex = nil
                 sceneBaseDepth16Tex = nil
@@ -556,6 +615,11 @@ final class MetalPortraitRenderer {
                         hasDaybedPatch: (oilDogAwakePatchTex != nil),
                         restoring: preservedNavState
                     )
+                    if companions.count > 1 {
+                        guestRoamer = WinterHall3DRoamer(scene: meta, lightProbes: loadedProbes, hasDaybedPatch: false,
+                                                        initialZone: "window_seat", restoring: guestState)
+                        roamer3D?.reservedZone = guestRoamer?.destination
+                    }
                     print("[LookingGlass] Loaded 1:1 3D roaming scene '\(oilDir)': depth=\(primaryDepthTex.width)x\(primaryDepthTex.height) baseDepth=\(sceneBaseDepth16Tex != nil) floorMask=\(sceneFloorMaskTex != nil) glassMask=\(maskGlassOakVaultTex != nil) probes=\(hasSpatialLightProbes) emitters=\(atmosphere.gpuEmitters.count) nodes=\(meta.walkableNavMesh.nodes.count)")
                 }
                 telemetry.has3DRoaming = (roamer3D != nil)
@@ -686,14 +750,20 @@ final class MetalPortraitRenderer {
         print("[LookingGlass] Loaded hero dog sprites (\(thunderBundled ? "thunder" : "spotted")): loaf=\(heroDogLoafTex != nil) walk=\(roamingWalk1Tex != nil && roamingWalk2Tex != nil && roamingWalk3Tex != nil) sitWin=\(roamingSitWindowTex != nil) sphinx=\(roamingRestSphinxTex != nil) asleep=\(roamingRestAsleepTex != nil)")
     }
 
+    func welcomeViewer() {
+        guard roomStyle == .candlelitWinterHall else { return }
+        queuedTap = SIMD2<Float>(0.38, 0.23)
+        queuedNext = false
+    }
+
     func handleTapToRoam(normalizedX: Double, normalizedYBottomUp: Double) {
-        manualMove = roamer3D != nil
-        roamer3D?.commandRoamToTap(normalizedUV: SIMD2<Float>(Float(normalizedX), Float(normalizedYBottomUp)))
+        queuedTap = SIMD2<Float>(Float(normalizedX), Float(normalizedYBottomUp))
+        queuedNext = false
     }
 
     func triggerNextRoamZone() {
-        manualMove = roamer3D != nil
-        roamer3D?.triggerNextRoamNow()
+        queuedTap = nil
+        queuedNext = true
     }
 
     private func textureForRoamingPose(_ pose: RoamingDogPose) -> (any MTLTexture)? {
@@ -753,10 +823,21 @@ final class MetalPortraitRenderer {
         let firstDogPose = firstDog?.pose
         let utcOffset = simLocation.utcOffsetSeconds
         let localSimDate = CivilDate(timestamp: snapshot.timestamp, utcOffsetSeconds: utcOffset)
+        if guestRoamer?.isWalking != true, let roamer3D, queuedTap != nil || queuedNext {
+            manualMove = true
+            if let queuedTap {
+                roamer3D.commandRoamToTap(normalizedUV: queuedTap)
+            } else {
+                roamer3D.triggerNextRoamNow()
+            }
+            queuedTap = nil
+            queuedNext = false
+        }
         behavior.restSurface = roamer3D?.restSurface ?? .floor
         let liveDate = liveTime == snapshot.timestamp ? localSimDate : CivilDate(timestamp: liveTime, utcOffsetSeconds: utcOffset)
         let dog = behavior.step(now: elapsedSeconds, localHour: Double(liveDate.secondsOfDay) / 3600,
                                 cue: pendingDogCue, manualMove: manualMove)
+        let guestCue = pendingDogCue
         pendingDogCue = nil
         manualMove = false
         let isSleeping = roamer3D == nil ? firstDogPose == .sleeping : dog.state.isAsleep
@@ -892,6 +973,10 @@ final class MetalPortraitRenderer {
             )
             var roamTexA: any MTLTexture = clearTex
             var roamTexB: any MTLTexture = clearTex
+            var guestUniforms = roamUniforms
+            var guestWindowPhase: Double?
+            var guestA: any MTLTexture = clearTex
+            var guestB: any MTLTexture = clearTex
             var projectedBreathUV: SIMD2<Float>? = nil
 
             var chaiseCushionUV = SIMD2<Float>(0.68, 0.24)
@@ -899,34 +984,77 @@ final class MetalPortraitRenderer {
                 let rState = roamer.update(
                     elapsedSeconds: elapsedSeconds,
                     behavior: dog,
-                    drawableAspect: aspect
+                    drawableAspect: aspect,
+                    allowDeparture: guestRoamer?.isWalking != true
                 )
                 projectedBreathUV = roamer.projectedWindowBreathPaneUV()
                 chaiseCushionUV = rState.chaiseCushionUV
-                roamUniforms = MetalRoamUniforms(
-                    footUV: rState.footUV,
-                    spriteSizeUV: rState.spriteSizeUV,
-                    lightmapUV: rState.lightmapUV,
-                    castShadowDirUV: rState.castShadowDirUV,
-                    warmIrradiance: rState.warmIrradiance,
-                    coolIrradiance: rState.coolIrradiance,
-                    daybedPatchWeight: rState.daybedPatchWeight,
-                    spriteWeight: rState.spriteWeight,
-                    dogDepthM: rState.axialDepthM,
-                    depthMinM: roamer.sceneMetadata.depthMinM,
-                    depthMaxM: roamer.sceneMetadata.depthMaxM,
-                    elevationM: rState.elevationM,
-                    poseCrossfade: rState.poseCrossfade,
-                    flipX: rState.flipX ? 1.0 : 0.0,
-                    isActive: 1,
-                    skipDepthOcc: rState.skipDepthOcclusion ? 1.0 : 0.0,
-                    stridePhase: rState.stridePhase,
-                    hasSpatialProbes: hasSpatialLightProbes ? 1 : 0,
-                    supportElevationM: rState.supportElevationM,
-                    depthBiasM: rState.depthBiasM,
-                    padRoam0: rState.restBreathWeight,
-                    padRoam1: rState.chaiseCushionDent
-                )
+                func makeUniforms(_ rState: RoamingDogRenderState) -> MetalRoamUniforms {
+                    MetalRoamUniforms(
+                        footUV: rState.footUV,
+                        spriteSizeUV: rState.spriteSizeUV,
+                        lightmapUV: rState.lightmapUV,
+                        castShadowDirUV: rState.castShadowDirUV,
+                        warmIrradiance: rState.warmIrradiance,
+                        coolIrradiance: rState.coolIrradiance,
+                        daybedPatchWeight: rState.daybedPatchWeight,
+                        spriteWeight: rState.spriteWeight,
+                        dogDepthM: rState.axialDepthM,
+                        depthMinM: roamer.sceneMetadata.depthMinM,
+                        depthMaxM: roamer.sceneMetadata.depthMaxM,
+                        elevationM: rState.elevationM,
+                        poseCrossfade: rState.poseCrossfade,
+                        flipX: rState.flipX ? 1.0 : 0.0,
+                        isActive: 1,
+                        skipDepthOcc: rState.skipDepthOcclusion ? 1.0 : 0.0,
+                        stridePhase: rState.stridePhase,
+                        hasSpatialProbes: hasSpatialLightProbes ? 1 : 0,
+                        supportElevationM: rState.supportElevationM,
+                        depthBiasM: rState.depthBiasM,
+                        padRoam0: rState.restBreathWeight,
+                        padRoam1: rState.chaiseCushionDent
+                    )
+                }
+                roamUniforms = makeUniforms(rState)
+                if let guest = guestRoamer, companions.indices.contains(guestIndex) {
+                    var frame = guestBehavior.step(now: elapsedSeconds, localHour: Double(liveDate.secondsOfDay) / 3600, cue: guestCue)
+                    guest.reservedZone = roamer.destination
+                    if !roamer.isWalking && !guest.isWalking {
+                        if guestReturning && guest.zone == "corridor_east_branch" {
+                            guestIndex = guestIndex == 1 ? 2 : 1
+                            guestReturning = false
+                            guestBehavior = DogBehaviorScheduler(seed: UInt64(guestIndex) ^ elapsedSeconds.bitPattern)
+                            frame = guestBehavior.step(now: elapsedSeconds, localHour: Double(liveDate.secondsOfDay) / 3600)
+                            guest.navigate(to: roamer.zone == "window_seat" ? "hearth_apron" : "window_seat")
+                        } else if frame.movement == .walk && lastGuestWalk != frame.stateStartedAt {
+                            lastGuestWalk = frame.stateStartedAt
+                            if companions.count == 3 {
+                                guest.navigate(to: "corridor_east_branch")
+                                guestReturning = guest.isWalking
+                            } else {
+                                let choices = ["window_seat", "hearth_apron", "persian_rug"]
+                                if let target = choices.first(where: { $0 != roamer.zone && $0 != guest.zone }) {
+                                    guest.navigate(to: target)
+                                }
+                            }
+                        }
+                    }
+                    roamer.reservedZone = guest.destination
+                    let state = guest.update(elapsedSeconds: elapsedSeconds, behavior: frame, drawableAspect: aspect, allowDeparture: false)
+                    guestUniforms = makeUniforms(state)
+                    guestUniforms.padRoam0 *= Float(frame.breathAmount * frame.breathAmplitude)
+                    let textures = companions[guestIndex]
+                    guestA = textures[state.pose]
+                    guestB = textures[state.nextPose]
+                    if state.pose == .restSphinx && state.nextPose == .restSphinx {
+                        guestB = textures[.restAsleep]
+                        guestUniforms.poseCrossfade = Float(frame.eyelidClosure)
+                    }
+                    if state.currentZone == "window_seat" && state.restBreathWeight > 0.9 {
+                        projectedBreathUV = guest.projectedWindowBreathPaneUV()
+                        guestWindowPhase = frame.breathPhase
+                    }
+                }
                 roamTexA = textureForRoamingPose(rState.pose) ?? clearTex
                 roamTexB = textureForRoamingPose(rState.nextPose) ?? roamTexA
                 if usesLoafBlink, rState.pose == .restSphinx, rState.nextPose == .restSphinx,
@@ -949,8 +1077,8 @@ final class MetalPortraitRenderer {
                 resolvedSeason: resolvedSeason,
                 isYuleTreeVisible: showYuleTree,
                 isPortrait: isPortrait,
-                roamingZone: roamUniforms.padRoam0 > 0.9 ? telemetry.roamingZone : "moving",
-                breathPhase: dog.breathPhase,
+                roamingZone: guestWindowPhase != nil ? "window_seat" : (roamUniforms.padRoam0 > 0.9 ? telemetry.roamingZone : "moving"),
+                breathPhase: guestWindowPhase ?? dog.breathPhase,
                 hasYuleLightGroup: hasLightGroups && lgYuleTex != nil,
                 projectedBreathPaneUV: projectedBreathUV,
                 hasGlassOakMask: maskGlassOakVaultTex != nil,
@@ -1098,6 +1226,9 @@ final class MetalPortraitRenderer {
                 enc.setFragmentTexture(lgCandlesTex ?? fallback, index: 19)
                 enc.setFragmentTexture(lgYuleTex ?? fallback, index: 20)
                 enc.setFragmentTexture(moistureFieldPass?.currentTexture ?? fallback, index: 21)
+                enc.setFragmentTexture(guestA, index: 22)
+                enc.setFragmentTexture(guestB, index: 23)
+                enc.setFragmentBytes(&guestUniforms, length: MemoryLayout<MetalRoamUniforms>.stride, index: 6)
                 enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
                 enc.setFragmentBytes(&roamUniforms, length: MemoryLayout<MetalRoamUniforms>.stride, index: 1)
                 enc.setFragmentBytes(&livingFX, length: MemoryLayout<MetalLivingHallFXUniforms>.stride, index: 2)
@@ -1125,16 +1256,10 @@ final class MetalPortraitRenderer {
                 hasLoggedFirstFrame = true
                 print("[LookingGlass] First LIVING-HALL frame submitted: drawable=\(Int(size.width))x\(Int(size.height)) season=\(resolvedSeason.rawValue) 3dRoam=\(roamUniforms.isActive) groups=\(hasLightGroups) yule=\(lgYuleTex != nil) flipbook=\(hasFireFlip) emitters=\(livingFX.emitterCount) glassMask=\(livingFX.hasGlassOakMask) seasonOverlay=\(livingFX.hasSeasonOverlay) fxStride=\(MemoryLayout<MetalLivingHallFXUniforms>.stride)")
             }
-            cmdBuf.addCompletedHandler { [weak self] completed in
-                let gpuMs = (completed.gpuEndTime - completed.gpuStartTime) * 1000.0
-                guard gpuMs > 0 && gpuMs < 500 else { return }
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.telemetry.rollingGPUMs = self.telemetry.rollingGPUMs == 0
-                        ? gpuMs
-                        : (self.telemetry.rollingGPUMs * 0.9 + gpuMs * 0.1)
-                }
-            }
+            #if DEBUG
+            inspection.capture(drawable.texture, in: cmdBuf, elapsed: elapsedSeconds)
+            #endif
+            trackCompletion(cmdBuf)
             cmdBuf.present(drawable)
             cmdBuf.commit()
             let frameMs = (CACurrentMediaTime() - startTime) * 1000.0
@@ -1237,16 +1362,7 @@ final class MetalPortraitRenderer {
             print("[LookingGlass] First frame submitted: drawable=\(Int(size.width))x\(Int(size.height)) baked=\(telemetry.usingBakedRoomTextures) heroDog=\(uniforms.hasHeroDogSprite) sun=\(uniforms.windowSun) sky=\(uniforms.exteriorSky) fire=\(uniforms.hearthFire) candle=\(uniforms.candlelight) moon=\(uniforms.moonlight) stride=\(MemoryLayout<MetalRoomUniforms>.stride)")
         }
 
-        cmdBuf.addCompletedHandler { [weak self] completed in
-            let gpuMs = (completed.gpuEndTime - completed.gpuStartTime) * 1000.0
-            guard gpuMs > 0 && gpuMs < 500 else { return }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.telemetry.rollingGPUMs = self.telemetry.rollingGPUMs == 0
-                    ? gpuMs
-                    : (self.telemetry.rollingGPUMs * 0.9 + gpuMs * 0.1)
-            }
-        }
+        trackCompletion(cmdBuf)
 
         cmdBuf.present(drawable)
         cmdBuf.commit()
@@ -1257,6 +1373,20 @@ final class MetalPortraitRenderer {
             : (telemetry.rollingFrameMs * 0.9 + frameMs * 0.1)
         telemetry.targetFPS = snapshot.targetFPS
         telemetry.drawableSize = size
+    }
+
+    private func trackCompletion(_ buffer: any MTLCommandBuffer) {
+        buffer.addCompletedHandler { [weak self] completed in
+            guard completed.status == .completed else { return }
+            let gpuMs = (completed.gpuEndTime - completed.gpuStartTime) * 1000
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.onFrameCompleted?()
+                guard gpuMs > 0 && gpuMs < 500 else { return }
+                self.telemetry.rollingGPUMs = self.telemetry.rollingGPUMs == 0
+                    ? gpuMs : self.telemetry.rollingGPUMs * 0.9 + gpuMs * 0.1
+            }
+        }
     }
 
     private func ensureRenderTargets(size: CGSize, needsDogCards: Bool) {
@@ -1371,7 +1501,7 @@ final class MetalPortraitRenderer {
         )
     }
 
-    private static func uploadStraightSRGBTexture(
+    nonisolated static func uploadStraightSRGBTexture(
         device: any MTLDevice,
         commandQueue: any MTLCommandQueue,
         cgImage img: CGImage,

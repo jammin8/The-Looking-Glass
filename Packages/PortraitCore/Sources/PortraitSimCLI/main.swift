@@ -34,8 +34,28 @@ func logError(_ message: String) {
     FileHandle.standardError.write(Data((message + "\n").utf8))
 }
 
+if CommandLine.arguments.dropFirst().first == "--check-package" {
+    guard CommandLine.arguments.count == 3 else {
+        logError("Pass one .lppkg file")
+        exit(2)
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    do {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PortraitPackageStore(directoryURL: root)
+        let installed = try store.activate(from: URL(fileURLWithPath: CommandLine.arguments[2]))
+        guard store.activePackage() == installed else { throw CocoaError(.fileReadCorruptFile) }
+        print("Package verified with \(installed.companions.count) companion(s)")
+    } catch {
+        logError("Unable to install and reopen the package")
+        exit(1)
+    }
+    exit(0)
+}
+
 let opts = parseArgs()
-let startUnix: Int64 = 1_767_225_600 // 2026-01-01T00:00:00Z
+let startUnix: Int64 = 1_767_225_600
 let totalSeconds = Int64(opts.days) * 86_400
 
 var allPassed = true
@@ -58,7 +78,6 @@ for seedIdx in 0..<opts.seeds {
     var stepsExecuted = 0
 
     while now < endUnix {
-        // Discrete-event jump: step to next dog decision or next 15-minute almanac boundary
         let nextDecision = engine.nextScheduledDecisionTime.unixSeconds
         let nextAlmanacCheck = ((now / 900) + 1) * 900
         let nextTime = min(endUnix, max(now + 1, min(nextDecision, nextAlmanacCheck)))

@@ -20,6 +20,10 @@ final class PortraitSessionController {
     private(set) var liveAudioSnapshot: RenderSnapshot?
     var liveTime: PortraitTimestamp { engine.clockGuard.lastTrustedCheckpoint }
     private let store: WorldStateStore
+    private let soakURL: URL
+    private var soak: RenderSoak
+    private var isActive = false
+    var soakSummary: String { soak.summary }
     let sensors: SensorManager
     let weatherService: LocalWeatherService
 
@@ -107,6 +111,9 @@ final class PortraitSessionController {
             ?? FileManager.default.temporaryDirectory
         let stateDir = appSupport.appendingPathComponent("LivingPortraitState", isDirectory: true)
         self.store = WorldStateStore(directoryURL: stateDir)
+        let evidenceURL = stateDir.appendingPathComponent("render-soak.json")
+        self.soakURL = evidenceURL
+        self.soak = RenderSoak(restoringFrom: evidenceURL)
 
         let nowSec = Int64(Date().timeIntervalSince1970)
         let loc = weatherService.lastKnownLocation
@@ -203,7 +210,14 @@ final class PortraitSessionController {
         engine.ingest(observation: obs, wallClock: realWallClock())
     }
 
+    func recordCompletedFrame() {
+        guard isActive else { return }
+        soak.recordCompletedFrame(at: ProcessInfo.processInfo.systemUptime)
+    }
+
     func handleWillResignOrBackground() {
+        isActive = false
+        soak.finish()
         saveCheckpoint()
         restoreScreenBrightness()
     }
@@ -217,6 +231,8 @@ final class PortraitSessionController {
     }
 
     func handleDidBecomeActive(screen: UIScreen?) {
+        isActive = true
+        lastTickUptime = -1
         if let screen {
             activeScreen = screen
             if !hasCheckedInitialBrightness {
@@ -257,8 +273,12 @@ final class PortraitSessionController {
             sensors.updateDeviceMetrics(screen: screen)
 
             let mem = Self.residentMemoryMiB()
+            if isActive {
+                soak.sample(at: uptime, footprintMiB: mem, thermal: currentThermalLevel())
+            }
             if uptime - lastFootprintLogUptime >= 60.0 {
                 lastFootprintLogUptime = uptime
+                print("[LookingGlass] \(soakSummary)")
                 print(String(format: "[LookingGlass] footprint=%.1f MiB thermal=%@", mem, String(describing: currentThermalLevel())))
             }
             if mem > memoryWatermarkMiB && (uptime - lastSoftRebuildUptime) >= 60.0 {
@@ -353,6 +373,11 @@ final class PortraitSessionController {
             try store.save(state)
         } catch {
             print("[LookingGlass] Could not save world checkpoint")
+        }
+        do {
+            try soak.save(to: soakURL)
+        } catch {
+            print("[LookingGlass] Could not save render metrics")
         }
     }
 

@@ -57,6 +57,14 @@ final class PortraitViewController: UIViewController {
             renderer.roomStyle = session.selectedRoomStyle
             renderer.seasonMode = session.selectedSeasonMode
             self.renderer = renderer
+            renderer.onFrameCompleted = { [weak self] in self?.session.recordCompletedFrame() }
+            Task {
+                do {
+                    try await renderer.changeCompanions()
+                } catch {
+                    print("[LookingGlass] Using bundled artwork after library recovery")
+                }
+            }
             session.onDogCue = { [weak renderer] cue in renderer?.pendingDogCue = cue }
             session.onSoftRebuildRequested = { [weak renderer] in
                 renderer?.rebuildCaches()
@@ -215,6 +223,10 @@ final class PortraitViewController: UIViewController {
 
     @objc private func toggleMaintenanceOverlay() {
         isMaintenanceVisible.toggle()
+        if !isMaintenanceVisible {
+            timeSlider?.value = 0
+            session.previewHourOffset = 0
+        }
         maintenancePanel?.isHidden = !isMaintenanceVisible
         if isMaintenanceVisible {
             refreshDiagnosticsText()
@@ -232,6 +244,7 @@ final class PortraitViewController: UIViewController {
             selectedTier: session.savedSensorTier,
             nightDimEnabled: session.nightDimEnabled
         )
+        onboarding.portraitRenderer = renderer
         onboarding.onRoomSelected = { [weak self] style in
             guard let self else { return }
             self.session.selectedRoomStyle = style
@@ -264,6 +277,8 @@ final class PortraitViewController: UIViewController {
             self.session.hasCompletedOnboarding = true
             if armGift {
                 self.session.armGiftModeFirstMeeting()
+                self.renderer?.pendingDogCue = .warmFamiliar
+                self.renderer?.welcomeViewer()
             }
         }
         present(onboarding, animated: true)
@@ -282,7 +297,7 @@ final class PortraitViewController: UIViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let header = UILabel()
-        header.text = "Living Portrait — Owner Settings & Phase 0A Probe"
+        header.text = "The Looking Glass  ·  Owner controls"
         header.font = .boldSystemFont(ofSize: 16)
         header.textColor = .white
 
@@ -313,12 +328,12 @@ final class PortraitViewController: UIViewController {
         orientSeg.addTarget(self, action: #selector(onOrientationChanged(_:)), for: .valueChanged)
         self.orientationControl = orientSeg
 
-        let tierSeg = UISegmentedControl(items: ["T0 Touch", "T1 Knock", "T2 Mic", "T3 Camera"])
+        let tierSeg = UISegmentedControl(items: ["Touch", "Knock", "Mic", "Camera"])
         tierSeg.selectedSegmentIndex = session.savedSensorTier.rawValue
         tierSeg.addTarget(self, action: #selector(onTierChanged(_:)), for: .valueChanged)
         self.tierControl = tierSeg
 
-        let cardsSeg = UISegmentedControl(items: ["Room Only", "1.8k/dog", "3.0k/dog"])
+        let cardsSeg = UISegmentedControl(items: ["No brushwork", "Light", "Dense"])
         cardsSeg.selectedSegmentIndex = 0
         cardsSeg.addTarget(self, action: #selector(onCardsChanged(_:)), for: .valueChanged)
         self.cardsControl = cardsSeg
@@ -344,36 +359,47 @@ final class PortraitViewController: UIViewController {
         audioRow.addArrangedSubview(audioSwitch)
 
         let onboardingBtn = UIButton(type: .system)
-        onboardingBtn.setTitle("Open Storybook Setup & Permissions...", for: .normal)
+        onboardingBtn.setTitle("Rooms, companions and permissions", for: .normal)
         onboardingBtn.addTarget(self, action: #selector(presentOnboarding), for: .touchUpInside)
 
         let roamBtn = UIButton(type: .system)
-        roamBtn.setTitle("Send Spotted Dog to Next 3D Hall Zone", for: .normal)
+        roamBtn.setTitle("Call the dog to a new spot", for: .normal)
         roamBtn.addTarget(self, action: #selector(onRoamNext), for: .touchUpInside)
 
         let previewBtn = UIButton(type: .system)
-        previewBtn.setTitle("Preview Luminous Apparition (Non-Mutating)", for: .normal)
+        previewBtn.setTitle("Preview the visiting light", for: .normal)
         previewBtn.addTarget(self, action: #selector(onPreviewRare), for: .touchUpInside)
 
         let closeBtn = UIButton(type: .system)
-        closeBtn.setTitle("Return to Fullscreen Painting", for: .normal)
+        closeBtn.setTitle("Return to the painting", for: .normal)
         closeBtn.addTarget(self, action: #selector(toggleMaintenanceOverlay), for: .touchUpInside)
 
         for v: UIView in [header, info, roomSeg, seasonSeg, orientSeg, tierSeg, cardsSeg, slider, audioRow, onboardingBtn, roamBtn, previewBtn, closeBtn] {
             stack.addArrangedSubview(v)
         }
 
-        blur.contentView.addSubview(stack)
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        blur.contentView.addSubview(scroll)
+        scroll.addSubview(stack)
         view.addSubview(blur)
 
         NSLayoutConstraint.activate([
             blur.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
             blur.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 24),
-            blur.widthAnchor.constraint(equalToConstant: 460),
-            stack.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -16),
-            stack.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -16)
+            blur.widthAnchor.constraint(equalToConstant: 490).withPriority(.defaultHigh),
+            blur.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            blur.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
+            scroll.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 16),
+            scroll.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -16),
+            scroll.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 16),
+            scroll.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -16),
+            scroll.heightAnchor.constraint(equalTo: stack.heightAnchor).withPriority(.defaultLow),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
         ])
 
         self.maintenancePanel = blur
@@ -464,12 +490,12 @@ final class PortraitViewController: UIViewController {
         let evText = diag.sensor.lastBrightnessValueEV.map { String(format: "%.2f EV", $0) } ?? "n/a"
         let renderMode = diag.renderer.has3DRoaming ? "1:1 3D Hall (\(diag.renderer.roamingZone), \(diag.renderer.activeSeason.rawValue))" : (diag.renderer.usingBakedRoomTextures ? "Oil Painting 2K" : "Procedural Fallback")
         diagnosticsLabel?.text = """
-        Canvas: \(Int(diag.renderer.drawableSize.width))x\(Int(diag.renderer.drawableSize.height)) (P3) | Mode: \(renderMode)
+        Canvas: \(Int(diag.renderer.drawableSize.width))x\(Int(diag.renderer.drawableSize.height)) | Mode: \(renderMode)
         Frame: CPU \(String(format: "%.2f", diag.renderer.rollingFrameMs))ms | GPU \(String(format: "%.2f", diag.renderer.rollingGPUMs))ms | Target: \(diag.renderer.targetFPS) FPS | Cards: \(diag.renderer.activeCardCount)
         RAM: \(String(format: "%.1f", diag.residentMemoryMiB)) MiB | Thermal: \(diag.thermalState) | Power: \(diag.sensor.isOnExternalPower ? "AC" : "Battery")
         Phase: \(diag.worldSnapshot.sky.dayPhase.rawValue) | Weather: \(diag.worldSnapshot.weather.kind.rawValue) (\(diag.weatherStatus))
         ScreenBright: \(String(format: "%.2f", diag.sensor.lastScreenBrightness)) | Mic: \(diag.sensor.microphoneActive ? "on" : "off") | Cam: \(diag.sensor.cameraFormatSummary) | EXIF: \(evText)
-        CacheRebuilds: room=\(diag.renderer.slowCacheRebuilds), dogs=\(diag.renderer.dogPoseRebuilds) | ClockOK: \(diag.clockTrusted)
+        \(session.soakSummary)
         """
     }
 }
