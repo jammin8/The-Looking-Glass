@@ -573,7 +573,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
         float effectiveDogDepth = max(r.depthMinM, r.dogDepthM - r.depthBiasM);
         float rawDepthVis = smoothstep(effectiveDogDepth - 0.24, effectiveDogDepth - 0.06, roomDepthM);
         float depthVis = mix(rawDepthVis, 1.0, clamp(r.skipDepthOcc, 0.0, 1.0));
-        float oakMask = sceneFloorMask.sample(s, texUV).r;
+
 
         float3 localHallLight = (sceneLightmap.get_width() > 4)
             ? sceneLightmap.sample(s, r.lightmapUV).rgb
@@ -609,7 +609,9 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
         col *= mix(float3(1.0), float3(0.09, 0.062, 0.046), combinedShadow);
 
         float floorReflFade = invSmoothstep(0.0, 0.32, r.elevationM);
-        if (oakMask > 0.06 && uv.y < r.footUV.y && floorReflFade > 0.05) {
+        bool canReflect = floorReflFade > 0.05 && uv.y < r.footUV.y && uv.y > r.footUV.y - sizeUV.y * 0.78 && abs(uv.x - r.footUV.x) < sizeUV.x * 0.5;
+        float oakMask = canReflect ? sceneFloorMask.sample(s, texUV).r : 0.0;
+        if (oakMask > 0.06) {
             float belowFoot = r.footUV.y - uv.y;
             float reflHeight = sizeUV.y * 0.78;
             if (belowFoot < reflHeight) {
@@ -720,6 +722,7 @@ fragment float4 roomOilPaintingFragment(
     texture2d<float> guestA [[texture(22)]],
     texture2d<float> guestB [[texture(23)]],
     constant uint2* candleTiles [[buffer(7)]],
+    constant uint2* starTiles [[buffer(8)]],
     constant RoamUniforms& guest [[buffer(6)]],
     constant RoomUniforms& u [[buffer(0)]],
     constant RoamUniforms& r [[buffer(1)]],
@@ -779,8 +782,11 @@ fragment float4 roomOilPaintingFragment(
 
     if (r.isActive != 0 && r.padRoam1 > 0.015 && r.daybedPatchWeight < 0.5) {
         float2 dentDelta = (uv - u.fireAnchorUV) / float2(0.068, 0.026);
-        float dentHollow = exp(-dot(dentDelta, dentDelta) * 2.2) * clamp(r.padRoam1, 0.0, 1.0);
-        col *= mix(1.0, 0.78, dentHollow * 0.72);
+        float distanceSquared = dot(dentDelta, dentDelta);
+        if (distanceSquared < 5.0) {
+            float dentHollow = exp(-distanceSquared * 2.2) * clamp(r.padRoam1, 0.0, 1.0);
+            col *= mix(1.0, 0.78, dentHollow * 0.72);
+        }
     }
 
     float daybedWeight = (r.isActive != 0) ? clamp(r.daybedPatchWeight, 0.0, 1.0) : 1.0;
@@ -827,7 +833,9 @@ fragment float4 roomOilPaintingFragment(
         }
     }
 
-    float roomDepthM = (sceneDepth16.get_width() > 4)
+    bool depthNeeded = oakSheenMask > 0.0 || abs(fx.passage.z) > 0.001 || fx.summerFirefliesWeight > 0.05
+        || (r.isActive != 0 && r.spriteWeight > 0.005) || guest.isActive != 0;
+    float roomDepthM = (depthNeeded && sceneDepth16.get_width() > 4)
         ? mix(r.depthMinM, r.depthMaxM, sceneDepth16.sample(s, texUV).r)
         : 10.0;
     if (abs(fx.passage.z) > 0.001 && roomDepthM > 8.0) {
@@ -839,8 +847,10 @@ fragment float4 roomOilPaintingFragment(
         col *= 1.0 - 0.24 * max(-fx.passage.z, 0.0) * halo;
     }
     col += float3(0.023, 0.032, 0.046) * fx.passage.w * glassMask;
-    float distantOak = oakSheenMask * smoothstep(4.0, 7.0, roomDepthM);
-    col /= 1.0 + distantOak * dot(col, float3(0.2126, 0.7152, 0.0722)) * 1.25;
+    if (oakSheenMask > 0.0) {
+        float distantOak = oakSheenMask * smoothstep(4.0, 7.0, roomDepthM);
+        col /= 1.0 + distantOak * dot(col, float3(0.2126, 0.7152, 0.0722)) * 1.25;
+    }
     bool guestBehind = guest.dogDepthM >= r.dogDepthM;
     if (guest.isActive != 0 && guestBehind) {
         col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, 1.0, guest, fx, sceneFloorMask, sceneLightmap, guestA, guestB);
@@ -934,7 +944,9 @@ fragment float4 roomOilPaintingFragment(
             }
         }
         float lintelTopY = fbCenter.y + fbHalf.y * 0.86;
-        if (uv.y < lintelTopY) {
+        float sparkWidth = 0.425 * fbHalf.x + 0.0101;
+        float sparkBottom = fbCenter.y - 0.38 * fbHalf.y - 0.0021 * aspect;
+        if (uv.y < lintelTopY && uv.y > sparkBottom && abs(uv.x - fbCenter.x) < sparkWidth) {
             float lintelFade = invSmoothstep(lintelTopY - fbHalf.y * 0.20, lintelTopY, uv.y);
             for (int e = 0; e < 6; ++e) {
                 float ef = float(e);
@@ -1046,9 +1058,14 @@ fragment float4 roomOilPaintingFragment(
             skyContrib += mw * 1.15;
         }
 
-        int sCount = min(56, int(stars[0].rgbAndStarCount.w + 0.5));
+        uint2 tile = uint2(clamp(uv * 16.0, 0.0, 15.0));
+        uint2 remaining = starTiles[tile.y * 16 + tile.x];
         const float invTwoSigma2 = 1.0 / (2.0 * 0.0028 * 0.0028);
-        for (int i = 0; i < sCount; ++i) {
+        while ((remaining.x | remaining.y) != 0u) {
+            uint word = remaining.x != 0u ? 0u : 1u;
+            uint bits = remaining[word];
+            uint i = 32u * word + ctz(bits);
+            remaining[word] = bits & (bits - 1u);
             StarGPU st = stars[i];
             float cosAng = dot(eqDir, st.eqDirAndFlux.xyz);
             if (cosAng > 0.99975) {

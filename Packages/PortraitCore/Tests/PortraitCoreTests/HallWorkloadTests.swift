@@ -27,6 +27,26 @@ struct HallWorkloadTests {
         #expect(grid.tiles[4 * 16 + 4] == .zero)
     }
 
+    @Test func starTilesRetainHalosAtEdgesAndAcrossWordBoundary() {
+        for tangents: SIMD2<Float> in [SIMD2(1, 0.75), SIMD2(0.56, 0.75)] {
+            for i in 0...16 {
+                let uv = SIMD2<Float>(Float(i), Float(16 - i)) / 16
+                let xy = (uv * 2 - 1) * tangents
+                let ray = SIMD3<Float>(xy.x, xy.y, 1) / (xy.x * xy.x + xy.y * xy.y + 1).squareRoot()
+                var grid = HallLightGrid()
+                grid.insertStar(index: 31, camera: ray + SIMD3(0.022, 0, 0), tangents: tangents)
+                grid.insertStar(index: 55, camera: ray - SIMD3(0, 0.022, 0), tangents: tangents)
+                grid.insertStar(index: 0, camera: -ray, tangents: tangents)
+                for y in max(0, 15 - i)...min(15, 16 - i) {
+                    for x in max(0, i - 1)...min(15, i) {
+                        #expect(grid.tiles[16 * y + x] == SIMD2<UInt32>(1 << 31, 1 << 23))
+                    }
+                }
+                #expect(grid.tiles.filter { $0 != .zero }.count < 32)
+            }
+        }
+    }
+
     @Test func moistureExpiresOnlyAfterSimulatedDrying() {
         var field = MoistureActivity()
         #expect(field.isDry)

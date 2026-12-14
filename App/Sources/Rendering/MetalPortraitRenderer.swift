@@ -178,6 +178,7 @@ final class MetalPortraitRenderer {
     private var sceneLightmapTex: (any MTLTexture)?
     private var maskGlassOakVaultTex: (any MTLTexture)?
     private var seasonWinterOverlayTex: (any MTLTexture)?
+    private var hasHearthPlate = false
     private var oilPlateHearthDuskTex: (any MTLTexture)?
     private var oilPlateSummerDuskTex: (any MTLTexture)?
     private var milkyWayEquirectTex: (any MTLTexture)?
@@ -190,6 +191,9 @@ final class MetalPortraitRenderer {
     private var lgHearthTex: (any MTLTexture)?
     private var lgCandlesTex: (any MTLTexture)?
     private var lgYuleTex: (any MTLTexture)?
+    private var hasLightGroups: Bool {
+        (lgSkyTex?.width ?? 0) > 4 && lgKeyTex != nil && lgHearthTex != nil && lgCandlesTex != nil
+    }
     private var lgExposures = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
     private var lgYuleExposure: Float = 1.0
     private struct SkyKey: Equatable {
@@ -211,6 +215,25 @@ final class MetalPortraitRenderer {
     }
 
     private var starBuffer: (any MTLBuffer)?
+    private var starDirections: [SIMD3<Float>] = []
+    private var starGrid = HallLightGrid()
+    private var starGridKey: SkyKey?
+
+    private func updateStarGrid(key: SkyKey, uniforms: MetalSiderealGalaxyUniforms) {
+        guard key != starGridKey, starBuffer != nil else { return }
+        starGridKey = key
+        starGrid = HallLightGrid()
+        func xyz(_ v: SIMD4<Float>) -> SIMD3<Float> { SIMD3(v.x, v.y, v.z) }
+        let matrix = simd_float3x3(columns: (xyz(uniforms.eqFromHorizCol0), xyz(uniforms.eqFromHorizCol1), xyz(uniforms.eqFromHorizCol2)))
+        let right = matrix * xyz(uniforms.camRightAndTanX)
+        let up = matrix * xyz(uniforms.camUpAndTanY)
+        let forward = matrix * xyz(uniforms.camForwardAndFireFrame)
+        let tangents = SIMD2(uniforms.camRightAndTanX.w, uniforms.camUpAndTanY.w)
+        for (index, direction) in starDirections.enumerated() {
+            let camera = SIMD3(simd_dot(direction, right), simd_dot(direction, up), simd_dot(direction, forward))
+            starGrid.insertStar(index: index, camera: camera, tangents: tangents)
+        }
+    }
     private var moistureFieldPass: MoistureFieldPass?
     private var rituals = LivingRitualsController()
     private var lastDrawElapsedSeconds: Double? = nil
@@ -410,12 +433,13 @@ final class MetalPortraitRenderer {
     }
 
     private func buildStarCatalogueBuffer() {
-        let stars = SiderealSky.brightStars
+        let stars = SiderealSky.brightStars.prefix(56)
         var gpuStars: [MetalStarGPU] = []
         gpuStars.reserveCapacity(stars.count)
         let countF = Float(stars.count)
         for st in stars {
             let v = st.equatorialUnitVector
+            starDirections.append(SIMD3(Float(v.x), Float(v.y), Float(v.z)))
             let c = st.linearRGB
             let flux = Float(min(1.6, max(0.18, pow(st.relativeFlux, 0.36))))
             gpuStars.append(MetalStarGPU(
@@ -474,6 +498,7 @@ final class MetalPortraitRenderer {
         loadedOrientationIsPortrait = isPortrait
         moistureFieldPass?.reset()
         atmosphere.clear()
+        starGridKey = nil
         hasLoggedFirstFrame = false
 
         let opts = Self.sRGBTextureOptions
@@ -502,11 +527,17 @@ final class MetalPortraitRenderer {
                 loadBundledStraightRGBA(name, subdirectory: oilDir)
             }
 
-            oilPlateDayTex = loadOilRGB("plate_day")
-            oilPlateDuskTex = loadOilRGB("plate_dusk")
-            oilPlateNightTex = loadOilRGB("plate_night")
-            oilPlateHearthDuskTex = loadOilRGB("plate_dusk_hearth")
-            oilPlateSummerDuskTex = loadOilRGB("plate_dusk_summer")
+            lgSkyTex = loadOilRGB("lg_sky")
+            lgKeyTex = loadOilRGB("lg_key")
+            lgHearthTex = loadOilRGB("lg_hearth")
+            lgCandlesTex = loadOilRGB("lg_candles")
+            lgYuleTex = loadOilRGB("lg_yule")
+            oilPlateDayTex = hasLightGroups ? nil : loadOilRGB("plate_day")
+            oilPlateDuskTex = hasLightGroups ? nil : loadOilRGB("plate_dusk")
+            oilPlateNightTex = hasLightGroups ? nil : loadOilRGB("plate_night")
+            oilPlateHearthDuskTex = hasLightGroups ? nil : loadOilRGB("plate_dusk_hearth")
+            hasHearthPlate = hasLightGroups ? Self.bundledImageURL("plate_dusk_hearth", subdirectory: oilDir) != nil : oilPlateHearthDuskTex != nil
+            oilPlateSummerDuskTex = hasLightGroups ? nil : loadOilRGB("plate_dusk_summer")
             oilDogAwakePatchTex = !companions.isEmpty && style == .candlelitWinterHall ? nil : loadOilStraightRGBA("dog_chair_patch")
             oilDogBlinkPatchTex = !companions.isEmpty && style == .candlelitWinterHall ? nil : loadOilStraightRGBA("dog_chair_blink_patch") ?? loadOilStraightRGBA("dog_blink_patch")
             oilDogAsleepPatchTex = !companions.isEmpty && style == .candlelitWinterHall ? nil : loadOilStraightRGBA("dog_asleep_patch")
@@ -540,11 +571,6 @@ final class MetalPortraitRenderer {
                     break
                 }
             }
-            lgSkyTex = loadOilRGB("lg_sky")
-            lgKeyTex = loadOilRGB("lg_key")
-            lgHearthTex = loadOilRGB("lg_hearth")
-            lgCandlesTex = loadOilRGB("lg_candles")
-            lgYuleTex = loadOilRGB("lg_yule")
             lgExposures = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
             lgYuleExposure = 1.0
             if let lgURL = Bundle.main.url(forResource: "light_groups_manifest", withExtension: "json", subdirectory: oilDir),
@@ -590,7 +616,7 @@ final class MetalPortraitRenderer {
                 }
             }
 
-            usingOilPaintingMode = (oilPlateDuskTex != nil)
+            usingOilPaintingMode = hasLightGroups || oilPlateDuskTex != nil
             if usingOilPaintingMode {
                 let guestState = guestRoamer?.exportNavigationState()
                 guestRoamer = nil
@@ -961,7 +987,8 @@ final class MetalPortraitRenderer {
             dogEarMotion: earMotion
         )
 
-        if usingOilPaintingMode, let defaultDuskTex = oilPlateDuskTex {
+        if usingOilPaintingMode {
+            let defaultDuskTex = oilPlateDuskTex ?? fallback
             let resolvedSeason = seasonMode.resolvedSeason(at: snapshot.timestamp, utcOffsetSeconds: utcOffset, northernHemisphere: simLocation.latitudeDegrees >= 0)
             let showYuleTree = seasonMode.isYuleTreeVisible(month: localSimDate.month, day: localSimDate.day)
             telemetry.activeSeason = resolvedSeason
@@ -1114,7 +1141,6 @@ final class MetalPortraitRenderer {
                 telemetry.roamingZone = "static"
             }
 
-            let hasLightGroups = lgSkyTex != nil && lgKeyTex != nil && lgHearthTex != nil && lgCandlesTex != nil
             var livingFX = atmosphere.update(
                 elapsedSeconds: elapsedSeconds,
                 snapshot: snapshot,
@@ -1126,7 +1152,7 @@ final class MetalPortraitRenderer {
                 hasYuleLightGroup: hasLightGroups && lgYuleTex != nil,
                 projectedBreathPaneUV: projectedBreathUV,
                 hasGlassOakMask: maskGlassOakVaultTex != nil,
-                hasSeasonOverlay: seasonWinterOverlayTex != nil && oilPlateHearthDuskTex != nil
+                hasSeasonOverlay: seasonWinterOverlayTex != nil && hasHearthPlate
             )
 
             if roomStyle == .candlelitWinterHall {
@@ -1308,6 +1334,14 @@ final class MetalPortraitRenderer {
                     }
                 }
                 enc.setFragmentBytes(&siderealUniforms, length: MemoryLayout<MetalSiderealGalaxyUniforms>.stride, index: 4)
+                if sundial.galaxyPeakLuminance > 0.002 || livingFX.vaultGoldGlint > 0 {
+                    updateStarGrid(key: skyKey, uniforms: siderealUniforms)
+                }
+                starGrid.tiles.withUnsafeBytes { bytes in
+                    if let base = bytes.baseAddress {
+                        enc.setFragmentBytes(base, length: bytes.count, index: 8)
+                    }
+                }
                 if let sBuf = starBuffer {
                     enc.setFragmentBuffer(sBuf, offset: 0, index: 5)
                 } else {
