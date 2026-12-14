@@ -53,3 +53,9 @@ The first 72-frame review found drift during turns and abrupt ankle contours. Ea
 The next review showed that folded legs could read as one mass. The walk projects a 12.5 cm cross-body span through the current room camera to estimate the vertical difference between near and far paws. The estimate is capped at 2.2% of sprite height. The shoulder follows the stride, the wrist flexes during swing and an intermediate hock segment rounds the ankle. The figure remains a side view during turns.
 
 An overlap in projected side view is most obvious as the near paw crosses the far paw. During swing the near paw now clears part of the perspective height difference with a smooth extra lift concentrated at mid-swing. The timing log also reports the largest actual display interval and its start time across the first 55 seconds, including warm-up and transition frames. A separate whole-session completion gap may include other events.
+
+### Reviewing the complete route
+
+The fixed camera on the mini 5 showed a reversal in 34 ms and a one-frame change to lying down. The moving paw crop had concealed both. Capture the route from the chaise to the hearth in Debug with LG_INSPECT_FRAME and LG_INSPECT_ROUTE set to 1. The timestamps are milliseconds from launch. Keep captures private. Use Release separately for pacing.
+
+The bundled solo dog now turns in room coordinates. The camera projects a procedural mesh with a memoryless depth attachment into the existing dog composite. The renderer retains room occlusion, the private coat texture, floor reflection, the painted chaise at rest and the imported sprite fallback. Heading error slows travel. The chest and hips rise and lower at different times. The flight arc drives foreleg reach, rear tuck and spine pitch. A remaining discontinuity between painted rest and the moving model needs visual assessment. Neither unit tests nor a clean presentation histogram can establish likeness or movement quality.

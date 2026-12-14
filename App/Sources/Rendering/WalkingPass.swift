@@ -1,63 +1,194 @@
 import Metal
 import PortraitMotion
+import simd
 
 struct WalkProjection {
-    let distance: Double
-    let forward: SIMD2<Double>
-    let depthSeparation: Double
-    let origin: SIMD2<Double>
-    let scale: SIMD2<Double>
+    let motion: CanineMotion
+    let pose: CaninePose
+    let transform: simd_float4x4
+    let framing: SIMD4<Float>
+}
+
+private typealias Point = SIMD3<Float>
+
+private struct Section {
+    var center: SIMD4<Float>
+    var normal: SIMD4<Float>
+    var lateral: SIMD4<Float>
+    var mapping: SIMD4<Float>
+}
+
+private struct CoatMesh {
+    var sections = [Section]()
+    private var previous: Section?
+
+    mutating func slice(_ p: Point, _ height: Float, _ width: Float, _ u: Float, _ v: Float,
+                        _ angle: Float = 0, _ material: Float = 0, yaw: Float = 0) {
+        let c = cos(yaw), s = sin(yaw)
+        let axis = Point(-sin(angle) * c, cos(angle), -sin(angle) * s)
+        let side = Point(-s, 0, c)
+        let ring = Section(center: SIMD4(p, material), normal: SIMD4(axis * height, u),
+                           lateral: SIMD4(side * width, v), mapping: SIMD4(-sin(angle) * height, -cos(angle) * height, 0, 0))
+        if let previous { sections.append(previous); sections.append(ring) }
+        previous = height == 0 ? nil : ring
+    }
+
+    mutating func oval(_ p: Point, _ radius: Point, _ material: Float) {
+        for i in 0...6 {
+            let a = Float(i) * .pi / 6
+            let r = i == 0 || i == 6 ? 0 : sin(a)
+            slice(p - Point(radius.x * cos(a), 0, 0), r * radius.y, r * radius.z, 0, 0, 0, material)
+        }
+    }
+
+    mutating func build(_ walk: WalkProjection) {
+        sections.removeAll(keepingCapacity: true)
+        let pose = walk.pose
+        let sway = sin(pose.phase) * pose.drive * 0.014
+        let hip = pose.hip, chest = pose.shoulder
+        let back = (hip + chest) * 0.5
+        slice(Point(-0.328, hip, sway), 0, 0, 0.218, 0.627)
+        slice(Point(-0.298, hip, sway), 0.077, 0.069, 0.243, 0.625)
+        slice(Point(-0.233, hip, sway), 0.111, 0.101, 0.284, 0.623)
+        slice(Point(-0.161, hip, sway), 0.103, 0.093, 0.34, 0.625)
+        slice(Point(-0.073, back + 0.012, 0), 0.091, 0.083, 0.427, 0.614)
+        slice(Point(0.03, back - 0.004, -sway), 0.119, 0.101, 0.53, 0.622)
+        slice(Point(0.121, chest, -sway), 0.128, 0.106, 0.621, 0.617)
+        slice(Point(0.18, chest + 0.015, -sway), 0.112, 0.091, 0.673, 0.6, 0.42)
+        slice(Point(0.215, chest + 0.057, -sway), 0.092, 0.078, 0.701, 0.551, 0.86)
+        slice(Point(0.255, pose.head - 0.022, -sway), 0.076, 0.068, 0.746, 0.514, 0.65)
+        slice(Point(0.306, pose.head, -sway), 0, 0, 0.796, 0.484)
+        let yaw = -walk.motion.look + sway * 1.8
+        let base = Point(0.235, pose.head, -sway)
+        func skull(_ x: Float, _ y: Float, _ z: Float = 0) -> Point {
+            base + Point(x * cos(yaw) - z * sin(yaw), y, z * cos(yaw) + x * sin(yaw))
+        }
+        slice(skull(-0.045, 0), 0, 0, 0.755, 0.475, yaw: yaw)
+        slice(skull(0.01, 0.012), 0.076, 0.07, 0.778, 0.469, yaw: yaw)
+        slice(skull(0.061, 0.018), 0.088, 0.084, 0.804, 0.46, yaw: yaw)
+        slice(skull(0.102, 0.012), 0.075, 0.066, 0.835, 0.462, yaw: yaw)
+        slice(skull(0.132, 0), 0.046, 0.049, 0.867, 0.476, yaw: yaw)
+        slice(skull(0.188, -0.008), 0.032, 0.035, 0.913, 0.486, yaw: yaw)
+        slice(skull(0.211, -0.005), 0, 0, 0.927, 0.483, yaw: yaw)
+        oval(skull(0.198, 0.007), Point(0.019, 0.016, 0.028), 1)
+        for sign: Float in [-1, 1] {
+            let drift = sign * 0.012 * sin(pose.phase * 2 - 0.6) * pose.drive
+            slice(skull(0.027, 0.045, sign * 0.044), 0, 0, 0.79, 0.415, 1.57, 2, yaw: yaw)
+            slice(skull(0.036, 0.077, sign * 0.055), 0.033, 0.041, 0.79, 0.401, 1.57, 2, yaw: yaw)
+            slice(skull(0.035, 0.121, sign * 0.074), 0.018, 0.026, 0.795, 0.362, 1.57, 2, yaw: yaw)
+            slice(skull(0.05 + drift, 0.177, sign * 0.095), 0, 0, 0.805, 0.336, 1.57, 2, yaw: yaw)
+            oval(skull(0.112, 0.035, sign * 0.056), Point(0.012, 0.011, 0.012), 1)
+            oval(skull(0.119, 0.039, sign * 0.063), Point(repeating: 0.003), 3)
+        }
+        for i in 0...16 {
+            let t = Float(i) / 16
+            let a = -1.26 - 4.9 * t
+            let radius = 0.11 - 0.049 * t
+            let wag = 0.065 * sin(pose.phase - t * 1.3) * pose.drive
+            let p = Point(-0.303 + cos(a) * radius, hip + 0.15 + sin(a) * radius, sway + t * wag)
+            let r: Float = i == 0 || i == 16 ? 0 : 0.039 * min(1, (1 - t) * 3.8)
+            slice(p, r, r, 0.211 + cos(a) * radius, 0.515 - sin(a) * radius, a - .pi / 2, t > 0.65 ? 4 : 2)
+        }
+        for id in [LimbID.rearLeft, .frontLeft, .rearRight, .frontRight] {
+            leg(id, walk, sway)
+        }
+    }
+
+    private mutating func leg(_ id: LimbID, _ walk: WalkProjection, _ sway: Float) {
+        let pose = walk.pose
+        let limb = WalkingLimb(id, distance: Double(walk.motion.distance))
+        let hind = id == .rearLeft || id == .rearRight
+        let side = Float(limb.paw.x)
+        let x: Float = hind ? -0.214 : 0.135
+        let anchor = Point(x + (Float(limb.root.z) - 0.5 - x) * pose.drive,
+                           hind ? pose.hip : pose.shoulder, side + (hind ? sway : -sway))
+        let step = (Float(limb.paw.z) - 0.5 - x) * pose.drive
+        let folded = (1 - pose.rise) * (hind ? 0.068 : 0.155)
+        let lift = (Float(limb.paw.y) - 0.081) * pose.drive + (hind ? pose.reach * 0.67 : pose.tuck * 0.18)
+        let paw = Point(x + step + folded + (hind ? -pose.reach : pose.reach), 0.015 + lift, side)
+        let flex = Float(limb.roll) * pose.drive
+        let offset: Float = hind ? -0.048 : -0.025
+        let wrist = paw + Point(offset - step * 0.14 + (hind ? 0 : flex * 0.065), (hind ? 0.072 : 0.047) + flex * 0.026, 0)
+        func v(_ p: Point) -> Vec3 { Vec3(Double(p.z), Double(p.y), Double(p.x)) }
+        let k = TwoBoneIKSolver.solve(hip: v(anchor), targetPaw: v(wrist), upperLen: hind ? 0.152 : 0.163,
+                                      lowerLen: hind ? 0.139 : 0.150, bendForward: hind).kneePosition
+        let knee = Point(Float(k.z), max(0.036, Float(k.y)), Float(k.x))
+        let u: Float = hind ? 0.298 : 0.618
+        let angle: Float = -1.570796
+        slice(anchor + Point(0, 0.081, 0), 0, 0, u, 0.56)
+        slice(anchor, hind ? 0.071 : 0.058, 0.046, u, 0.62, angle)
+        slice((anchor + knee) * 0.5, hind ? 0.063 : 0.044, 0.038, u, 0.668, angle)
+        slice(knee, 0.034, 0.029, u, 0.694, angle, 4)
+        slice((knee + wrist) * 0.5, 0.027, 0.022, u, 0.699, angle, 4)
+        slice(wrist, 0.02, 0.018, u, 0.707, angle, 4)
+        slice(paw - Point(0.011, 0, 0), 0.018, 0.017, u, 0.715, angle, 4)
+        slice(paw - Point(0.011, 0.012, 0), 0, 0, u, 0.715, angle, 4)
+        oval(paw + Point(0.005, 0.002, 0), Point(0.037, 0.017, 0.026), 4)
+    }
 }
 
 @MainActor
 final class WalkingPass {
     private let pipeline: any MTLRenderPipelineState
+    private let depthState: any MTLDepthStencilState
+    private let depth: any MTLTexture
     private let target: any MTLTexture
-    private var contacts = [PawContact](repeating: PawContact(), count: 4)
-    private var joints = [SIMD4<Float>](repeating: .zero, count: 9)
+    private var mesh = CoatMesh()
 
     init?(device: any MTLDevice, library: any MTLLibrary) {
         let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.vertexFunction = library.makeFunction(name: "fullscreenVertex")
-        descriptor.fragmentFunction = library.makeFunction(name: "articulatedWalk")
+        descriptor.vertexFunction = library.makeFunction(name: "canineVertex")
+        descriptor.fragmentFunction = library.makeFunction(name: "canineCoat")
         descriptor.colorAttachments[0].pixelFormat = .rgba8Unorm_srgb
-        let spec = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: 768, height: 768, mipmapped: false)
+        descriptor.depthAttachmentPixelFormat = .depth16Unorm
+        let spec = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: 640, height: 640, mipmapped: false)
         spec.usage = [.renderTarget, .shaderRead]
         spec.storageMode = .private
         guard let pipeline = try? device.makeRenderPipelineState(descriptor: descriptor),
               let texture = device.makeTexture(descriptor: spec) else { return nil }
+        spec.usage = .renderTarget
+        spec.pixelFormat = .depth16Unorm
+        spec.storageMode = .memoryless
+        let state = MTLDepthStencilDescriptor()
+        state.depthCompareFunction = .less
+        state.isDepthWriteEnabled = true
+        guard let depth = device.makeTexture(descriptor: spec),
+              let depthState = device.makeDepthStencilState(descriptor: state) else { return nil }
+        self.depth = depth
+        self.depthState = depthState
         self.pipeline = pipeline
         target = texture
     }
 
-    func resetContacts() {
-        for i in contacts.indices { contacts[i] = PawContact() }
-    }
-
-    func contains(_ texture: any MTLTexture) -> Bool {
-        texture === target
-    }
+    func contains(_ texture: any MTLTexture) -> Bool { texture === target }
 
     func encode(_ walk: WalkProjection, coat: any MTLTexture, command: any MTLCommandBuffer) -> (any MTLTexture)? {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
-        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
         pass.colorAttachments[0].storeAction = .store
+        pass.depthAttachment.texture = depth
+        pass.depthAttachment.loadAction = .clear
+        pass.depthAttachment.clearDepth = 1
+        pass.depthAttachment.storeAction = .dontCare
         guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return nil }
-        for (i, limb) in [LimbID.rearLeft, .frontLeft, .rearRight, .frontRight].enumerated() {
-            let nominal = WalkingLimb(limb, distance: walk.distance, forward: walk.forward, depthSeparation: walk.depthSeparation)
-            let delta = contacts[i].correction(for: nominal, origin: walk.origin, scale: walk.scale)
-            let leg = delta == .zero ? nominal : WalkingLimb(limb, distance: walk.distance, forward: walk.forward, correction: delta, depthSeparation: walk.depthSeparation)
-            joints[2 * i] = SIMD4(Float(leg.root.z), Float(leg.root.y), Float(leg.joint.z), Float(leg.joint.y))
-            joints[2 * i + 1] = SIMD4(Float(leg.ankle.z), Float(leg.ankle.y), Float(leg.paw.z), Float(leg.paw.y))
-            joints[8][i] = Float(leg.roll)
-        }
+        mesh.build(walk)
         encoder.setRenderPipelineState(pipeline)
+        encoder.setDepthStencilState(depthState)
         encoder.setFragmentTexture(coat, index: 0)
-        joints.withUnsafeBytes { raw in
-            if let address = raw.baseAddress { encoder.setFragmentBytes(address, length: raw.count, index: 0) }
+        var transform = walk.transform
+        var framing = walk.framing
+        encoder.setVertexBytes(&transform, length: MemoryLayout<simd_float4x4>.stride, index: 1)
+        encoder.setVertexBytes(&framing, length: MemoryLayout<SIMD4<Float>>.stride, index: 2)
+        mesh.sections.withUnsafeBufferPointer { rings in
+            guard let start = rings.baseAddress else { return }
+            for offset in stride(from: 0, to: rings.count, by: 60) {
+                let count = min(60, rings.count - offset)
+                encoder.setVertexBytes(start.advanced(by: offset), length: count * MemoryLayout<Section>.stride, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 34, instanceCount: count / 2)
+            }
         }
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         return target
     }

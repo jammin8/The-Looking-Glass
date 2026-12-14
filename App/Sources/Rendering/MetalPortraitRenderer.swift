@@ -243,7 +243,7 @@ final class MetalPortraitRenderer {
     private var roamer3D: WinterHall3DRoamer?
     var hallMotion: Bool? {
         guard let roamer3D else { return nil }
-        return roamer3D.isWalking || guestRoamer?.isWalking == true || queuedTap != nil || queuedNext
+        return roamer3D.isWalking || roamer3D.settling || guestRoamer?.isWalking == true || queuedTap != nil || queuedNext
     }
     private var lastWelcomeTime: Double = 0
     private var lastRitualCue = false
@@ -1161,9 +1161,11 @@ final class MetalPortraitRenderer {
                    let coat = roamingWalk2Tex, let pose = walkingPass?.encode(walk, coat: coat, command: cmdBuf) {
                     roamTexA = pose
                     roamTexB = pose
-                    roamUniforms.contactMotion = .zero
-                } else {
-                    walkingPass?.resetContacts()
+                    roamUniforms.flipX = -1
+                    roamUniforms.eyeCenters = .zero
+                    roamUniforms.spriteSizeUV = SIMD2(walk.framing.z, walk.framing.w)
+                    roamUniforms.contactMotion = SIMD4(0, 0, 0, rState.contactMotion.w)
+                    roamUniforms.poseCrossfade = 0
                 }
                 telemetry.has3DRoaming = true
                 telemetry.roamingZone = rState.currentZone
