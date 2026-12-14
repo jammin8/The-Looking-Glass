@@ -65,6 +65,24 @@ struct MetalLivingHallFXUniforms {
 final class LivingHallAtmosphereController {
     private var entries: [HallEmittersManifest.EmitterEntry] = []
     private(set) var gpuEmitters: [MetalCandleEmitterGPU] = []
+    private(set) var candleTiles = Array(repeating: SIMD2<UInt32>.zero, count: 256)
+
+    private func indexCandles() {
+        candleTiles = Array(repeating: .zero, count: 256)
+        for (i, light) in gpuEmitters.enumerated() {
+            let radius = max(0.006, light.radiusUV)
+            for y in 0..<16 {
+                for x in 0..<16 {
+                    let center = SIMD2<Float>(Float(x) + 0.5, Float(y) + 0.5) / 16
+                    let delta = center - light.uv
+                    if abs(delta.x) <= radius * 2.2 + 0.03126 && abs(delta.y) <= radius * 2.4 + 0.03126 {
+                        candleTiles[y * 16 + x][i / 32] |= UInt32(1) << (i % 32)
+                    }
+                }
+            }
+        }
+    }
+
     private var calibratedHearthRect: SIMD4<Float>? = nil
     private var calibratedBreathPaneUV: SIMD2<Float>? = nil
     private var calibratedGalaxyCenterUV: SIMD2<Float>? = nil
@@ -129,6 +147,7 @@ final class LivingHallAtmosphereController {
                 pad0: 0.0
             )
         }
+        indexCandles()
         return !gpuEmitters.isEmpty
     }
 

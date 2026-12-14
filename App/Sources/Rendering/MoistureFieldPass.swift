@@ -29,6 +29,7 @@ final class MoistureFieldPass {
     private let pipeline: any MTLComputePipelineState
     private var textures: [any MTLTexture]
     private var needsReset = true
+    private var drySeconds: Float = 0
     private var readIndex: Int = 0
     private var pendingStamps: [MetalMoistureStampGPU] = []
 
@@ -36,6 +37,7 @@ final class MoistureFieldPass {
 
     func reset() {
         needsReset = true
+        drySeconds = 0
         pendingStamps.removeAll(keepingCapacity: true)
     }
 
@@ -80,6 +82,10 @@ final class MoistureFieldPass {
     ) {
         let clampedDt = max(0.0, min(0.25, dtSeconds))
         let count = min(16, pendingStamps.count)
+        if count == 0 && (needsReset || drySeconds >= 120) {
+            needsReset = true
+            return
+        }
         let writeIndex = 1 - readIndex
         var uniforms = MetalMoistureFieldUniforms(
             hearthHeatUV: hearthHeatUV,
@@ -111,6 +117,7 @@ final class MoistureFieldPass {
         let grid = MTLSize(width: Self.width, height: Self.height, depth: 1)
         enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
         enc.endEncoding()
+        drySeconds = count > 0 ? 0 : drySeconds + clampedDt
         needsReset = false
         readIndex = writeIndex
     }

@@ -549,6 +549,10 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     constexpr sampler dogS(filter::linear, mip_filter::linear, address::clamp_to_edge);
     if (r.isActive != 0 && r.spriteWeight > 0.005 && roamingDogA.get_width() > 4) {
+        float2 extent = max(r.spriteSizeUV, float2(0.012));
+        float2 delta = abs(uv - r.footUV);
+        float2 castExtent = 0.52 * abs(r.castShadowDirUV) + 2.5 * max(extent * float2(0.48, 0.055), abs(r.castShadowDirUV) * float2(0.85, 0.90));
+        if (any(delta > max(extent * float2(1.5, 1.05), castExtent + float2(0.0, 0.05 * extent.y)))) return col;
         float effectiveDogDepth = max(r.depthMinM, r.dogDepthM - r.depthBiasM);
         float rawDepthVis = smoothstep(effectiveDogDepth - 0.24, effectiveDogDepth - 0.06, roomDepthM);
         float depthVis = mix(rawDepthVis, 1.0, clamp(r.skipDepthOcc, 0.0, 1.0));
@@ -681,6 +685,7 @@ fragment float4 roomOilPaintingFragment(
     texture2d<float> moistureFieldTex [[texture(21)]],
     texture2d<float> guestA [[texture(22)]],
     texture2d<float> guestB [[texture(23)]],
+    constant uint2* candleTiles [[buffer(7)]],
     constant RoamUniforms& guest [[buffer(6)]],
     constant RoomUniforms& u [[buffer(0)]],
     constant RoamUniforms& r [[buffer(1)]],
@@ -813,8 +818,13 @@ fragment float4 roomOilPaintingFragment(
     float aspect = u.resolution.x / max(1.0, u.resolution.y);
     float smoothT = u.timeSeconds;
     if (fx.emitterCount > 0) {
-        int count = min(fx.emitterCount, 56);
-        for (int i = 0; i < count; ++i) {
+        uint2 tile = uint2(clamp(uv * 16.0, 0.0, 15.0));
+        uint2 remaining = candleTiles[tile.y * 16 + tile.x];
+        while ((remaining.x | remaining.y) != 0u) {
+            uint word = remaining.x != 0u ? 0u : 1u;
+            uint bits = remaining[word];
+            uint i = 32u * word + ctz(bits);
+            remaining[word] = bits & (bits - 1u);
             CandleEmitterGPU em = emitters[i];
             if (em.litWeight < 0.02) continue;
             float2 dUV = uv - em.uv;

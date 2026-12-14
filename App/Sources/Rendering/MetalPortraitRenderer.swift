@@ -190,6 +190,24 @@ final class MetalPortraitRenderer {
     private var lgYuleTex: (any MTLTexture)?
     private var lgExposures = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
     private var lgYuleExposure: Float = 1.0
+    private struct SkyKey: Equatable {
+        let time: PortraitTimestamp
+        let location: CoarseLocation
+        let candlelight: Double
+        let clouds: Double
+    }
+
+    private var cachedSky: (SkyKey, LivingSundialState, [Double])?
+
+    private func projectedSky(_ key: SkyKey) -> (LivingSundialState, [Double]) {
+        if let cachedSky, cachedSky.0 == key { return (cachedSky.1, cachedSky.2) }
+        let lighting = SiderealSky.evaluateSundial(timestamp: key.time, location: key.location,
+                                                   candlelight: key.candlelight, cloudCover: key.clouds)
+        let matrix = SiderealSky.equatorialFromHorizontalMatrix(timestamp: key.time, location: key.location)
+        cachedSky = (key, lighting, matrix)
+        return (lighting, matrix)
+    }
+
     private var starBuffer: (any MTLBuffer)?
     private var moistureFieldPass: MoistureFieldPass?
     private var rituals = LivingRitualsController()
@@ -1162,13 +1180,8 @@ final class MetalPortraitRenderer {
                 timePhase: slowDriftPhase
             )
 
-            let sundial = SiderealSky.evaluateSundial(
-                timestamp: snapshot.timestamp,
-                location: simLocation,
-                candlelight: snapshot.lighting.candlelight,
-                cloudCover: snapshot.weather.cloudCover
-            )
-            let eqMat = SiderealSky.equatorialFromHorizontalMatrix(timestamp: snapshot.timestamp, location: simLocation)
+            let skyKey = SkyKey(time: snapshot.timestamp, location: simLocation, candlelight: snapshot.lighting.candlelight, clouds: snapshot.weather.cloudCover)
+            let (sundial, eqMat) = projectedSky(skyKey)
             var camRight = SIMD3<Float>(1, 0, 0)
             var camUp = SIMD3<Float>(0, 0, 1)
             var camForward = SIMD3<Float>(0, 1, 0)
@@ -1256,6 +1269,11 @@ final class MetalPortraitRenderer {
                 enc.setFragmentTexture(moistureFieldPass?.currentTexture ?? fallback, index: 21)
                 enc.setFragmentTexture(guestA, index: 22)
                 enc.setFragmentTexture(guestB, index: 23)
+                atmosphere.candleTiles.withUnsafeBytes { tiles in
+                    if let base = tiles.baseAddress {
+                        enc.setFragmentBytes(base, length: tiles.count, index: 7)
+                    }
+                }
                 enc.setFragmentBytes(&guestUniforms, length: MemoryLayout<MetalRoamUniforms>.stride, index: 6)
                 enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
                 enc.setFragmentBytes(&roamUniforms, length: MemoryLayout<MetalRoamUniforms>.stride, index: 1)

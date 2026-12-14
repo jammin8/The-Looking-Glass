@@ -16,7 +16,16 @@ struct ProbeDiagnosticsSnapshot: Sendable {
 
 @MainActor
 final class PortraitSessionController {
-    private var engine: WorldEngine
+    private struct SnapshotInputs: Equatable {
+        let thermal: ThermalLevel
+        let powered: Bool
+        let moving: Bool?
+        let preview: PortraitTimestamp?
+    }
+    private var cachedFrame: (SnapshotInputs, RenderSnapshot)?
+    private var engine: WorldEngine {
+        didSet { cachedFrame = nil }
+    }
     private(set) var liveAudioSnapshot: RenderSnapshot?
     var liveTime: PortraitTimestamp { engine.clockGuard.lastTrustedCheckpoint }
     private let store: WorldStateStore
@@ -296,16 +305,18 @@ final class PortraitSessionController {
         let sensor = sensors.telemetry
         let onPower = sensor.isOnExternalPower
         let previewOverride = previewWallClockOverride()
-        let snap = engine.renderSnapshot(
-            thermalLevel: thermal,
-            isOnExternalPower: onPower,
-            visibleMotion: visibleMotion,
-            displayTimestampOverride: previewOverride
-        )
-
-        liveAudioSnapshot = previewOverride == nil ? nil : engine.renderSnapshot(
-            thermalLevel: thermal, isOnExternalPower: onPower
-        )
+        let inputs = SnapshotInputs(thermal: thermal, powered: onPower, moving: visibleMotion, preview: previewOverride)
+        let snap: RenderSnapshot
+        if let cachedFrame, cachedFrame.0 == inputs {
+            snap = cachedFrame.1
+        } else {
+            snap = engine.renderSnapshot(thermalLevel: thermal, isOnExternalPower: onPower,
+                                         visibleMotion: visibleMotion, displayTimestampOverride: previewOverride)
+            liveAudioSnapshot = previewOverride == nil ? nil : engine.renderSnapshot(
+                thermalLevel: thermal, isOnExternalPower: onPower
+            )
+            cachedFrame = (inputs, snap)
+        }
         if nightDimEnabled, let screen {
             let realLighting = liveAudioSnapshot?.lighting ?? snap.lighting
             if savedPreLaunchBrightness == nil {
