@@ -148,6 +148,7 @@ struct RoamingDogRenderState: Sendable {
     var warmIrradiance: SIMD4<Float> = SIMD4<Float>(0.55, 0.34, 0.16, 0.45)
     var coolIrradiance: SIMD4<Float> = SIMD4<Float>(0.08, 0.12, 0.24, 0.65)
     var stridePhase: Float = 0.0
+    var walkProjection: WalkProjection?
     var shadowOffsetX: Float = 0
     var cushionLoad: Float = 0
     var contactMotion = SIMD4<Float>.zero
@@ -571,12 +572,19 @@ final class WinterHall3DRoamer {
 
         let skipDaybedSelfOcc = isHoppingDaybed && (airborne || supportSurfaceZ > 0)
         let chaiseDepthBiasM: Float = (!hasDaybedPatch && !isMoving && currentNode == "daybed") ? 0.34 : 0
+        var walkProjection: WalkProjection?
         var stance = SIMD2<Float>.zero
         var bodyLift: Float = -jumpCompression
         if isMoving && !isHoppingDaybed {
             let t = segmentProgress
             let tangent = (segmentControlPos - segmentStartPos) * (1 - t) + (segmentEndPos - segmentControlPos) * t
             let direction = tangent / max(0.001, simd_length(tangent))
+            if !seated {
+                let projected = (projectWorldToUV(footPos + direction * 0.04) - footUV) / SIMD2<Float>(widthUV, heightUV) / 0.04
+                let along = min(1.04, max(-1.04, poseFlipX ? -projected.x : projected.x))
+                walkProjection = WalkProjection(distance: Double(walkDistanceM),
+                    forward: SIMD2(Double(along), Double(min(0.24, max(-0.24, projected.y)))))
+            }
             let locked = projectWorldToUV(footPos - direction * stride.stanceOffset)
             stance = (locked - footUV) / SIMD2<Float>(widthUV, heightUV) * (1 - restPoseBlend)
             bodyLift = stride.bodyLift * (1 - restPoseBlend)
@@ -635,6 +643,7 @@ final class WinterHall3DRoamer {
             warmIrradiance: SIMD4<Float>(probe.warm.x, probe.warm.y, probe.warm.z, probe.fireWeight),
             coolIrradiance: SIMD4<Float>(probe.cool.x, probe.cool.y, probe.cool.z, rimSign),
             stridePhase: stridePhase,
+            walkProjection: walkProjection,
             shadowOffsetX: shadowUV.x - footUV.x,
             cushionLoad: onChaise ? cushion.depth * liftOff : 0,
             contactMotion: contactMotion,

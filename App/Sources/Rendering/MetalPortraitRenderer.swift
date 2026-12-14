@@ -311,6 +311,7 @@ final class MetalPortraitRenderer {
     private var smoothedSleepBlend: Float = 0.0
     private var behavior = DogBehaviorScheduler(seed: 0x5448_554E_4445_52)
     private var manualMove = false
+    private var walkingPass: WalkingPass?
     private var usesLoafBlink = false
     var pendingDogCue: Cue?
 
@@ -441,6 +442,7 @@ final class MetalPortraitRenderer {
         self.fallbackClearTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 0])
         self.paperToothTex = Self.makeColdPressPaperTexture(device: device, size: 512)
         self.moistureFieldPass = MoistureFieldPass(device: device, library: library)
+        self.walkingPass = WalkingPass(device: device, library: library)
         self.buildStarCatalogueBuffer()
         print("[LookingGlass] Metal init OK on \(device.name), apple5=\(telemetry.astcSupported)")
         loadHeroDogSpriteIfAvailable()
@@ -1155,6 +1157,12 @@ final class MetalPortraitRenderer {
                         roamUniforms.eyeCenters = SIMD4<Float>(684, 469, 805, 466) / 1024
                     }
                 }
+                if companions.isEmpty, usesLoafBlink, let walk = rState.walkProjection,
+                   let coat = roamingWalk2Tex, let pose = walkingPass?.encode(walk, coat: coat, command: cmdBuf) {
+                    roamTexA = pose
+                    roamTexB = pose
+                    roamUniforms.contactMotion = .zero
+                }
                 telemetry.has3DRoaming = true
                 telemetry.roamingZone = rState.currentZone
                 _ = depthTex
@@ -1372,7 +1380,8 @@ final class MetalPortraitRenderer {
                 print("[LookingGlass] First LIVING-HALL frame submitted: drawable=\(Int(size.width))x\(Int(size.height)) season=\(resolvedSeason.rawValue) 3dRoam=\(roamUniforms.isActive) groups=\(hasLightGroups) yule=\(lgYuleTex != nil) flipbook=\(hasFireFlip) emitters=\(livingFX.emitterCount) glassMask=\(livingFX.hasGlassOakMask) seasonOverlay=\(livingFX.hasSeasonOverlay) fxStride=\(MemoryLayout<MetalLivingHallFXUniforms>.stride)")
             }
             #if DEBUG
-            inspection.capture(drawable.texture, in: cmdBuf, elapsed: elapsedSeconds)
+            inspection.capture(drawable.texture, in: cmdBuf, elapsed: elapsedSeconds, foot: roamUniforms.footUV,
+                               size: roamUniforms.spriteSizeUV, walking: walkingPass?.contains(roamTexA) == true)
             #endif
             trackCompletion(cmdBuf, drawable: drawable)
             cmdBuf.present(drawable)

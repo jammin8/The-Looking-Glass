@@ -1175,3 +1175,73 @@ fragment float4 roomOilPaintingFragment(
     float dither = (hash21(uv * u.resolution) - 0.5) * (1.0 / 255.0);
     return float4(clamp(encoded + dither, 0.0, 1.0), 1.0);
 }
+
+inline float4 coatOver(float4 behind, float4 front) {
+    float a = front.a + behind.a * (1.0 - front.a);
+    float3 rgb = mix(behind.rgb * behind.a, front.rgb, front.a);
+    return float4(rgb / max(0.0001, a), a);
+}
+
+inline float3 limbSurface(float2 p, float2 a, float2 b, float2 radius) {
+    float2 axis = b - a;
+    float t = saturate(dot(p - a, axis) / max(0.00001, dot(axis, axis)));
+    float2 delta = p - mix(a, b, t);
+    float width = mix(radius.x, radius.y, t);
+    return float3(length(delta) - width, t, clamp(delta.x / width, -1.0, 1.0));
+}
+
+inline float4 walkingLeg(float2 p, float4 upper, float4 lower, float roll, bool hind, bool farSide, texture2d<float> coat) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float2 hip = upper.xy;
+    float2 knee = upper.zw;
+    float2 ankle = lower.xy;
+    float2 paw = lower.zw;
+    float2 heel = paw + float2(-0.017, 0.019 + roll * 0.036);
+    float2 toe = paw + float2(0.027, 0.015);
+    float3 thigh = limbSurface(p, hip, knee, hind ? float2(0.075, 0.047) : float2(0.062, 0.032));
+    float3 shin = limbSurface(p, knee, ankle, hind ? float2(0.044, 0.021) : float2(0.031, 0.019));
+    float3 wrist = limbSurface(p, ankle, heel, float2(0.021, 0.017));
+    float3 pad = limbSurface(p, heel, toe, float2(0.019, 0.015));
+    float3 surface = thigh.x < shin.x ? thigh : shin;
+    float v = thigh.x < shin.x ? mix(0.62, 0.74, thigh.y) : mix(0.74, 0.85, shin.y);
+    if (wrist.x < surface.x) {
+        surface = wrist;
+        v = mix(0.85, 0.893, wrist.y);
+    }
+    float u = hind ? mix(0.29, 0.256, smoothstep(0.66, 0.81, v)) : 0.603;
+    u += surface.z * 0.014;
+    if (pad.x < surface.x) {
+        surface = pad;
+        u = (hind ? 0.258 : 0.603) + pad.y * 0.037;
+        v = 0.904 - clamp(p.y - mix(heel.y, toe.y, pad.y), -0.010, 0.010);
+    }
+    if (surface.x > 0.003) return 0.0;
+    float4 fur = coat.sample(s, float2(u, v));
+    float volume = 0.76 + 0.24 * sqrt(saturate(1.0 - surface.z * surface.z));
+    float light = (farSide ? 0.62 : 1.0) * volume;
+    float coverage = invSmoothstep(-0.0015, 0.0015, surface.x);
+    return float4(fur.rgb * light, coverage);
+}
+
+fragment float4 articulatedWalk(FullscreenVertexOut in [[stage_in]], texture2d<float> coat [[texture(0)]],
+                                 constant float4 *joints [[buffer(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float2 p = in.uv;
+    float spine = mix(joints[0].y - 0.394, joints[2].y - 0.406, smoothstep(0.26, 0.68, p.x));
+    float2 uv = float2(p.x, 1.0 - p.y + spine);
+    float4 body = coat.sample(s, uv);
+    if (p.y > 0.48) return body;
+    float belly = 0.32 - 0.057 * smoothstep(0.41, 0.57, p.x) + 0.064 * smoothstep(0.66, 0.79, p.x);
+    body.a *= smoothstep(belly - 0.018, belly + 0.012, p.y - spine);
+    float4 farLegs = 0.0;
+    float4 nearLegs = 0.0;
+    for (uint i = 0; i < 4; i++) {
+        float4 upper = joints[2 * i];
+        if (abs(p.x - upper.x) > 0.32) continue;
+        float4 leg = walkingLeg(p, upper, joints[2 * i + 1], joints[8][i], (i & 1) == 0, i < 2, coat);
+        if (i < 2) farLegs = coatOver(farLegs, leg);
+        else nearLegs = coatOver(nearLegs, leg);
+    }
+    nearLegs.a *= invSmoothstep(belly - 0.012, belly + 0.068, p.y - spine);
+    return coatOver(coatOver(farLegs, body), nearLegs);
+}

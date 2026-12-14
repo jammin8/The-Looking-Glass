@@ -39,3 +39,11 @@ The narrow shadow samples each drawing near its sole line, with the same facing 
 The hall glow, coat rim and catchlights now share the interpolated luminance of the fire animation. The built-in resting pose has calibrated head and ear landmarks. Imported artwork retains its own silhouette without those assumptions. Test the resting face, both blink extremes, the transition off the seat, and the reflected feet on uncovered wood. The three walk drawings still limit limb articulation.
 
 The first physical review found a gap under the landscape belly and bright pinpoint eyes. The refinement uses two nearby silhouette samples to darken fabric directly below the fur. Grazing light on the upper silhouette follows warm and cool probes. The eye reflection spreads over a wider area at lower peak brightness. Check dark-room captures for halos and clipped highlights.
+
+## Walking in the hall
+
+The prior distance clock selected three complete drawings and translated all four feet together. The built-in walk now places each paw separately, solves the elbow or stifle toward an ankle target, and shades tapered limb volumes against the original coat. It uses one reusable 768-square sRGB attachment. The room compositor sees the same result for reflections, silhouette and shadow. Jumps, imported sets without calibrated joint positions and unavailable pipelines retain their supplied poses.
+
+[Canine Locomotion](https://www.pawsiteam.fi/wp-content/uploads/2024/07/2.-Amanat2020_ReferenceWorkEntry_CanineLocomotion-1.pdf) describes hind then same-side fore contact. [Walkway data](https://pubmed.ncbi.nlm.nih.gov/20807137/) show longer forelimb stance than hindlimb stance in a Labrador sample. The 62% front and 58% rear support durations and 62 cm stride are animation choices for this dog. The quintic swing eases to zero world speed on flat straight paths. The projected route tangent approximates curved paths. This is a side-view rig. It cannot supply a full rear or frontal view.
+
+Debug builds with LG_INSPECT_FRAME=1 and LG_INSPECT_GAIT=1 save up to 36 successive cropped walking frames in private caches. Check for duplicate feet, holes, sliding, abrupt pivots and phase wrap. Use an independent Release run for frame timing.
