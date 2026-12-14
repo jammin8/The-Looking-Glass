@@ -13,7 +13,7 @@ The portrait opens in the last room you chose. A single tap on the winter hall a
 
 ## Bring your own companions
 
-In setup, go to the last page and choose **Import companions for the winter hall**. Pick a local .lppkg file in Files. The lead dog takes the chaise. A second dog starts near the window. With three dogs, the visitors take turns through the corridor. Other rooms retain their painted artwork. The special chaise cutout belongs to the built-in dog. Imported dogs use their own sprites there.
+In setup, go to the last page and choose **Import companions for the winter hall**. Pick a local .lppkg file in Files. The lead dog takes the chaise. A second dog starts on the rug. With three dogs, the visitors take turns through the corridor. Other rooms retain their painted artwork. The special chaise cutout belongs to the built-in dog. Imported dogs use their own sprites there.
 
 The iPad checks the archive and prepares the images before switching. A failed import leaves the current selection alone. The last good package is available for automatic recovery. **Restore built-in artwork** removes imported copies on this iPad, including the backup. Keep your original file.
 

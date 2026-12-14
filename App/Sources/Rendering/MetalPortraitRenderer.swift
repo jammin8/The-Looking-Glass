@@ -623,7 +623,7 @@ final class MetalPortraitRenderer {
                     )
                     if companions.count > 1 {
                         guestRoamer = WinterHall3DRoamer(scene: meta, lightProbes: loadedProbes, hasDaybedPatch: false,
-                                                        initialZone: "window_seat", restoring: guestState)
+                                                        initialZone: "persian_rug", restoring: guestState)
                         roamer3D?.reservedZone = guestRoamer?.destination
                     }
                     print("[LookingGlass] Loaded 1:1 3D roaming scene '\(oilDir)': depth=\(primaryDepthTex.width)x\(primaryDepthTex.height) baseDepth=\(sceneBaseDepth16Tex != nil) floorMask=\(sceneFloorMaskTex != nil) glassMask=\(maskGlassOakVaultTex != nil) probes=\(hasSpatialLightProbes) emitters=\(atmosphere.gpuEmitters.count) nodes=\(meta.walkableNavMesh.nodes.count)")
@@ -1031,14 +1031,14 @@ final class MetalPortraitRenderer {
                             guestReturning = false
                             guestBehavior = DogBehaviorScheduler(seed: UInt64(guestIndex) ^ elapsedSeconds.bitPattern)
                             frame = guestBehavior.step(now: elapsedSeconds, localHour: Double(liveDate.secondsOfDay) / 3600)
-                            guest.navigate(to: roamer.zone == "window_seat" ? "hearth_apron" : "window_seat")
+                            guest.navigate(to: roamer.zone == "persian_rug" ? "hearth_apron" : "persian_rug")
                         } else if frame.movement == .walk && lastGuestWalk != frame.stateStartedAt {
                             lastGuestWalk = frame.stateStartedAt
                             if companions.count == 3 {
                                 guest.navigate(to: "corridor_east_branch")
                                 guestReturning = guest.isWalking
                             } else {
-                                let choices = ["window_seat", "hearth_apron", "persian_rug"]
+                                let choices = ["persian_rug", "hearth_apron", "south_of_chair"]
                                 if let target = choices.first(where: { $0 != roamer.zone && $0 != guest.zone }) {
                                     guest.navigate(to: target)
                                 }

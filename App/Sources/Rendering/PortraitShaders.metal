@@ -546,25 +546,27 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
             ? sceneLightmap.sample(s, r.lightmapUV).rgb
             : float3(0.45, 0.30, 0.21);
         float3 spatialRel = clamp(localHallLight / float3(0.46, 0.31, 0.21), float3(0.62, 0.68, 0.65), float3(1.22, 1.16, 1.65));
-        float3 hallCalibrated = float3(0.71, 0.445, 0.282) * mix(float3(1.0), spatialRel, 0.72);
+        float3 hallCalibrated = float3(1.06, 0.85, 0.69) * mix(float3(1.0), spatialRel, 0.48);
         float depthShade = mix(1.0, 0.80, smoothstep(3.5, 11.0, r.dogDepthM));
-        float3 dogTint = hallCalibrated * depthShade * patchTodTint;
+        float3 dogTint = hallCalibrated * depthShade * mix(patchTodTint, float3(1.0, 0.83, 0.67), 0.28);
 
         const float kGroundOffset = 0.0808;
         float2 sizeUV = max(r.spriteSizeUV, float2(0.012));
-        float2 quadBottomLeft = float2(r.footUV.x - sizeUV.x * 0.5, r.footUV.y - sizeUV.y * kGroundOffset);
+        float cushion = smoothstep(0.12, 0.42, r.supportElevationM) * (1.0 - r.skipDepthOcc);
+        float2 contact = r.footUV - float2(0.0, cushion * sizeUV.y * 0.042);
+        float2 quadBottomLeft = contact - sizeUV * float2(0.5, kGroundOffset);
 
         float heightAboveSurface = max(0.0, r.elevationM - r.supportElevationM);
         float hopFade = invSmoothstep(0.0, 0.36, heightAboveSurface);
         float shadowOcc = mix(smoothstep(effectiveDogDepth - 0.28, effectiveDogDepth + 0.08, roomDepthM), 1.0, clamp(r.skipDepthOcc, 0.0, 1.0));
         float strideBob = 0.88 + 0.12 * cos(r.stridePhase * 12.56637);
-        float2 tightD = (uv - float2(r.footUV.x, r.footUV.y - sizeUV.y * 0.008)) / float2(sizeUV.x * 0.33, sizeUV.y * 0.022);
+        float2 tightD = (uv - contact) / (sizeUV * mix(float2(0.33, 0.022), float2(0.53, 0.046), cushion));
         float tightShadow = exp(-dot(tightD, tightD) * 2.0) * 0.80 * strideBob * hopFade * r.spriteWeight;
-        float2 softD = (uv - float2(r.footUV.x, r.footUV.y - sizeUV.y * 0.016)) / float2(sizeUV.x * 0.45, sizeUV.y * 0.072);
+        float2 softD = (uv - contact) / (sizeUV * mix(float2(0.45, 0.072), float2(0.60, 0.105), cushion));
         float softShadow = exp(-dot(softD, softD) * 1.4) * 0.42 * hopFade * r.spriteWeight;
         float castShadow = 0.0;
         if (r.hasSpatialProbes != 0) {
-            float2 castCenter = r.footUV + r.castShadowDirUV * 0.52;
+            float2 castCenter = contact + r.castShadowDirUV * 0.52;
             float2 castD = (uv - castCenter) / float2(max(sizeUV.x * 0.48, abs(r.castShadowDirUV.x) * 0.85), max(sizeUV.y * 0.055, abs(r.castShadowDirUV.y) * 0.90));
             castShadow = exp(-dot(castD, castD) * 1.65) * 0.48 * hopFade * r.spriteWeight;
         }
@@ -616,7 +618,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
             }
             float finalAlpha = dogSample.a * depthVis * r.spriteWeight;
             if (finalAlpha > 0.004) {
-                float3 dogLin = pow(max(dogSample.rgb, float3(0.0)), float3(1.16));
+                float3 dogLin = pow(max(dogSample.rgb, float3(0.0)), float3(0.91));
                 float bodyGrad = mix(0.74, 1.08, smoothstep(kGroundOffset, 0.72, sUV.y));
                 float footAO = mix(0.64, 1.0, smoothstep(kGroundOffset, kGroundOffset + 0.14, sUV.y));
                 float3 litDog = dogLin * dogTint * bodyGrad * footAO;
@@ -628,7 +630,8 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                     float fireFlick = 1.0 + (fx.groupFlicker.w - 1.0) * 1.6 * r.warmIrradiance.w;
                     float3 warmRim = r.warmIrradiance.rgb * warmSide * (0.40 + 0.60 * upperRim) * fireFlick * 0.42;
                     float3 coolRim = r.coolIrradiance.rgb * coolSide * (0.45 + 0.55 * upperRim) * 0.55;
-                    litDog = litDog * (0.86 + warmRim + coolRim);
+                    litDog *= 0.97 + warmRim + coolRim;
+                    litDog += sqrt(dogLin) * warmRim * 0.18;
                 }
                 col = mix(col, litDog, clamp(finalAlpha, 0.0, 1.0));
             }
@@ -782,6 +785,8 @@ fragment float4 roomOilPaintingFragment(
         col *= 1.0 - 0.24 * max(-fx.passage.z, 0.0) * halo;
     }
     col += float3(0.023, 0.032, 0.046) * fx.passage.w * glassMask;
+    float distantOak = oakSheenMask * smoothstep(4.0, 7.0, roomDepthM);
+    col /= 1.0 + distantOak * dot(col, float3(0.2126, 0.7152, 0.0722)) * 1.25;
     bool guestBehind = guest.dogDepthM >= r.dogDepthM;
     if (guest.isActive != 0 && guestBehind) {
         col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, 1.0, guest, fx, sceneFloorMask, sceneLightmap, guestA, guestB);
