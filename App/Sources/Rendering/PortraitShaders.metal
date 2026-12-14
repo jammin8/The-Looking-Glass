@@ -63,6 +63,7 @@ struct RoamUniforms {
     float padRoam0;
     float padRoam1;
     float4 contactMotion;
+    float4 eyeCenters;
 };
 
 struct CandleEmitterGPU {
@@ -356,13 +357,13 @@ fragment float4 dogGouacheCardFragment(
     return float4(lit * alpha, alpha);
 }
 
-inline float2 restingBrush(float2 uv, constant RoomUniforms& u, float2 offset) {
-    return clamp(uv + (offset - 0.5) * float2(5.5, 4.2) * u.oilFinish / u.resolution, 0.0, 1.0);
-}
-
-inline float3 oilGlaze(float3 color, float relief, float amount) {
+inline float3 oilGlaze(float3 color, float4 canvas, float2 pixel, float amount) {
     if (amount <= 0.0) return color;
-    float3 base = max(color, float3(0.0));
+    float2 inward = 1.0 - 2.0 * float2(uint2(pixel) & uint2(1));
+    float2 paint = inward * (0.09 + 0.30 * canvas.gb);
+    float3 softened = color + dfdx(color) * paint.x + dfdy(color) * paint.y;
+    float3 base = max(softened, float3(0.0));
+    float relief = canvas.a - 0.5;
     float light = dot(base, float3(0.2126, 0.7152, 0.0722));
     float3 pigment = mix(float3(light), base, 1.095) * float3(1.045, 0.994, 0.934);
     float3 scumble = (sqrt(base) - base) * float3(0.085, 0.066, 0.064);
@@ -384,7 +385,7 @@ fragment float4 roomFinalCompositeFragment(
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     constexpr sampler tileS(filter::linear, address::repeat);
     float4 canvas = paperTexture.sample(tileS, in.uv * u.resolution / 512.0);
-    float2 uv = restingBrush(in.uv, u, canvas.gb);
+    float2 uv = in.uv;
     float2 texUV = float2(uv.x, 1.0 - uv.y);
 
     float3 col = slowRoomCache.sample(s, texUV).rgb;
@@ -537,7 +538,7 @@ fragment float4 roomFinalCompositeFragment(
     float3 inkFloor = float3(u.blackFloor, u.blackFloor * 0.85, u.blackFloor * 0.78);
     col = inkFloor + (1.0 - inkFloor) * clamp(col, 0.0, 1.0);
 
-    col = oilGlaze(col, canvas.a - 0.5, u.oilFinish);
+    col = oilGlaze(col, canvas, in.position.xy, u.oilFinish);
     float paperHeight = canvas.r;
     col *= mix(1.0 - u.grainStrength, 1.0 + u.grainStrength * 0.75, paperHeight);
 
@@ -674,6 +675,16 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                     litDog *= 0.97 + warmRim + coolRim;
                     litDog += sqrt(dogLin) * warmRim * 0.18;
                 }
+                if (r.eyeCenters.x > 0.0 && r.poseCrossfade < 0.96) {
+                    float2 eye = sampleU < 0.727 ? r.eyeCenters.xy : r.eyeCenters.zw;
+                    float2 local = (float2(sampleU, sampleV) - eye) * 1024.0;
+                    float2 iris = local / float2(12.0, 7.5);
+                    float2 glint = (local - float2(-3.0, -1.8)) / float2(2.4, 1.9);
+                    float openness = invSmoothstep(0.02, 0.85, r.poseCrossfade);
+                    float3 bounce = float3(0.032, 0.015, 0.006) * exp(-dot(iris, iris));
+                    float3 highlight = float3(0.36, 0.29, 0.19) * exp(-dot(glint, glint));
+                    litDog += (bounce + highlight) * openness * patchTodTint;
+                }
                 col = mix(col, litDog, clamp(finalAlpha, 0.0, 1.0));
             }
         }
@@ -721,7 +732,7 @@ fragment float4 roomOilPaintingFragment(
     constexpr sampler tileS(filter::linear, address::repeat);
     constexpr sampler equirectS(filter::linear, s_address::repeat, t_address::clamp_to_edge);
     float4 canvas = paperTexture.sample(tileS, in.uv * u.resolution / 512.0);
-    float2 uv = restingBrush(in.uv, u, canvas.gb);
+    float2 uv = in.uv;
     float2 texUV = float2(uv.x, 1.0 - uv.y);
 
     float daylight = clamp(u.windowSun * 0.65 + u.exteriorSky * 0.55, 0.0, 1.0);
@@ -1084,7 +1095,7 @@ fragment float4 roomOilPaintingFragment(
     float nightToe = sg.fireFlagsAndToe.w * (wNight / wSum);
     col = max(col, float3(nightToe * 1.0, nightToe * 0.88, nightToe * 0.78));
 
-    col = oilGlaze(col, canvas.a - 0.5, u.oilFinish);
+    col = oilGlaze(col, canvas, in.position.xy, u.oilFinish);
     float paperHeight = canvas.r;
     col *= mix(1.0 - u.grainStrength * 0.65, 1.0 + u.grainStrength * 0.50, paperHeight);
 

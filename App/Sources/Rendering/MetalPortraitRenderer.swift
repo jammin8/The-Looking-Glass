@@ -89,6 +89,7 @@ struct MetalRoamUniforms {
     var padRoam0: Float
     var padRoam1: Float
     var contactMotion = SIMD4<Float>.zero
+    var eyeCenters = SIMD4<Float>.zero
 }
 
 struct MetalStrokeCardInstance {
@@ -1101,6 +1102,9 @@ final class MetalPortraitRenderer {
                    let blink = heroDogLoafBlinkTex {
                     roamTexB = blink
                     roamUniforms.poseCrossfade = blinkAmt
+                    if companions.isEmpty {
+                        roamUniforms.eyeCenters = SIMD4<Float>(684, 469, 805, 466) / 1024
+                    }
                 }
                 telemetry.has3DRoaming = true
                 telemetry.roamingZone = rState.currentZone

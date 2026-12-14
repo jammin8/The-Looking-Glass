@@ -242,6 +242,10 @@ final class WinterHall3DRoamer {
             parsedNodes["chaise_aisle"] = aisle
             parsedNodes["persian_rug"] = rug
         }
+        if scene.width > scene.height, var seat = parsedNodes["daybed"] {
+            seat.x -= 0.15
+            parsedNodes["daybed"] = seat
+        }
         self.nodes = parsedNodes
 
         var adj: [String: [String]] = [:]
