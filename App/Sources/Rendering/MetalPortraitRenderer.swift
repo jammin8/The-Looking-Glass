@@ -1233,7 +1233,7 @@ final class MetalPortraitRenderer {
                     }
                 }
                 if companions.isEmpty, usesLoafBlink, let walk = rState.walkProjection,
-                   let coat = roamingWalk2Tex, let pose = walkingPass?.encode(walk, coat: coat, painted: paintedThunder, command: cmdBuf) {
+                   let coat = roamingWalk2Tex, let pose = walkingPass?.encode(walk, coat: coat, portrait: heroDogLoafTex, painted: paintedThunder, command: cmdBuf) {
                     roamTexA = pose
                     roamTexB = pose
                     roamUniforms.paintedCoat = paintedThunder ? 1 : 0

@@ -1308,13 +1308,15 @@ struct CanineVertex {
     float4 position [[position]];
     float2 uv;
     float3 normal;
+    float3 portrait;
     float material [[flat]];
 };
 
 vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id]],
                                   constant CanineSection *rings [[buffer(0)]],
                                   constant float4x4 &transform [[buffer(1)]],
-                                  constant float4 &frame [[buffer(2)]]) {
+                                  constant float4 &frame [[buffer(2)]],
+                                  constant float4 &face [[buffer(3)]]) {
     CanineSection ring = rings[strip * 2 + (id & 1)];
     float a = float(id >> 1) * 0.3926990817;
     float3 radius = ring.axis.xyz * cos(a) + ring.lateral.xyz * sin(a);
@@ -1325,12 +1327,31 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
     float depth = orthographic ? clip.z : (clip.w - transform[3].w) * 0.44 + 0.5 * clip.w;
     out.position = float4((local * 2.0 - float2(0, 0.6)) * clip.w, depth, clip.w);
     out.uv = float2(ring.axis.w, ring.lateral.w) + cos(a) * ring.mapping.xy;
+    float3 localPoint = ring.center.xyz + radius;
+    float paint = ring.mapping.z;
+    out.portrait = float3(0);
+    if (paint < 0.0) {
+        float3 d = localPoint - face.xyz;
+        float2 forward = float2(cos(face.w),sin(face.w));
+        float depth = (dot(d.xz,forward)-.055)*ring.mapping.w+.055;
+        float side = dot(d.xz,float2(-forward.y,forward.x))*ring.mapping.w;
+        float height = (d.y-.01)*ring.mapping.w+.01;
+        float muzzle = smoothstep(.112,.192,depth);
+        float2 faceUV = float2(.731-side*1.11,.502-height*1.22+.078*muzzle);
+        if (ring.center.w == 2) faceUV = float2(.722-side*1.80,.511-height*1.51);
+        out.portrait = float3(faceUV,-paint);
+    } else if (paint > 0.0) {
+        float x = dot(localPoint.xz,float2(.943,-.333));
+        float y = localPoint.y-ring.mapping.w-.118*localPoint.z;
+        out.portrait = float3(min(.596,.5+x/.82),clamp(.919-y/.82,.482,.893),paint);
+    }
     out.normal = radius;
     out.material = ring.center.w;
     return out;
 }
 
 fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [[texture(0)]],
+                           texture2d<float> portrait [[texture(1)]],
                            constant int &painted [[buffer(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float2 mapped = painted != 0 ? in.uv * float2(1.017, 1.03) - float2(0.009, 0.052) : in.uv;
@@ -1342,6 +1363,10 @@ fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [
     else if (in.material > 2.5) color = float3(0.78, 0.63, 0.43);
     else if (in.material > 1.5) color = painted != 0 ? mix(float3(0.039, 0.021, 0.063), color, 0.36) : mix(float3(0.035, 0.032, 0.031), color, 0.22);
     else if (in.material > 0.5) color = float3(0.008, 0.006, 0.005);
+    if (painted == 2 && in.portrait.z > .001) {
+        float4 detail = portrait.sample(s,in.portrait.xy);
+        color = mix(color,detail.rgb,detail.a*in.portrait.z);
+    }
     float3 n = in.normal * rsqrt(max(0.0000001, dot(in.normal, in.normal)));
     return float4(color * (0.84 + 0.28 * n.y + 0.09 * n.x), 1);
 }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Carried Thunder’s painted facial markings and coat onto the rising mesh. Staggered his paw placement, chest lift, hind-leg push and turn so his weight shifts before he walks.
 - Scheduled idle painted frames against the display clock. Retained immediate presentation during movement after A12 tests showed delays when scheduling both states.
 - Kept painted flowers on the cottage casements from showing through the swallow in the open center.
 - Refined Thunder’s proportions during the cushion transition and preserved detail in sunlit fur. Moved birds clear of the window bars, broke up straight fir silhouettes, added brush texture to the view and gave fountain droplets continuous arcs.

@@ -156,3 +156,32 @@ func cushionHandoffFollowsRise(fps: Int) {
         #expect(dog.restingPortraitWeight == (moving ? 0 : 1))
     }
 }
+
+@Test(arguments: [12, 30, 60])
+func cushionRiseSequencesContact(fps: Int) {
+    var dog = CanineMotion()
+    let dt = 1 / Float(fps)
+    var lastHeading: Float = -0.34
+    var starts = [Int](repeating: -1, count: 4)
+    for tick in 0..<fps {
+        let target = dog.cushionHeading(toward: -1.91)
+        let speed = dog.steer(toward: target, moving: true, seconds: dt)
+        let pose = CaninePose(motion: dog, flight: 0, compression: 0, seconds: Float(tick) * dt)
+        let heading = dog.heading ?? 0
+        #expect(abs(heading - lastHeading) <= 3.91 * dt)
+        lastHeading = heading
+        if dog.restingPortraitWeight > 0 {
+            #expect(abs(heading + 0.34) < 0.001)
+            #expect(abs(pose.hip - 0.106) < 0.001)
+        }
+        for leg in 0..<4 {
+            let paw = pose.unfoldingPaw(hind: leg > 1, near: leg % 2 == 1)
+            if paw.y > 0 && starts[leg] < 0 { starts[leg] = tick }
+            if speed > 0 { #expect(paw == .zero) }
+            #expect(paw.y >= 0 && paw.y <= 0.033)
+        }
+    }
+    #expect(starts[0] >= 0 && starts[1] < starts[2])
+    #expect(starts[2] <= starts[3])
+    if fps >= 30 { #expect(starts[0] < starts[1] && starts[2] < starts[3]) }
+}

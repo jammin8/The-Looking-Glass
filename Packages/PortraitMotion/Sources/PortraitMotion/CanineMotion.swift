@@ -14,6 +14,16 @@ public struct CanineMotion: Sendable {
         1 - Self.ease((rise - 0.08) / 0.29)
     }
 
+    public var cushionTurn: Float {
+        Self.ease((rise - 0.42) / 0.40)
+    }
+
+    public func cushionHeading(toward target: Float) -> Float {
+        let rest: Float = -0.34
+        let delta = atan2(sin(target - rest), cos(target - rest))
+        return rest + delta * cushionTurn
+    }
+
     public mutating func steer(toward target: Float, moving: Bool, seconds: Float) -> Float {
         let dt = min(0.1, max(0, seconds))
         let current = heading ?? target
@@ -55,9 +65,19 @@ public struct CaninePose: Sendable {
     public let drive: Float
     public let rise: Float
 
+    public func unfoldingPaw(hind: Bool, near: Bool) -> SIMD2<Float> {
+        let delay: Float = near ? 0.065 : 0
+        let start: Float = (hind ? 0.39 : 0.22) + delay
+        let duration: Float = hind ? 0.25 : 0.21
+        let phase = CanineMotion.ease((rise - start) / duration)
+        let reach: Float = hind ? 0.073 : 0.089
+        let clearance: Float = hind ? 0.024 : 0.032
+        return SIMD2(reach * (1 - phase), clearance * 4 * phase * (1 - phase))
+    }
+
     public init(motion: CanineMotion, flight: Float, compression: Float, seconds: Float, landing: Float = 0, action: JumpAction? = nil, gaze: Float = 0) {
-        let lift = CanineMotion.ease((motion.rise - 0.27) / 0.73)
-        let press = CanineMotion.ease(motion.rise / 0.74)
+        let lift = CanineMotion.ease((motion.rise - 0.40) / 0.55)
+        let press = CanineMotion.ease((motion.rise - 0.23) / 0.52)
         phase = motion.distance / GroundStride.length * 2 * .pi
         drive = motion.drive
         rise = motion.rise

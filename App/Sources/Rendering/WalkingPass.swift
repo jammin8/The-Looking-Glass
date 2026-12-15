@@ -22,6 +22,7 @@ private struct Section {
 
 private struct CoatMesh {
     var sections = [Section]()
+    var faceFrame = SIMD4<Float>.zero
     private var plants = [GroundPlant](repeating: GroundPlant(), count: 4)
     private var previous: Section?
 
@@ -61,7 +62,7 @@ private struct CoatMesh {
         slice(Point(0.215, chest + 0.057, -sway), 0.092, 0.078, 0.701, 0.551, 0.86)
         slice(Point(0.255, pose.head - 0.022, -sway), 0.076, 0.068, 0.746, 0.514, 0.65)
         slice(Point(0.306, pose.head, -sway), 0, 0, 0.796, 0.484)
-        let resting = walk.onBed ? 1 - CanineMotion.ease((pose.rise - 0.28) / 0.68) : 0
+        let resting = walk.onBed ? 1 - CanineMotion.ease((pose.rise - 0.33) / 0.53) : 0
         if resting > 0 {
             for i in sections.indices {
                 let fullness = 1 - CanineMotion.ease((sections[i].center.x - 0.14) / 0.13)
@@ -69,11 +70,15 @@ private struct CoatMesh {
                 sections[i].center.y += 0.042 * lift
                 sections[i].normal.y *= 1 + 0.39 * lift
                 sections[i].lateral.z *= 1 + 0.28 * lift
+                sections[i].mapping.z = resting * fullness
+                sections[i].mapping.w = (hip - 0.106) + (chest - hip - 0.021) * CanineMotion.ease((sections[i].center.x + 0.21) / 0.36)
             }
         }
         let headStart = sections.count
-        let yaw = -walk.motion.look + sway * 1.8 + resting * 1.27
-        let base = Point(0.235, pose.head + resting * 0.089, -sway)
+        let gazeHold = walk.onBed ? 1 - CanineMotion.ease((pose.rise - 0.34) / 0.46) : 0
+        let yaw = (-walk.motion.look + sway * 1.8) * (1 - gazeHold) + gazeHold * 1.23
+        let headLift = CanineMotion.ease((pose.rise - 0.14) / 0.24)
+        let base = Point(0.235 - 0.021 * resting, pose.head + resting * (0.104 + 0.024 * headLift), -sway)
         func skull(_ x: Float, _ y: Float, _ z: Float = 0) -> Point {
             let reach = x * cos(pose.gaze) - y * sin(pose.gaze)
             let elevation = x * sin(pose.gaze) + y * cos(pose.gaze)
@@ -96,20 +101,23 @@ private struct CoatMesh {
             oval(skull(0.112, 0.035, sign * 0.056), Point(0.012, 0.011, 0.012), 1)
             oval(skull(0.119, 0.039, sign * 0.063), Point(repeating: 0.003), 3)
         }
-        let skullScale = 1.09 + 0.27 * resting
+        let skullScale = 1.16 + 0.24 * resting
+        faceFrame = SIMD4(base, yaw)
         let pivot = SIMD4(skull(0.055,0.01), Float(0))
         let scale = SIMD4<Float>(skullScale,skullScale,skullScale,1)
         for i in headStart..<sections.count {
             sections[i].center = pivot + (sections[i].center - pivot) * scale
             sections[i].normal *= scale
             sections[i].lateral *= scale
+            sections[i].mapping.z = -gazeHold
+            sections[i].mapping.w = 1 / skullScale
         }
         for i in 0...16 {
             let t = Float(i) / 16
             let a = -1.26 - (4.9 - pose.balance * 1.18) * t
             let radius = 0.11 - 0.049 * t
             let wag = 0.065 * sin(pose.phase - t * 1.3) * pose.drive
-            let curl = 1 - 0.54 * (1 - pose.rise)
+            let curl = 0.24 + 0.76 * CanineMotion.ease((pose.rise - 0.35) / 0.58)
             let tilt = pose.balance * (0.48 + 0.23 * t)
             let dx = (cos(a) * radius - 0.034) * curl
             let dy = (0.105 + sin(a) * radius) * curl
@@ -133,13 +141,14 @@ private struct CoatMesh {
         let anchor = Point(x + (Float(limb.root.z) - 0.5 - x) * pose.drive,
                            hind ? pose.hip : pose.shoulder, side + (hind ? sway : -sway))
         let step = (Float(limb.paw.z) - 0.5 - x) * pose.drive
-        let folded = (1 - pose.rise) * (hind ? 0.068 : 0.155)
+        let unfold = walk.onBed ? pose.unfoldingPaw(hind: hind, near: side > 0)
+            : SIMD2<Float>((1 - pose.rise) * (hind ? 0.068 : 0.155), 0)
         let lead = (side > 0 ? 1 : -1) * min(0.016, (hind ? pose.rearLift : pose.foreLift) * 0.21)
         let lift = (Float(limb.paw.y) - 0.081) * pose.drive + (hind ? pose.rearLift : pose.foreLift) + lead
-        let local = SIMD2(x + step + folded - lead + (hind ? pose.rearReach : pose.reach), side)
+        let local = SIMD2(x + step + unfold.x - lead + (hind ? pose.rearReach : pose.reach), side)
         let toe = plants[index].position(local: local, origin: walk.origin, heading: walk.motion.heading ?? 0,
                                          contact: limb.planted, swing: Float(limb.swing), weight: pose.drive)
-        let paw = Point(toe.x, 0.015 + lift, toe.y)
+        let paw = Point(toe.x, 0.015 + lift + unfold.y, toe.y)
         let flex = Float(limb.roll) * pose.drive
         let offset: Float = hind ? -0.048 : -0.025
         let trailing = CanineMotion.ease(-pose.rearReach / 0.14)
@@ -203,7 +212,7 @@ final class WalkingPass {
 
     func contains(_ texture: any MTLTexture) -> Bool { texture === target }
 
-    func encode(_ walk: WalkProjection, coat: any MTLTexture, painted: Bool, command: any MTLCommandBuffer) -> (any MTLTexture)? {
+    func encode(_ walk: WalkProjection, coat: any MTLTexture, portrait: (any MTLTexture)?, painted: Bool, command: any MTLCommandBuffer) -> (any MTLTexture)? {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .clear
@@ -218,7 +227,10 @@ final class WalkingPass {
         encoder.setRenderPipelineState(pipeline)
         encoder.setDepthStencilState(depthState)
         encoder.setFragmentTexture(coat, index: 0)
-        var paintedCoat: Int32 = painted ? 1 : 0
+        encoder.setFragmentTexture(portrait ?? coat, index: 1)
+        var face = mesh.faceFrame
+        encoder.setVertexBytes(&face, length: MemoryLayout<SIMD4<Float>>.stride, index: 3)
+        var paintedCoat: Int32 = painted ? (portrait == nil ? 1 : 2) : 0
         encoder.setFragmentBytes(&paintedCoat, length: MemoryLayout<Int32>.stride, index: 0)
         var transform = walk.transform
         var framing = walk.framing
