@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Scheduled painted frames against the display clock after A12 testing showed uneven idle presentation despite complete frame delivery. The scene retains its native resolution and frame rates.
+- Scheduled idle painted frames against the display clock. Retained immediate presentation during movement after A12 tests showed delays when scheduling both states.
 - Kept painted flowers on the cottage casements from showing through the swallow in the open center.
 - Refined Thunder’s proportions during the cushion transition and preserved detail in sunlit fur. Moved birds clear of the window bars, broke up straight fir silhouettes, added brush texture to the view and gave fountain droplets continuous arcs.
 - Blended Thunder’s resting portrait into the moving dog as his chest rises and reversed that transition on settling. Kept the cushion anchor fixed while the two poses exchange coverage.

@@ -1535,7 +1535,7 @@ final class MetalPortraitRenderer {
                                size: roamUniforms.spriteSizeUV, walking: walkingPass?.contains(roamTexA) == true)
             #endif
             trackCompletion(cmdBuf, drawable: drawable)
-            if oilGroundTex != nil && displayTimestamp > 0 {
+            if oilGroundTex != nil && snapshot.targetFPS <= 12 && displayTimestamp > 0 {
                 let presentationTime = displayTimestamp + 2.5 / 60.0
                 cmdBuf.present(drawable, atTime: presentationTime)
             } else {
