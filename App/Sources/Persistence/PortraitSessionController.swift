@@ -45,6 +45,8 @@ final class PortraitSessionController {
     private var displaySlew: AmbientDisplaySlewState?
     private var lastDisplaySlewUptime: TimeInterval = 0
     private var lastAppliedBrightness: CGFloat = -1
+    private var deviceNightWindow = false
+    private var nextDeviceClockUpdate: TimeInterval = 0
 
     private(set) var displayWhitePoint = SIMD3<Float>(1, 1, 1)
 
@@ -52,6 +54,7 @@ final class PortraitSessionController {
     var selectedRoomStyle: RoomStyleID {
         didSet {
             UserDefaults.standard.set(selectedRoomStyle.rawValue, forKey: Self.roomStyleKey)
+            engine.updateRoomGraph(RoomDefinition.room(for: selectedRoomStyle).graph)
         }
     }
     var orientationMode: FrameOrientationMode {
@@ -99,7 +102,12 @@ final class PortraitSessionController {
     init() {
         let defaults = UserDefaults.standard
         let savedStyle = defaults.string(forKey: Self.roomStyleKey).flatMap(RoomStyleID.init(rawValue:))
+        #if DEBUG
+        let testRoom = ProcessInfo.processInfo.environment["LG_TEST_ROOM"].flatMap(RoomStyleID.init(rawValue:))
+        self.selectedRoomStyle = testRoom ?? savedStyle ?? .candlelitWinterHall
+        #else
         self.selectedRoomStyle = savedStyle ?? .candlelitWinterHall
+        #endif
         let savedOrient = defaults.string(forKey: Self.orientationModeKey).flatMap(FrameOrientationMode.init(rawValue:))
         #if DEBUG
         let testOrientation = ProcessInfo.processInfo.environment["LG_TEST_ORIENTATION"].flatMap(FrameOrientationMode.init(rawValue:))
@@ -161,6 +169,8 @@ final class PortraitSessionController {
             break
         }
 
+        newEngine.setLiveWeather(weatherService.weatherOverride)
+        newEngine.updateRoomGraph(RoomDefinition.room(for: selectedRoomStyle).graph)
         self.engine = newEngine
 
         self.sensors.onObservation = { [weak self] obs in
@@ -177,8 +187,10 @@ final class PortraitSessionController {
             }
         }
 
-        self.weatherService.onLocationUpdated = { [weak self] updatedLocation in
-            self?.engine.updateLocation(updatedLocation)
+        self.weatherService.onWeatherUpdated = { [weak self] location, snapshot in
+            guard let self else { return }
+            self.engine.updateLocation(location)
+            self.engine.setLiveWeather(snapshot)
         }
     }
 
@@ -187,17 +199,11 @@ final class PortraitSessionController {
         if savedPreLaunchBrightness == nil, let screen {
             savedPreLaunchBrightness = screen.brightness
         }
-        weatherService.refreshTimeZoneOffset()
+        nextDeviceClockUpdate = 0
         sensors.updateDeviceMetrics(screen: screen)
         sensors.setTier(savedSensorTier)
         saveCheckpoint()
-        refreshLiveWeatherAsync()
-    }
-
-    func updateLocation(_ loc: CoarseLocation) {
-        engine.setLiveWeather(nil)
-        engine.updateLocation(loc)
-        refreshLiveWeatherAsync()
+        weatherService.refreshIfDue()
     }
 
     func setSensorTier(_ tier: SensorPrivacyTier) {
@@ -251,11 +257,11 @@ final class PortraitSessionController {
         if sensors.telemetry.activeTier != savedSensorTier || savedSensorTier == .tier2Microphone {
             sensors.setTier(savedSensorTier)
         }
-        weatherService.refreshTimeZoneOffset()
+        nextDeviceClockUpdate = 0
         let now = realWallClock()
         engine.reconcileAfterResume(wallClock: now, monotonicSeconds: monotonicSecondsNow())
         sensors.updateDeviceMetrics(screen: screen)
-        refreshLiveWeatherAsync()
+        weatherService.refreshIfDue()
     }
 
     func handleTouchTap(normalizedX: Double) {
@@ -276,6 +282,14 @@ final class PortraitSessionController {
 
     func stepIfNeeded(screen: UIScreen?, visibleMotion: Bool?) -> RenderSnapshot {
         let uptime = ProcessInfo.processInfo.systemUptime
+        if uptime >= nextDeviceClockUpdate {
+            nextDeviceClockUpdate = uptime + 30
+            let now = Date()
+            let offset = Int64(TimeZone.current.secondsFromGMT(for: now))
+            let date = CivilDate(timestamp: realWallClock(), utcOffsetSeconds: offset)
+            deviceNightWindow = NightDimSchedule.defaultOvernight.isInNightWindow(minutesFromMidnight: date.secondsOfDay / 60)
+            weatherService.refreshTimeZoneOffset()
+        }
         if uptime - lastTickUptime >= 0.5 {
             lastTickUptime = uptime
             engine.advance(wallClock: realWallClock(), monotonicSeconds: monotonicSecondsNow())
@@ -298,7 +312,7 @@ final class PortraitSessionController {
 
         if uptime - lastSaveUptime >= 120.0 {
             saveCheckpoint()
-            refreshLiveWeatherAsync()
+            weatherService.refreshIfDue()
         }
 
         let thermal = currentThermalLevel()
@@ -319,14 +333,17 @@ final class PortraitSessionController {
         }
         if nightDimEnabled, let screen {
             let realLighting = liveAudioSnapshot?.lighting ?? snap.lighting
+            let displayTarget = realLighting.isNightDimWindow && !deviceNightWindow
+                ? NightDimSchedule.defaultOvernight.dayBrightnessTarget * (0.45 + 0.55 * realLighting.exteriorSky)
+                : realLighting.displayBrightness
             if savedPreLaunchBrightness == nil {
                 savedPreLaunchBrightness = screen.brightness
             }
             let ambientEV = sensor.ambientEV(at: uptime)
             let target = AmbientDisplaySlewState.targetDisplayState(
                 ambientEV: ambientEV,
-                almanacTargetBrightness: realLighting.displayBrightness,
-                isNightDimWindow: realLighting.isNightDimWindow
+                almanacTargetBrightness: displayTarget,
+                isNightDimWindow: deviceNightWindow
             )
             var slew = displaySlew ?? AmbientDisplaySlewState(
                 initialBrightness: target.brightness,
@@ -336,8 +353,8 @@ final class PortraitSessionController {
             slew.step(
                 dtSeconds: dt,
                 ambientEV: ambientEV,
-                almanacTargetBrightness: realLighting.displayBrightness,
-                isNightDimWindow: realLighting.isNightDimWindow
+                almanacTargetBrightness: displayTarget,
+                isNightDimWindow: deviceNightWindow
             )
             displaySlew = slew
             lastDisplaySlewUptime = uptime
@@ -405,15 +422,6 @@ final class PortraitSessionController {
         engine.updateLocation(weatherService.lastKnownLocation)
         engine.updateRoomGraph(RoomDefinition.room(for: selectedRoomStyle).graph)
         engine.setMaxSensorTier(sensors.telemetry.activeTier)
-    }
-
-    private func refreshLiveWeatherAsync() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if let live = await self.weatherService.fetchWeatherIfDue() {
-                self.engine.setLiveWeather(live)
-            }
-        }
     }
 
     private func realWallClock() -> PortraitTimestamp {

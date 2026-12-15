@@ -168,6 +168,7 @@ final class MetalPortraitRenderer {
     private let dogCardPipeline: any MTLRenderPipelineState
     private let compositePipeline: any MTLRenderPipelineState
 
+    private var oilGroundTex: (any MTLTexture)?
     private var oilPlateDayTex: (any MTLTexture)?
     private var oilPlateDuskTex: (any MTLTexture)?
     private var oilPlateNightTex: (any MTLTexture)?
@@ -356,7 +357,14 @@ final class MetalPortraitRenderer {
     private var loadedOrientationIsPortrait: Bool? = nil
     var roomStyle: RoomStyleID = .candlelitWinterHall {
         didSet {
-            if roomStyle != oldValue { loadedOrientationIsPortrait = nil }
+            if roomStyle != oldValue {
+                loadedOrientationIsPortrait = nil
+                roamer3D = nil
+                guestRoamer = nil
+                guestReturning = false
+                queuedTap = nil
+                queuedNext = false
+            }
         }
     }
 
@@ -535,6 +543,7 @@ final class MetalPortraitRenderer {
         }
 
         let hasOilOrient = Self.bundledImageURL("plate_dusk", subdirectory: orientSubdir) != nil
+            || Self.bundledImageURL("oil_ground", subdirectory: orientSubdir) != nil
         let hasOilBase = Self.bundledImageURL("plate_dusk", subdirectory: baseFolder) != nil
         let hasOilFallbackLandscape = Self.bundledImageURL("plate_dusk", subdirectory: "\(baseFolder)/landscape") != nil
         if hasOilOrient || hasOilBase || hasOilFallbackLandscape {
@@ -546,22 +555,23 @@ final class MetalPortraitRenderer {
                 loadBundledStraightRGBA(name, subdirectory: oilDir)
             }
 
+            oilGroundTex = heroDogLoafTex != nil && roamingWalk1Tex != nil ? loadOilRGB("oil_ground") : nil
             lgSkyTex = loadOilRGB("lg_sky")
             lgKeyTex = loadOilRGB("lg_key")
             lgHearthTex = loadOilRGB("lg_hearth")
             lgCandlesTex = loadOilRGB("lg_candles")
             lgYuleTex = loadOilRGB("lg_yule")
-            oilPlateDayTex = hasLightGroups ? nil : loadOilRGB("plate_day")
-            oilPlateDuskTex = hasLightGroups ? nil : loadOilRGB("plate_dusk")
-            oilPlateNightTex = hasLightGroups ? nil : loadOilRGB("plate_night")
-            oilPlateHearthDuskTex = hasLightGroups ? nil : loadOilRGB("plate_dusk_hearth")
+            oilPlateDayTex = oilGroundTex != nil || hasLightGroups ? nil : loadOilRGB("plate_day")
+            oilPlateDuskTex = oilGroundTex != nil || hasLightGroups ? nil : loadOilRGB("plate_dusk")
+            oilPlateNightTex = oilGroundTex != nil || hasLightGroups ? nil : loadOilRGB("plate_night")
+            oilPlateHearthDuskTex = oilGroundTex != nil || hasLightGroups ? nil : loadOilRGB("plate_dusk_hearth")
             hasHearthPlate = hasLightGroups ? Self.bundledImageURL("plate_dusk_hearth", subdirectory: oilDir) != nil : oilPlateHearthDuskTex != nil
-            oilPlateSummerDuskTex = hasLightGroups ? nil : loadOilRGB("plate_dusk_summer")
-            let separateDog = style == .candlelitWinterHall && (paintedThunder || !companions.isEmpty)
+            oilPlateSummerDuskTex = oilGroundTex != nil || hasLightGroups ? nil : loadOilRGB("plate_dusk_summer")
+            let separateDog = oilGroundTex != nil || (style == .candlelitWinterHall && (paintedThunder || !companions.isEmpty))
             oilDogAwakePatchTex = separateDog ? nil : loadOilStraightRGBA("dog_chair_patch")
             oilDogBlinkPatchTex = separateDog ? nil : loadOilStraightRGBA("dog_chair_blink_patch") ?? loadOilStraightRGBA("dog_blink_patch")
             oilDogAsleepPatchTex = separateDog ? nil : loadOilStraightRGBA("dog_asleep_patch")
-            seasonWinterOverlayTex = loadOilStraightRGBA("season_winter_yule_tree_overlay")
+            seasonWinterOverlayTex = oilGroundTex != nil ? nil : loadOilStraightRGBA("season_winter_yule_tree_overlay")
 
             func loadSharedRGB(_ name: String) -> (any MTLTexture)? {
                 for sub in [oilDir, baseFolder] {
@@ -636,11 +646,25 @@ final class MetalPortraitRenderer {
                 }
             }
 
-            usingOilPaintingMode = hasLightGroups || oilPlateDuskTex != nil
+            if oilGroundTex != nil {
+                switch style {
+                case .enchantedStoneHearth:
+                    oilWindowRect = isPortrait ? SIMD4(0.837, 0.696, 0.128, 0.216) : SIMD4(0.873, 0.75, 0.096, 0.225)
+                    oilFireboxRect = isPortrait ? SIMD4(0.109, 0.365, 0.101, 0.085) : SIMD4(0.165, 0.385, 0.074, 0.106)
+                case .botanicalConservatory:
+                    oilWindowRect = isPortrait ? SIMD4(0.536, 0.55, 0.102, 0.136) : SIMD4(0.567, 0.735, 0.085, 0.18)
+                case .sunlitStorybookCottage:
+                    oilWindowRect = isPortrait ? SIMD4(0.240, 0.74, 0.203, 0.205) : SIMD4(0.174, 0.714, 0.142, 0.222)
+                case .candlelitWinterHall:
+                    oilWindowRect = isPortrait ? SIMD4(0.161, 0.551, 0.081, 0.165) : SIMD4(0.269, 0.62, 0.065, 0.245)
+                }
+            }
+            usingOilPaintingMode = oilGroundTex != nil || hasLightGroups || oilPlateDuskTex != nil
             if usingOilPaintingMode {
                 let guestState = guestRoamer?.exportNavigationState()
                 guestRoamer = nil
-                let preservedNavState = (style == .candlelitWinterHall) ? roamer3D?.exportNavigationState() : nil
+                let preservedNavState = roamer3D?.exportNavigationState()
+                hasSpatialLightProbes = false
                 sceneDepth16Tex = nil
                 sceneBaseDepth16Tex = nil
                 sceneWinterDepth16Tex = nil
@@ -694,6 +718,9 @@ final class MetalPortraitRenderer {
                     }
                     print("[LookingGlass] Loaded 1:1 3D roaming scene '\(oilDir)': depth=\(primaryDepthTex.width)x\(primaryDepthTex.height) baseDepth=\(sceneBaseDepth16Tex != nil) floorMask=\(sceneFloorMaskTex != nil) glassMask=\(maskGlassOakVaultTex != nil) probes=\(hasSpatialLightProbes) emitters=\(atmosphere.gpuEmitters.count) nodes=\(meta.walkableNavMesh.nodes.count)")
                 }
+                if oilGroundTex != nil, let meta = Room3DSceneMetadata.painted(style: style, portrait: isPortrait) {
+                    roamer3D = WinterHall3DRoamer(scene: meta, hasDaybedPatch: false, restoring: preservedNavState)
+                }
                 telemetry.has3DRoaming = (roamer3D != nil)
                 if roamer3D == nil {
                     telemetry.roamingZone = "static"
@@ -717,6 +744,7 @@ final class MetalPortraitRenderer {
         milkyWayEquirectTex = nil
         fireFlipbookTex = nil
         fireLuminanceCurve = []
+        oilGroundTex = nil
         oilPlateDayTex = nil; oilPlateDuskTex = nil; oilPlateNightTex = nil
         oilPlateHearthDuskTex = nil; oilPlateSummerDuskTex = nil
         oilDogAwakePatchTex = nil; oilDogBlinkPatchTex = nil; oilDogAsleepPatchTex = nil
@@ -797,16 +825,19 @@ final class MetalPortraitRenderer {
         paintedThunder = false
         usesLoafBlink = thunderBundled
         if thunderBundled {
-            if let rest = loadSprite(["thunder_oil_rest"]),
-               let blink = loadSprite(["thunder_oil_blink"]),
-               let coat = loadSprite(["thunder_oil_coat"]),
-               rest.width == rest.height, rest.width == blink.width, rest.height == blink.height,
-               coat.width == coat.height {
+            for finish in ["impasto", "oil"] {
+                guard let rest = loadSprite(["thunder_\(finish)_rest"]),
+                      let blink = loadSprite(["thunder_\(finish)_blink"]),
+                      let coat = loadSprite(["thunder_\(finish)_coat"]),
+                      rest.width == rest.height, rest.width == blink.width, rest.height == blink.height,
+                      coat.width == coat.height else { continue }
                 paintedThunder = true
                 heroDogLoafTex = rest
                 heroDogLoafBlinkTex = blink
                 roamingWalk2Tex = coat
-            } else {
+                break
+            }
+            if !paintedThunder {
                 heroDogLoafTex = loadSprite(["thunder_rest_loaf"])
                 heroDogLoafBlinkTex = loadSprite(["thunder_rest_loaf_blink"])
                 roamingWalk2Tex = loadSprite(["thunder_walk_right_02"])
@@ -835,7 +866,7 @@ final class MetalPortraitRenderer {
     }
 
     func welcomeViewer() {
-        guard roomStyle == .candlelitWinterHall else { return }
+        guard roomStyle == .candlelitWinterHall else { return triggerNextRoamZone() }
         queuedTap = SIMD2<Float>(0.38, 0.23)
         queuedNext = false
     }
@@ -900,7 +931,9 @@ final class MetalPortraitRenderer {
 
         let wKindInt: Int32 = switch snapshot.weather.kind {
         case .clear: 0
-        case .partlyCloudy, .overcast, .windy: 1
+        case .partlyCloudy: 1
+        case .overcast: 5
+        case .windy: 6
         case .drizzle, .rain: 2
         case .snow: 3
         case .mist: 4
@@ -1027,7 +1060,7 @@ final class MetalPortraitRenderer {
         )
 
         if usingOilPaintingMode {
-            let defaultDuskTex = oilPlateDuskTex ?? fallback
+            let defaultDuskTex = oilGroundTex ?? oilPlateDuskTex ?? fallback
             let resolvedSeason = seasonMode.resolvedSeason(at: snapshot.timestamp, utcOffsetSeconds: utcOffset, northernHemisphere: simLocation.latitudeDegrees >= 0)
             let showYuleTree = seasonMode.isYuleTreeVisible(month: localSimDate.month, day: localSimDate.day)
             telemetry.activeSeason = resolvedSeason
@@ -1086,7 +1119,7 @@ final class MetalPortraitRenderer {
             var projectedBreathUV: SIMD2<Float>? = nil
 
             var chaiseCushionUV = SIMD2<Float>(0.68, 0.24)
-            if let roamer = roamer3D, let depthTex = activeDepthTex, roamingWalk1Tex != nil {
+            if let roamer = roamer3D, roamingWalk1Tex != nil {
                 let rState = roamer.update(
                     elapsedSeconds: elapsedSeconds,
                     behavior: dog,
@@ -1194,7 +1227,6 @@ final class MetalPortraitRenderer {
                 }
                 telemetry.has3DRoaming = true
                 telemetry.roamingZone = rState.currentZone
-                _ = depthTex
             } else {
                 telemetry.has3DRoaming = false
                 telemetry.roamingZone = "static"
@@ -1334,7 +1366,7 @@ final class MetalPortraitRenderer {
                     fireFlipbookExposure,
                     0.0036
                 ),
-                displayWhitePoint: SIMD4<Float>(displayWhitePoint, 0.0)
+                displayWhitePoint: SIMD4<Float>(displayWhitePoint, oilGroundTex == nil ? 0 : 1)
             )
 
             let finalPass = MTLRenderPassDescriptor()

@@ -1,246 +1,263 @@
 import CoreLocation
 import Foundation
 import PortraitCore
-#if canImport(UIKit)
-import UIKit
-#endif
 
 @MainActor
 final class LocalWeatherService: NSObject {
-    private let locationManager = CLLocationManager()
+    private static let preferencesKey = "lg_weather_selection_v1"
+    private static let legacyKeys = ["lg_coarse_lat", "lg_coarse_lon", "lg_has_coarse_loc"]
+    private let client = URLSession(configuration: .ephemeral)
+    private var selection: WeatherSelection
+    private var locationManager: CLLocationManager?
     private var locationContinuation: CheckedContinuation<CoarseLocation?, Never>?
+    private var locationTimeout: Task<Void, Never>?
+    private var locationRequestID: UUID?
     private var nextFetchUptime: TimeInterval = 0
-    private var locationRevision: UInt64 = 0
-
+    private var forecastTask: Task<Void, Never>?
+    private var forecastRevision: UInt64 = 0
+    private var currentForecast: LiveWeatherSnapshot?
     private(set) var lastKnownLocation: CoarseLocation
-    private(set) var lastStatusSummary: String = "Offline Almanac"
-    var onLocationUpdated: ((CoarseLocation) -> Void)?
+    private(set) var lastStatusSummary = "" {
+        didSet {
+            if lastStatusSummary != oldValue { onStatusChanged?(lastStatusSummary) }
+        }
+    }
+    var onStatusChanged: ((String) -> Void)?
+    var onWeatherUpdated: ((CoarseLocation, LiveWeatherSnapshot?) -> Void)?
 
-    nonisolated(unsafe) private var tzObserver: NSObjectProtocol?
-    nonisolated(unsafe) private var significantTimeObserver: NSObjectProtocol?
-
-    private static let latKey = "lg_coarse_lat"
-    private static let lonKey = "lg_coarse_lon"
-    private static let hasLocKey = "lg_has_coarse_loc"
+    var source: WeatherSource { selection.source }
+    var manualCondition: WeatherKind { selection.manualCondition }
+    var selectedPlace: WeatherPlace? { selection.selectedPlace }
+    var hasSavedLocation: Bool { selectedPlace != nil || hasSavedDeviceLocation }
+    var hasSavedDeviceLocation: Bool { selection.devicePlace != nil }
+    var weatherOverride: LiveWeatherSnapshot? {
+        source == .manual ? .manual(manualCondition) : currentForecast
+    }
 
     override init() {
         let defaults = UserDefaults.standard
-        let tz = Int64(TimeZone.current.secondsFromGMT())
-        if defaults.bool(forKey: Self.hasLocKey) {
-            self.lastKnownLocation = CoarseLocation(
-                latitudeDegrees: defaults.double(forKey: Self.latKey),
-                longitudeDegrees: defaults.double(forKey: Self.lonKey),
-                utcOffsetSeconds: tz
-            )
-        } else {
-            self.lastKnownLocation = CoarseLocation(
-                latitudeDegrees: CoarseLocation.fictionalStorybookDefault.latitudeDegrees,
-                longitudeDegrees: CoarseLocation.fictionalStorybookDefault.longitudeDegrees,
-                utcOffsetSeconds: tz
-            )
+        let preferences = defaults.data(forKey: Self.preferencesKey).flatMap {
+            try? JSONDecoder().decode(WeatherSelection.self, from: $0)
         }
+        var restored = preferences ?? WeatherSelection()
+        if preferences == nil, defaults.bool(forKey: Self.legacyKeys[2]),
+           let device = Self.devicePlace(latitude: defaults.double(forKey: Self.legacyKeys[0]),
+                                         longitude: defaults.double(forKey: Self.legacyKeys[1])) {
+            restored.useDevice(device)
+        }
+        self.selection = restored
+        self.lastKnownLocation = restored.location(at: Date(), deviceZone: .current)
         super.init()
-        locationManager.delegate = self
-        locationManager.desiredAccuracy = kCLLocationAccuracyReduced
-        subscribeToTimeZoneChanges()
+        persist()
+        lastStatusSummary = sourceDescription
     }
 
-    deinit {
-        if let tzObserver { NotificationCenter.default.removeObserver(tzObserver) }
-        if let significantTimeObserver { NotificationCenter.default.removeObserver(significantTimeObserver) }
+    private static func devicePlace(latitude: Double, longitude: Double) -> WeatherPlace? {
+        WeatherPlace(id: 0, label: "Approximate location", latitude: latitude,
+                     longitude: longitude, timeZoneID: TimeZone.current.identifier)
     }
 
-    @discardableResult
-    func refreshTimeZoneOffset() -> Bool {
-        let liveOffset = Int64(TimeZone.current.secondsFromGMT())
-        guard liveOffset != lastKnownLocation.utcOffsetSeconds else { return false }
-        let updated = CoarseLocation(
-            latitudeDegrees: lastKnownLocation.latitudeDegrees,
-            longitudeDegrees: lastKnownLocation.longitudeDegrees,
-            utcOffsetSeconds: liveOffset
-        )
-        self.lastKnownLocation = updated
-        onLocationUpdated?(updated)
-        return true
-    }
-
-    private func subscribeToTimeZoneChanges() {
-        tzObserver = NotificationCenter.default.addObserver(
-            forName: .NSSystemTimeZoneDidChange,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.refreshTimeZoneOffset()
-            }
+    private var sourceDescription: String {
+        switch source {
+        case .almanac: "Offline almanac"
+        case .manual: "Chosen weather · Offline"
+        case .device, .place: "Waiting for weather"
         }
-        #if canImport(UIKit)
-        significantTimeObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.significantTimeChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.refreshTimeZoneOffset()
-            }
-        }
-        #endif
     }
 
-    func setManualCity(latitude: Double, longitude: Double, label: String) {
-        locationContinuation?.resume(returning: nil)
-        locationContinuation = nil
-        let roundedLat = (latitude * 10.0).rounded() / 10.0
-        let roundedLon = (longitude * 10.0).rounded() / 10.0
-        let tz = Int64(TimeZone.current.secondsFromGMT())
-        let loc = CoarseLocation(latitudeDegrees: roundedLat, longitudeDegrees: roundedLon, utcOffsetSeconds: tz)
-        save(location: loc)
-        lastStatusSummary = "Region: \(label)"
+    private func persist() {
+        guard let data = try? JSONEncoder().encode(selection) else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(data, forKey: Self.preferencesKey)
+        for key in Self.legacyKeys { defaults.removeObject(forKey: key) }
+    }
+
+    func useAlmanac() {
+        selection.useAlmanac()
+        applySelection()
+    }
+
+    func useManual(_ kind: WeatherKind) {
+        selection.useManual(kind)
+        applySelection()
+    }
+
+    func usePlace(_ place: WeatherPlace) {
+        selection.usePlace(place)
+        applySelection()
+    }
+
+    func useSavedDeviceLocation() {
+        guard let device = selection.devicePlace else { return }
+        selection.useDevice(device)
+        applySelection()
+    }
+
+    func forgetLocation() {
+        selection = WeatherSelection()
+        applySelection()
+    }
+
+    private func applySelection() {
+        finishLocation(nil)
+        forecastRevision &+= 1
+        forecastTask?.cancel()
+        forecastTask = nil
+        currentForecast = nil
+        nextFetchUptime = 0
+        lastStatusSummary = sourceDescription
+        persist()
+        lastKnownLocation = selection.location(at: Date(), deviceZone: .current)
+        onWeatherUpdated?(lastKnownLocation, weatherOverride)
+        refreshIfDue()
+    }
+
+    func refreshTimeZoneOffset() {
+        let updated = selection.location(at: Date(), deviceZone: .current)
+        guard updated != lastKnownLocation else { return }
+        lastKnownLocation = updated
+        onWeatherUpdated?(updated, weatherOverride)
+    }
+
+    func searchPlaces(_ query: String) async throws -> [WeatherPlace] {
+        let language = Locale.current.language.languageCode?.identifier ?? "en"
+        guard let url = WeatherPlace.searchURL(for: query, language: language) else { return [] }
+        let data = try await fetch(url)
+        try Task.checkCancellation()
+        return try WeatherPlace.searchResults(data)
+    }
+
+    private func fetch(_ url: URL) async throws -> Data {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        request.allowsCellularAccess = false
+        request.httpShouldHandleCookies = false
+        let (data, response) = try await client.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              data.count < 256_000 else { throw URLError(.badServerResponse) }
+        return data
+    }
+
+    func refreshNow() async {
+        nextFetchUptime = 0
+        refreshIfDue()
+        await forecastTask?.value
+    }
+
+    func refreshIfDue() {
+        refreshTimeZoneOffset()
+        guard let url = selection.activePlace?.forecastURL, forecastTask == nil,
+              ProcessInfo.processInfo.systemUptime >= nextFetchUptime else { return }
+        let revision = forecastRevision
+        lastStatusSummary = "Updating weather…"
+        forecastTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if revision == forecastRevision { forecastTask = nil }
+            }
+            do {
+                let data = try await fetch(url)
+                guard revision == forecastRevision, !Task.isCancelled else { return }
+                let now = PortraitTimestamp(unixSeconds: Int64(Date().timeIntervalSince1970))
+                let forecast = try LiveWeatherSnapshot.fromOpenMeteo(data, fetchedAt: now)
+                currentForecast = forecast
+                nextFetchUptime = ProcessInfo.processInfo.systemUptime + 2700
+                let condition = forecast.condition == .partlyCloudy ? "partly cloudy" : forecast.condition.rawValue
+                lastStatusSummary = "Live · \(condition.capitalized)"
+            } catch {
+                guard revision == forecastRevision, !Task.isCancelled else { return }
+                nextFetchUptime = ProcessInfo.processInfo.systemUptime + 600
+                let now = PortraitTimestamp(unixSeconds: Int64(Date().timeIntervalSince1970))
+                if currentForecast?.isFresh(at: now) == true {
+                    lastStatusSummary = "Offline · Last known weather"
+                } else {
+                    currentForecast = nil
+                    lastStatusSummary = "Offline · Using almanac"
+                }
+            }
+            onWeatherUpdated?(lastKnownLocation, weatherOverride)
+        }
     }
 
     func requestOneTimeApproximateLocation() async -> CoarseLocation? {
-        let status = locationManager.authorizationStatus
-        switch status {
-        case .denied, .restricted:
-            lastStatusSummary = "Location declined (using offline Almanac)"
-            return nil
-        case .notDetermined:
-            locationManager.requestWhenInUseAuthorization()
-        case .authorizedWhenInUse, .authorizedAlways:
-            break
-        @unknown default:
-            return nil
-        }
-
-        return await withCheckedContinuation { continuation in
-            if let existing = self.locationContinuation {
-                existing.resume(returning: nil)
+        finishLocation(nil)
+        let requestID = UUID()
+        locationRequestID = requestID
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                locationContinuation = continuation
+                let manager = CLLocationManager()
+                locationManager = manager
+                manager.desiredAccuracy = kCLLocationAccuracyReduced
+                manager.delegate = self
+                locationTimeout = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(45))
+                    guard !Task.isCancelled, let self, self.locationRequestID == requestID else { return }
+                    self.lastStatusSummary = "Location timed out. Try again."
+                    self.finishLocation(nil)
+                }
+                if manager.authorizationStatus == .notDetermined {
+                    manager.requestWhenInUseAuthorization()
+                }
             }
-            self.locationContinuation = continuation
-            if status == .authorizedWhenInUse || status == .authorizedAlways {
-                self.locationManager.requestLocation()
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, self.locationRequestID == requestID else { return }
+                self.finishLocation(nil)
             }
         }
     }
 
-    func fetchWeatherIfDue() async -> LiveWeatherSnapshot? {
-        guard UserDefaults.standard.bool(forKey: Self.hasLocKey) else { return nil }
-        let uptime = ProcessInfo.processInfo.systemUptime
-        guard uptime >= nextFetchUptime else { return nil }
-        nextFetchUptime = uptime + 600
-        let revision = locationRevision
-
-        let lat = String(format: "%.1f", lastKnownLocation.latitudeDegrees)
-        let lon = String(format: "%.1f", lastKnownLocation.longitudeDegrees)
-        guard let url = URL(string: "https://api.open-meteo.com/v1/forecast?latitude=\(lat)&longitude=\(lon)&current=weather_code,cloud_cover,wind_speed_10m,temperature_2m") else {
-            return nil
-        }
-
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 8
-        request.allowsCellularAccess = false
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard revision == locationRevision else { return nil }
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                lastStatusSummary = "Weather offline (Almanac fallback)"
-                return nil
-            }
-            let decoded = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
-            let code = decoded.current.weather_code
-            let wind = decoded.current.wind_speed_10m
-            let (kind, intensity) = Self.mapWMOCode(code, windKmh: wind)
-            nextFetchUptime = ProcessInfo.processInfo.systemUptime + 2700
-            lastStatusSummary = "Live Wi-Fi weather: \(kind.rawValue)"
-            return LiveWeatherSnapshot(
-                condition: kind,
-                intensity: intensity,
-                fetchedAt: PortraitTimestamp(unixSeconds: Int64(Date().timeIntervalSince1970)),
-                ttlSeconds: 10_800,
-                temperatureCelsius: decoded.current.temperature_2m
-            )
-        } catch {
-            guard revision == locationRevision else { return nil }
-            lastStatusSummary = "Offline Almanac active"
-            return nil
-        }
-    }
-
-    private func save(location: CoarseLocation) {
-        locationRevision &+= 1
-        nextFetchUptime = 0
-        self.lastKnownLocation = location
-        let defaults = UserDefaults.standard
-        defaults.set(location.latitudeDegrees, forKey: Self.latKey)
-        defaults.set(location.longitudeDegrees, forKey: Self.lonKey)
-        defaults.set(true, forKey: Self.hasLocKey)
-    }
-
-    private static func mapWMOCode(_ code: Int, windKmh: Double) -> (WeatherKind, Double) {
-        switch code {
-        case 0: return windKmh > 32 ? (.windy, 0.7) : (.clear, 0.1)
-        case 1, 2: return (.partlyCloudy, 0.45)
-        case 3: return (.overcast, 0.85)
-        case 45, 48: return (.mist, 0.65)
-        case 51...57: return (.drizzle, 0.45)
-        case 61...67, 80...82, 95...99: return (.rain, 0.80)
-        case 71...77, 85, 86: return (.snow, 0.78)
-        default: return (.partlyCloudy, 0.4)
-        }
+    private func finishLocation(_ location: CoarseLocation?) {
+        locationRequestID = nil
+        locationTimeout?.cancel()
+        locationTimeout = nil
+        locationManager?.delegate = nil
+        locationManager = nil
+        locationContinuation?.resume(returning: location)
+        locationContinuation = nil
     }
 }
 
 extension LocalWeatherService: CLLocationManagerDelegate {
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let status = manager.authorizationStatus
+        let id = ObjectIdentifier(manager)
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            if (status == .authorizedWhenInUse || status == .authorizedAlways), self.locationContinuation != nil {
-                self.locationManager.requestLocation()
-            } else if status == .denied || status == .restricted {
-                self.locationContinuation?.resume(returning: nil)
-                self.locationContinuation = nil
+            guard let self, let active = self.locationManager, ObjectIdentifier(active) == id else { return }
+            switch active.authorizationStatus {
+            case .authorizedAlways, .authorizedWhenInUse:
+                active.requestLocation()
+            case .notDetermined:
+                break
+            default:
+                self.lastStatusSummary = "Location access is off. Choose a place or enable access in Settings."
+                self.finishLocation(nil)
             }
         }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        let coord = locations.last?.coordinate
+        let coordinate = locations.last(where: { $0.horizontalAccuracy >= 0 })?.coordinate
+        let id = ObjectIdentifier(manager)
         Task { @MainActor [weak self] in
-            guard let self, self.locationContinuation != nil else { return }
-            if let c = coord {
-                let roundedLat = (c.latitude * 10.0).rounded() / 10.0
-                let roundedLon = (c.longitude * 10.0).rounded() / 10.0
-                let tz = Int64(TimeZone.current.secondsFromGMT())
-                let loc = CoarseLocation(latitudeDegrees: roundedLat, longitudeDegrees: roundedLon, utcOffsetSeconds: tz)
-                self.save(location: loc)
-                self.lastStatusSummary = "Approximate location saved"
-                self.locationContinuation?.resume(returning: loc)
-            } else {
-                self.locationContinuation?.resume(returning: nil)
+            guard let self, let active = self.locationManager, ObjectIdentifier(active) == id else { return }
+            guard let coordinate, let device = Self.devicePlace(latitude: coordinate.latitude,
+                                                                 longitude: coordinate.longitude) else {
+                self.lastStatusSummary = "Location unavailable. Try again."
+                self.finishLocation(nil)
+                return
             }
-            self.locationContinuation = nil
+            self.finishLocation(device.location(at: Date()))
+            self.selection.useDevice(device)
+            self.applySelection()
         }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {
+        let id = ObjectIdentifier(manager)
         Task { @MainActor [weak self] in
-            guard let self, self.locationContinuation != nil else { return }
-            self.lastStatusSummary = "Location unavailable (offline Almanac)"
-            self.locationContinuation?.resume(returning: nil)
-            self.locationContinuation = nil
+            guard let self, let active = self.locationManager, ObjectIdentifier(active) == id else { return }
+            self.lastStatusSummary = "Location unavailable. Try again."
+            self.finishLocation(nil)
         }
     }
-}
-
-private struct OpenMeteoResponse: Decodable {
-    struct Current: Decodable {
-        let weather_code: Int
-        let cloud_cover: Double
-        let wind_speed_10m: Double
-        let temperature_2m: Double?
-    }
-    let current: Current
 }

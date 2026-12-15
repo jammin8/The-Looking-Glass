@@ -707,7 +707,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                 float3 dogLin = pow(max(dogSample.rgb, float3(0.0)), float3(0.91));
                 if (r.paintedCoat != 0) {
                     float value = dot(dogLin, float3(0.2126, 0.7152, 0.0722));
-                    dogLin = mix(dogLin, float3(value), 0.19) * float3(0.62, 0.76, 0.91);
+                    dogLin = mix(dogLin, float3(value), 0.05) * float3(0.83, 0.97, 1.13);
                 }
                 float shadowDetail = smoothstep(0.30, 0.53, sUV.y) * invSmoothstep(0.015, 0.16, dot(dogLin, float3(0.2126, 0.7152, 0.0722)));
                 dogLin += 0.145 * shadowDetail * sqrt(dogLin);
@@ -811,7 +811,29 @@ fragment float4 roomOilPaintingFragment(
 
     float3 col;
     float3 patchTodTint = (float3(1.06, 1.08, 1.14) * wDay + float3(1.0, 1.0, 1.0) * wDusk + float3(0.36, 0.32, 0.36) * wNight) / wSum;
-    if (sg.fireFlagsAndToe.x > 0.5 && lgSkyTex.get_width() > 4) {
+    bool impasto = sg.displayWhitePoint.w > 0.5;
+    if (impasto) {
+        float3 ground = plateDusk.sample(s, texUV).rgb;
+        float cloud = u.weatherKind == 5 ? 0.85 : (u.weatherKind == 2 || u.weatherKind == 4 ? 0.72 :
+                      (u.weatherKind == 3 ? 0.42 : (u.weatherKind == 1 ? 0.32 : 0.0)));
+        float3 skyWash = mix(float3(1.0), float3(0.64, 0.78, 0.98), cloud);
+        float3 night = u.roomStyle == 1 || u.roomStyle == 2 ? float3(0.125, 0.17, 0.34) : float3(0.49, 0.46, 0.63);
+        patchTodTint = (wDay * float3(1.12, 1.14, 1.18) + wDusk + wNight * night) * skyWash / wSum;
+        float3 wash = patchTodTint;
+        if (sg.fireFlagsAndToe.x > 0.5 && lgSkyTex.get_width() > 4) {
+            float3 key = lgKeyTex.sample(s, texUV).rgb * sg.lightGroupGains0.y * sg.keyTintAndYuleGain.xyz;
+            float3 amber = lgHearthTex.sample(s, texUV).rgb * sg.lightGroupGains0.z
+                         + lgCandlesTex.sample(s, texUV).rgb * sg.lightGroupGains0.w;
+            wash += 0.36 * saturate(key + amber);
+        } else if (u.roomStyle == 1 || u.roomStyle == 2) {
+            float wind = u.weatherKind == 6 ? 1.15 : 0.29;
+            float drift = sin(u.timeSeconds * wind + uv.y * 7.0);
+            float stripes = dot(uv, u.roomStyle == 1 ? float2(43, -21) : float2(19, 32));
+            float dappling = sin(stripes + drift) * sin(uv.y * 37.0 - drift * 0.73);
+            wash *= 1.0 + (u.roomStyle == 1 ? 0.11 : 0.065) * dappling * daylight * (1.0 - cloud);
+        }
+        col = ground * wash;
+    } else if (sg.fireFlagsAndToe.x > 0.5 && lgSkyTex.get_width() > 4) {
         float3 linSky = lgSkyTex.sample(s, texUV).rgb * sg.lightGroupExposures0.x * sg.lightGroupGains0.x;
         float3 linKey = lgKeyTex.sample(s, texUV).rgb * sg.lightGroupExposures0.y * sg.lightGroupGains0.y * sg.keyTintAndYuleGain.xyz;
         float3 linHearth = sg.lightGroupGains0.z > 0.0 ? lgHearthTex.sample(s, texUV).rgb * sg.lightGroupExposures0.z * sg.lightGroupGains0.z : float3(0.0);
@@ -838,6 +860,22 @@ fragment float4 roomOilPaintingFragment(
         ? maskGlassOakVault.sample(s, texUV).rgb
         : float3(0.0);
     float glassMask = hallMask.r;
+    if (impasto) {
+        float2 pane = (uv - u.windowRect.xy) / max(u.windowRect.zw, float2(0.001));
+        float crown = u.roomStyle == 2 ? 1.0 : 1.0 - 0.43 * pane.x * pane.x;
+        float edge = max(abs(pane.x), max(-pane.y, pane.y + 1.0 - crown));
+        glassMask = invSmoothstep(0.92, 1.0, edge);
+        if (glassMask > 0.0) {
+            float pigment = max(col.b, col.g);
+            glassMask *= smoothstep(0.004, 0.055, pigment);
+            float3 skyLight = mix(float3(0.022, 0.047, 0.115), float3(1.05, 1.1, 1.24), daylight);
+            col = mix(col, col * skyLight + skyLight * (0.035 + 0.075 * u.moonlight), glassMask);
+            if (u.weatherKind == 4) {
+                float haze = 0.4 + 0.23 * sin(u.timeSeconds * 0.19 + pane.y * 3.0 + pane.x);
+                col = mix(col, float3(0.50, 0.59, 0.68) * (0.19 + daylight), haze * glassMask * u.weatherIntensity);
+            }
+        }
+    }
     float oakSheenMask = hallMask.g;
     float vaultMask = hallMask.b;
     bool needsMoisture = (fx.emitterCount > 0 && oakSheenMask > 0.05) || glassMask > 0.04 || fx.galaxyCenterAndFlags.z > 0.01;
@@ -1211,7 +1249,9 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
     float4 clip = transform * float4(ring.center.xyz + radius, 1.0);
     float2 local = (clip.xy / clip.w * 0.5 + 0.5 - frame.xy) / frame.zw;
     CanineVertex out;
-    out.position = float4((local * 2.0 - float2(0, 0.6)) * clip.w, (clip.w - transform[3].w) * 0.44 + 0.5 * clip.w, clip.w);
+    bool orthographic = transform[0].w == 0 && transform[1].w == 0 && transform[2].w == 0;
+    float depth = orthographic ? clip.z : (clip.w - transform[3].w) * 0.44 + 0.5 * clip.w;
+    out.position = float4((local * 2.0 - float2(0, 0.6)) * clip.w, depth, clip.w);
     out.uv = float2(ring.axis.w, ring.lateral.w) + cos(a) * ring.mapping.xy;
     out.normal = radius;
     out.material = ring.center.w;
@@ -1228,7 +1268,7 @@ fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [
     float3 color = mix(pale, fur.rgb, fur.a);
     if (in.material > 3.5) color = mix(pale, color, 0.23);
     else if (in.material > 2.5) color = float3(0.78, 0.63, 0.43);
-    else if (in.material > 1.5) color = mix(float3(0.035, 0.032, 0.031), color, 0.22);
+    else if (in.material > 1.5) color = painted != 0 ? mix(float3(0.039, 0.021, 0.063), color, 0.36) : mix(float3(0.035, 0.032, 0.031), color, 0.22);
     else if (in.material > 0.5) color = float3(0.008, 0.006, 0.005);
     float3 n = in.normal * rsqrt(max(0.0000001, dot(in.normal, in.normal)));
     return float4(color * (0.84 + 0.28 * n.y + 0.09 * n.x), 1);

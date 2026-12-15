@@ -30,7 +30,7 @@ struct Room3DSceneMetadata: Decodable, Sendable {
     let floorBounds: [Float]
     let walkableNavMesh: WalkableNavMesh
 
-    func makeMatrix(_ values: [Float]) -> simd_float4x4 {
+    static func makeMatrix(_ values: [Float]) -> simd_float4x4 {
         guard values.count == 16 else { return matrix_identity_float4x4 }
         return simd_float4x4(columns: (
             SIMD4<Float>(values[0], values[1], values[2], values[3]),
@@ -40,9 +40,9 @@ struct Room3DSceneMetadata: Decodable, Sendable {
         ))
     }
 
-    var simdViewMatrix: simd_float4x4 { makeMatrix(viewMatrix) }
-    var simdProjectionMatrix: simd_float4x4 { makeMatrix(projectionMatrix) }
-    var simdViewProjectionMatrix: simd_float4x4 { makeMatrix(viewProjectionMatrix) }
+    var simdViewMatrix: simd_float4x4 { Self.makeMatrix(viewMatrix) }
+    var simdProjectionMatrix: simd_float4x4 { Self.makeMatrix(projectionMatrix) }
+    var simdViewProjectionMatrix: simd_float4x4 { Self.makeMatrix(viewProjectionMatrix) }
     var simdFloorBounds: SIMD4<Float> {
         guard floorBounds.count == 4 else { return SIMD4<Float>(-2.7, 4.9, 0.65, 24.5) }
         return SIMD4<Float>(floorBounds[0], floorBounds[1], floorBounds[2], floorBounds[3])
@@ -239,7 +239,7 @@ final class WinterHall3DRoamer {
         for (name, coords) in scene.walkableNavMesh.nodes where coords.count == 3 {
             parsedNodes[name] = SIMD3<Float>(coords[0], coords[1], coords[2])
         }
-        if let bed = scene.walkableNavMesh.obstacles?["daybed"], bed.count == 4,
+        if !scene.isOrthographic, let bed = scene.walkableNavMesh.obstacles?["daybed"], bed.count == 4,
            var aisle = parsedNodes["chaise_aisle"], var rug = parsedNodes["persian_rug"] {
             let halfWidth: Float = 0.51
             aisle.x = bed[0] - halfWidth - 0.08
@@ -248,7 +248,7 @@ final class WinterHall3DRoamer {
             parsedNodes["chaise_aisle"] = aisle
             parsedNodes["persian_rug"] = rug
         }
-        if scene.width > scene.height, var seat = parsedNodes["daybed"] {
+        if !scene.isOrthographic, scene.width > scene.height, var seat = parsedNodes["daybed"] {
             seat.x -= 0.15
             parsedNodes["daybed"] = seat
         }
@@ -358,6 +358,19 @@ final class WinterHall3DRoamer {
     }
 
     func commandRoamToTap(normalizedUV: SIMD2<Float>) {
+        if scene.isOrthographic {
+            let aspect = Float(scene.width) / Float(scene.height)
+            let scale = SIMD2<Float>(aspect, 1)
+            let targets = preferredZones.filter { $0 != reservedZone && nodes[$0] != nil }
+            func distance(_ zone: String) -> Float {
+                guard let node = nodes[zone] else { return .infinity }
+                return simd_length_squared((normalizedUV - projectWorldToUV(node)) * scale)
+            }
+            if let target = targets.min(by: { distance($0) < distance($1) }) {
+                navigate(to: target)
+            }
+            return
+        }
         let ndcX = normalizedUV.x * 2.0 - 1.0
         let ndcY = normalizedUV.y * 2.0 - 1.0
         let pNearH = invViewProjMat * SIMD4<Float>(ndcX, ndcY, 0.0, 1.0)
@@ -671,7 +684,7 @@ final class WinterHall3DRoamer {
             nextPose: activePose,
             poseCrossfade: 0,
             flipX: poseFlipX,
-            skipDepthOcclusion: skipDaybedSelfOcc,
+            skipDepthOcclusion: scene.isOrthographic || skipDaybedSelfOcc,
             castShadowDirUV: clampedCastDir,
             warmIrradiance: SIMD4<Float>(probe.warm.x, probe.warm.y, probe.warm.z, probe.fireWeight),
             coolIrradiance: SIMD4<Float>(probe.cool.x, probe.cool.y, probe.cool.z, rimSign),

@@ -1,8 +1,14 @@
 import PortraitCore
 import QuartzCore
 import UIKit
+import SwiftUI
 
 final class MetalCanvasView: UIView {
+    var openSettings: (() -> Void)?
+    override func accessibilityActivate() -> Bool {
+        openSettings?()
+        return true
+    }
     override class var layerClass: AnyClass { CAMetalLayer.self }
     var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
 }
@@ -15,18 +21,8 @@ final class PortraitViewController: UIViewController {
     private var displayLink: CADisplayLink?
     private let launchMediaTime = CACurrentMediaTime()
 
-    private var maintenancePanel: UIVisualEffectView?
-    private var diagnosticsLabel: UILabel?
-    private var roomControl: UISegmentedControl?
-    private var seasonControl: UISegmentedControl?
-    private var orientationControl: UISegmentedControl?
-    private var tierControl: UISegmentedControl?
-    private var cardsControl: UISegmentedControl?
-    private var timeSlider: UISlider?
     private let ambientAudio = AmbientRoomAudioEngine()
     private static let ambientAudioKey = "lp.ambientAudioEnabled"
-    private var lastDiagnosticsRefresh = -1.0
-    private var isMaintenanceVisible = false
     private var hasPresentedInitialOnboarding = false
     private var twoFingerTapTimes: [CFTimeInterval] = []
 
@@ -88,7 +84,11 @@ final class PortraitViewController: UIViewController {
         }
 
         setupGestures()
-        buildMaintenanceOverlay()
+        canvasView.isAccessibilityElement = true
+        canvasView.accessibilityLabel = "Living portrait"
+        canvasView.accessibilityHint = "Double-tap to open portrait settings."
+        canvasView.accessibilityTraits = .button
+        canvasView.openSettings = { [weak self] in self?.presentSettings() }
 
         session.start(screen: activeScreen)
         startDisplayLoop()
@@ -101,7 +101,7 @@ final class PortraitViewController: UIViewController {
         }
         if !session.hasCompletedOnboarding && !hasPresentedInitialOnboarding {
             hasPresentedInitialOnboarding = true
-            presentOnboarding()
+            presentSettings()
         }
     }
 
@@ -167,7 +167,7 @@ final class PortraitViewController: UIViewController {
         }
 
         let elapsed = CACurrentMediaTime() - launchMediaTime
-        renderer?.showingControls = isMaintenanceVisible || presentedViewController != nil
+        renderer?.showingControls = presentedViewController != nil
         renderer?.displayWhitePoint = session.displayWhitePoint
         if ambientAudio.isEnabled {
             let audioSnapshot = session.liveAudioSnapshot ?? snapshot
@@ -187,10 +187,6 @@ final class PortraitViewController: UIViewController {
         renderer?.draw(into: canvasView.metalLayer, snapshot: snapshot, liveTime: session.liveTime,
                        simLocation: session.weatherService.lastKnownLocation, elapsedSeconds: elapsed)
 
-        if isMaintenanceVisible && elapsed - lastDiagnosticsRefresh >= 0.5 {
-            lastDiagnosticsRefresh = elapsed
-            refreshDiagnosticsText()
-        }
     }
 
     private func setupGestures() {
@@ -217,12 +213,12 @@ final class PortraitViewController: UIViewController {
         twoFingerTapTimes.removeAll { now - $0 > 3.5 }
         if twoFingerTapTimes.count >= 5 {
             twoFingerTapTimes.removeAll()
-            presentOnboarding()
+            presentSettings()
         }
     }
 
     @objc private func handlePaintingTap(_ gesture: UITapGestureRecognizer) {
-        guard !isMaintenanceVisible else { return }
+        guard presentedViewController == nil else { return }
         let pt = gesture.location(in: canvasView)
         let normX = max(0.0, min(1.0, Double(pt.x / max(1, canvasView.bounds.width))))
         let normYTopDown = max(0.0, min(1.0, Double(pt.y / max(1, canvasView.bounds.height))))
@@ -231,226 +227,35 @@ final class PortraitViewController: UIViewController {
     }
 
     @objc private func toggleMaintenanceOverlay() {
-        isMaintenanceVisible.toggle()
-        if !isMaintenanceVisible {
-            timeSlider?.value = 0
-            session.previewHourOffset = 0
-        }
-        maintenancePanel?.isHidden = !isMaintenanceVisible
-        if isMaintenanceVisible {
-            refreshDiagnosticsText()
-        }
+        presentSettings(diagnostics: true)
     }
 
-    @objc private func presentOnboarding() {
-        if isMaintenanceVisible {
-            toggleMaintenanceOverlay()
-        }
-        let onboarding = OnboardingViewController(
-            weatherService: session.weatherService,
-            selectedRoom: session.selectedRoomStyle,
-            selectedOrientation: session.orientationMode,
-            selectedTier: session.savedSensorTier,
-            nightDimEnabled: session.nightDimEnabled
-        )
-        onboarding.portraitRenderer = renderer
-        onboarding.onRoomSelected = { [weak self] style in
-            guard let self else { return }
-            self.session.selectedRoomStyle = style
-            self.renderer?.roomStyle = style
-            self.roomControl?.selectedSegmentIndex = RoomStyleID.allCases.firstIndex(of: style) ?? 0
-        }
-        onboarding.onOrientationSelected = { [weak self] mode in
-            guard let self else { return }
-            self.applyOrientationMode(mode)
-        }
-        onboarding.onTierChanged = { [weak self] tier in
-            guard let self else { return }
-            self.session.setSensorTier(tier)
-            self.tierControl?.selectedSegmentIndex = tier.rawValue
-        }
-        onboarding.onLocationUpdated = { [weak self] loc in
-            self?.session.updateLocation(loc)
-        }
-        onboarding.onNightDimChanged = { [weak self] enabled in
-            self?.session.nightDimEnabled = enabled
-        }
-        onboarding.onOpenDiagnostics = { [weak self] in
-            guard let self else { return }
-            if !self.isMaintenanceVisible {
-                self.toggleMaintenanceOverlay()
-            }
-        }
-        onboarding.onComplete = { [weak self] armGift in
-            guard let self else { return }
-            self.session.hasCompletedOnboarding = true
-            if armGift {
-                self.session.armGiftModeFirstMeeting()
-                self.renderer?.pendingDogCue = .warmFamiliar
-                self.renderer?.welcomeViewer()
-            }
-        }
-        present(onboarding, animated: true)
-    }
-
-    private func buildMaintenanceOverlay() {
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterialDark))
-        blur.layer.cornerRadius = 16
-        blur.clipsToBounds = true
-        blur.translatesAutoresizingMaskIntoConstraints = false
-        blur.isHidden = true
-
-        let stack = UIStackView()
-        stack.axis = .vertical
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let header = UILabel()
-        header.text = "The Looking Glass  ·  Owner controls"
-        header.font = .boldSystemFont(ofSize: 16)
-        header.textColor = .white
-
-        let info = UILabel()
-        info.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        info.textColor = UIColor(white: 0.92, alpha: 1.0)
-        info.numberOfLines = 0
-        self.diagnosticsLabel = info
-
-        let roomSeg = UISegmentedControl(items: ["Hearth", "Conservatory", "Cottage", "Winter"])
-        roomSeg.selectedSegmentIndex = RoomStyleID.allCases.firstIndex(of: session.selectedRoomStyle) ?? 0
-        roomSeg.addTarget(self, action: #selector(onRoomChanged(_:)), for: .valueChanged)
-        self.roomControl = roomSeg
-
-        let seasonSeg = UISegmentedControl(items: ["Auto", "Winter", "Spring", "Summer", "Autumn"])
-        seasonSeg.selectedSegmentIndex = HallSeasonMode.allCases.firstIndex(of: session.selectedSeasonMode) ?? 0
-        seasonSeg.addTarget(self, action: #selector(onSeasonChanged(_:)), for: .valueChanged)
-        self.seasonControl = seasonSeg
-
-        let orientSeg = UISegmentedControl(items: ["Auto", "Landscape", "Portrait"])
-        orientSeg.selectedSegmentIndex = {
-            switch session.orientationMode {
-            case .autoFollowDevice: return 0
-            case .landscape4x3: return 1
-            case .portrait3x4: return 2
-            }
-        }()
-        orientSeg.addTarget(self, action: #selector(onOrientationChanged(_:)), for: .valueChanged)
-        self.orientationControl = orientSeg
-
-        let tierSeg = UISegmentedControl(items: ["Touch", "Knock", "Mic", "Camera"])
-        tierSeg.selectedSegmentIndex = session.savedSensorTier.rawValue
-        tierSeg.addTarget(self, action: #selector(onTierChanged(_:)), for: .valueChanged)
-        self.tierControl = tierSeg
-
-        let cardsSeg = UISegmentedControl(items: ["No brushwork", "Light", "Dense"])
-        cardsSeg.selectedSegmentIndex = 0
-        cardsSeg.addTarget(self, action: #selector(onCardsChanged(_:)), for: .valueChanged)
-        self.cardsControl = cardsSeg
-
-        let slider = UISlider()
-        slider.minimumValue = -12
-        slider.maximumValue = 12
-        slider.value = 0
-        slider.addTarget(self, action: #selector(onTimeOffsetChanged(_:)), for: .valueChanged)
-        self.timeSlider = slider
-
-        let audioRow = UIStackView()
-        audioRow.axis = .horizontal
-        audioRow.spacing = 12
-        let audioLabel = UILabel()
-        audioLabel.text = "Hearth crackle & rain sound (muted overnight)"
-        audioLabel.textColor = .white
-        audioLabel.font = .systemFont(ofSize: 14)
-        let audioSwitch = UISwitch()
-        audioSwitch.isOn = ambientAudio.isEnabled
-        audioSwitch.addTarget(self, action: #selector(onAmbientAudioChanged(_:)), for: .valueChanged)
-        audioRow.addArrangedSubview(audioLabel)
-        audioRow.addArrangedSubview(audioSwitch)
-
-        let onboardingBtn = UIButton(type: .system)
-        onboardingBtn.setTitle("Rooms, companions and permissions", for: .normal)
-        onboardingBtn.addTarget(self, action: #selector(presentOnboarding), for: .touchUpInside)
-
-        let roamBtn = UIButton(type: .system)
-        roamBtn.setTitle("Call the dog to a new spot", for: .normal)
-        roamBtn.addTarget(self, action: #selector(onRoamNext), for: .touchUpInside)
-
-        let previewBtn = UIButton(type: .system)
-        previewBtn.setTitle("Preview the visiting light", for: .normal)
-        previewBtn.addTarget(self, action: #selector(onPreviewRare), for: .touchUpInside)
-
-        let closeBtn = UIButton(type: .system)
-        closeBtn.setTitle("Return to the painting", for: .normal)
-        closeBtn.addTarget(self, action: #selector(toggleMaintenanceOverlay), for: .touchUpInside)
-
-        for v: UIView in [header, info, roomSeg, seasonSeg, orientSeg, tierSeg, cardsSeg, slider, audioRow, onboardingBtn, roamBtn, previewBtn, closeBtn] {
-            stack.addArrangedSubview(v)
-        }
-
-        let scroll = UIScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        blur.contentView.addSubview(scroll)
-        scroll.addSubview(stack)
-        view.addSubview(blur)
-
-        NSLayoutConstraint.activate([
-            blur.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
-            blur.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 24),
-            blur.widthAnchor.constraint(equalToConstant: 490).withPriority(.defaultHigh),
-            blur.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
-            blur.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
-            scroll.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 16),
-            scroll.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -16),
-            scroll.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 16),
-            scroll.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -16),
-            scroll.heightAnchor.constraint(equalTo: stack.heightAnchor).withPriority(.defaultLow),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
-        ])
-
-        self.maintenancePanel = blur
-    }
-
-    @objc private func onAmbientAudioChanged(_ sender: UISwitch) {
-        UserDefaults.standard.set(sender.isOn, forKey: Self.ambientAudioKey)
-        ambientAudio.isEnabled = sender.isOn
-    }
-
-    @objc private func onRoomChanged(_ sender: UISegmentedControl) {
-        let all = RoomStyleID.allCases
-        let style = all[min(max(0, sender.selectedSegmentIndex), all.count - 1)]
-        session.selectedRoomStyle = style
-        renderer?.roomStyle = style
-        refreshDiagnosticsText()
-    }
-
-    @objc private func onSeasonChanged(_ sender: UISegmentedControl) {
-        let all = HallSeasonMode.allCases
-        let mode = all[min(max(0, sender.selectedSegmentIndex), all.count - 1)]
-        session.selectedSeasonMode = mode
-        renderer?.seasonMode = mode
-        refreshDiagnosticsText()
-    }
-
-    @objc private func onOrientationChanged(_ sender: UISegmentedControl) {
-        let modes: [FrameOrientationMode] = [.autoFollowDevice, .landscape4x3, .portrait3x4]
-        applyOrientationMode(modes[min(sender.selectedSegmentIndex, modes.count - 1)])
-        refreshDiagnosticsText()
-    }
-
-    private func applyOrientationMode(_ mode: FrameOrientationMode) {
-        session.orientationMode = mode
-        orientationControl?.selectedSegmentIndex = {
-            switch mode {
-            case .autoFollowDevice: return 0
-            case .landscape4x3: return 1
-            case .portrait3x4: return 2
-            }
-        }()
-        requestOrientation(mode)
+    private func presentSettings(diagnostics: Bool = false) {
+        guard presentedViewController == nil else { return }
+        let settings = PortraitSettings(
+            session: session, renderer: renderer, diagnostics: diagnostics,
+            sound: ambientAudio.isEnabled,
+            setSound: { [weak self] enabled in
+                self?.ambientAudio.isEnabled = enabled
+                UserDefaults.standard.set(enabled, forKey: Self.ambientAudioKey)
+            },
+            orient: { [weak self] in self?.requestOrientation($0) },
+            finish: { [weak self] welcome in
+                guard let self else { return }
+                self.session.hasCompletedOnboarding = true
+                self.dismiss(animated: true) {
+                    if welcome {
+                        self.session.armGiftModeFirstMeeting()
+                        self.renderer?.pendingDogCue = .warmFamiliar
+                        self.renderer?.welcomeViewer()
+                    }
+                }
+            })
+        let host = UIHostingController(rootView: settings)
+        host.modalPresentationStyle = .formSheet
+        host.preferredContentSize = CGSize(width: 484, height: 650)
+        host.isModalInPresentation = !session.hasCompletedOnboarding
+        present(host, animated: true)
     }
 
     private func requestOrientation(_ mode: FrameOrientationMode) {
@@ -466,45 +271,4 @@ final class PortraitViewController: UIViewController {
         }
     }
 
-    @objc private func onTierChanged(_ sender: UISegmentedControl) {
-        let tier = SensorPrivacyTier(rawValue: sender.selectedSegmentIndex) ?? .tier1AmbientAndKnock
-        session.setSensorTier(tier)
-        refreshDiagnosticsText()
-    }
-
-    @objc private func onCardsChanged(_ sender: UISegmentedControl) {
-        let counts = [0, 1800, 3000]
-        renderer?.cardsPerDog = counts[min(sender.selectedSegmentIndex, counts.count - 1)]
-        refreshDiagnosticsText()
-    }
-
-    @objc private func onTimeOffsetChanged(_ sender: UISlider) {
-        session.previewHourOffset = Double(sender.value)
-        refreshDiagnosticsText()
-    }
-
-    @objc private func onRoamNext() {
-        renderer?.triggerNextRoamZone()
-        refreshDiagnosticsText()
-    }
-
-    @objc private func onPreviewRare() {
-        session.triggerRarePreview()
-        refreshDiagnosticsText()
-    }
-
-    private func refreshDiagnosticsText() {
-        guard let renderer else { return }
-        let diag = session.makeDiagnostics(rendererTelemetry: renderer.telemetry)
-        let evText = diag.sensor.lastBrightnessValueEV.map { String(format: "%.2f EV", $0) } ?? "n/a"
-        let renderMode = diag.renderer.has3DRoaming ? "1:1 3D Hall (\(diag.renderer.roamingZone), \(diag.renderer.activeSeason.rawValue))" : (diag.renderer.usingBakedRoomTextures ? "Oil Painting 2K" : "Procedural Fallback")
-        diagnosticsLabel?.text = """
-        Canvas: \(Int(diag.renderer.drawableSize.width))x\(Int(diag.renderer.drawableSize.height)) | Mode: \(renderMode)
-        Frame: CPU \(String(format: "%.2f", diag.renderer.rollingFrameMs))ms | GPU \(String(format: "%.2f", diag.renderer.rollingGPUMs))ms | Target: \(diag.renderer.targetFPS) FPS | Cards: \(diag.renderer.activeCardCount)
-        RAM: \(String(format: "%.1f", diag.residentMemoryMiB)) MiB | Thermal: \(diag.thermalState) | Power: \(diag.sensor.isOnExternalPower ? "AC" : "Battery")
-        Phase: \(diag.worldSnapshot.sky.dayPhase.rawValue) | Weather: \(diag.worldSnapshot.weather.kind.rawValue) (\(diag.weatherStatus))
-        ScreenBright: \(String(format: "%.2f", diag.sensor.lastScreenBrightness)) | Mic: \(diag.sensor.microphoneActive ? "on" : "off") | Cam: \(diag.sensor.cameraFormatSummary) | EXIF: \(evText)
-        \(session.soakSummary)
-        """
-    }
 }
