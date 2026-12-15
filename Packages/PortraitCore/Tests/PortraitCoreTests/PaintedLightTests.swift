@@ -72,3 +72,23 @@ func windowLightTravelsSlowlyAndPausesWithoutJumping() {
     for _ in 0..<30 { _ = fast.advance(seconds: 1.0 / 30, wind: 0.4, reduced: false) }
     #expect(slow.advance(seconds: 0, wind: 0, reduced: false) == fast.advance(seconds: 0, wind: 0, reduced: false))
 }
+
+@Test
+func passingShadeChangesSunlitFurAndCastStrengthButLeavesFireAlone() {
+    let cottage = light(.sunlitStorybookCottage, false, 12, .clear)
+    let hearth = light(.enchantedStoneHearth, false, 0, .rain, fire: 0.9)
+    let window = SIMD4<Float>(0.174, 0.714, 0.142, 0.222)
+    let drift = SIMD4<Float>(-1,0,1,0)
+    let shade = cottage.passage(at: SIMD2(0.032,0.714), window: window, drift: drift)
+    let beam = cottage.passage(at: SIMD2(0.316,0.714), window: window, drift: drift)
+    #expect(shade < -0.99 && beam > 0.99)
+    func probe(_ room: PaintedLight, _ passage: Float) -> (SIMD3<Float>, SIMD2<Float>, Float) {
+        let sample = room.incident(at: 0.5, width: 0.2, height: 0.4, cushion: false, passage: passage)
+        return (sample.left + sample.right, sample.cast, sample.strength)
+    }
+    let dim = probe(cottage, shade)
+    let bright = probe(cottage, beam)
+    #expect(dim.0.x < bright.0.x && dim.2 < bright.2)
+    #expect(abs(dim.1.x - bright.1.x) < 0.00001)
+    #expect(probe(hearth, shade) == probe(hearth, beam))
+}

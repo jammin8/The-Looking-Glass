@@ -29,13 +29,23 @@ public struct PaintedLight: Sendable {
         }
     }
 
-    public func incident(at x: Float, width: Float, height: Float, cushion: Bool) -> (left: SIMD3<Float>, right: SIMD3<Float>, cast: SIMD2<Float>, strength: Float) {
+    public func passage(at point: SIMD2<Float>, window: SIMD4<Float>, drift: SIMD4<Float>) -> Float {
+        let run = point.x - window.x + (0.5 - window.x + sky.x * 0.35) * (point.y - window.y)
+        let sweep = min(1, max(0, 0.5 + run / max(0.14, 2 * window.z) + 0.08 * drift.w))
+        let left = drift.x + (drift.y - drift.x) * sweep
+        let right = drift.y + (drift.z - drift.y) * sweep
+        return left + (right - left) * sweep
+    }
+
+    public func incident(at x: Float, width: Float, height: Float, cushion: Bool, passage: Float = 0) -> (left: SIMD3<Float>, right: SIMD3<Float>, cast: SIMD2<Float>, strength: Float) {
         let skyX = windowX + sky.x * 0.065
-        let skyPower = 0.56 * sky.z + 0.17 * sky.w
+        let beam = 0.56 * sky.z * (1 + 0.17 * passage)
+        let moon = 0.17 * sky.w * (1 + 0.063 * passage)
+        let skyPower = beam + moon
         let amberPower = lamp.z / (1 + abs(lamp.x - x) * 2.5)
         let amber = SIMD3<Float>(1, 0.48, 0.18) * amberPower
-        let key = SIMD3<Float>(1, 0.83 + 0.17 * sky.y, 0.62 + 0.38 * sky.y) * (0.56 * sky.z)
-            + SIMD3<Float>(0.40, 0.64, 1) * (0.17 * sky.w)
+        let key = SIMD3<Float>(1, 0.83 + 0.17 * sky.y, 0.62 + 0.38 * sky.y) * beam
+            + SIMD3<Float>(0.40, 0.64, 1) * moon
         func fraction(_ source: Float) -> Float { min(1, max(0, 0.5 + (source - x) * 3)) }
         let right = key * fraction(skyX) + amber * fraction(lamp.x)
         let energy = skyPower + amberPower

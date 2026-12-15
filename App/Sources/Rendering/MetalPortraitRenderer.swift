@@ -1410,7 +1410,8 @@ final class MetalPortraitRenderer {
                 func illuminate(_ dog: inout MetalRoamUniforms) {
                     guard dog.isActive != 0 else { return }
                     let incident = light.incident(at: dog.footUV.x, width: dog.spriteSizeUV.x,
-                                                  height: dog.spriteSizeUV.y, cushion: dog.supportElevationM > 0.01)
+                                                  height: dog.spriteSizeUV.y, cushion: dog.supportElevationM > 0.01,
+                                                  passage: light.passage(at: dog.footUV, window: oilWindowRect, drift: drift))
                     dog.hasSpatialProbes = 2
                     dog.warmIrradiance = SIMD4(incident.left, incident.strength)
                     dog.coolIrradiance = SIMD4(incident.right, 0)

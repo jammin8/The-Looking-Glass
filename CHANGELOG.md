@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Matched the passing light on foliage, the sill, visiting birds, fur and cast shadows. Added a faint nighttime reflection from lit interiors while keeping firelight independent of cloud cover.
 - Let slow clouds carry soft light across the scenery and into each painted room. Replaced the striped indoor motion, muted violet on the Hall arch and balanced blue Cottage shadows. Reduce Motion holds the new light pattern still.
 - Replaced bright oval bird feet with splayed toes resting on the sill, neutralized blue spill along the stone window trim and softened warm coat highlights under cottage storm clouds.
 

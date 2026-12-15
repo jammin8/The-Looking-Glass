@@ -221,7 +221,12 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
         float snow = u.atmosphere.w * smoothstep(.1,.85,n.y);
         if (m == 0 || m == 1) pigment = mix(pigment,float3(.84,.88,1),snow*.87);
         float3 ambient = mix(float3(.054,.075,.17)+solar.w*float3(.09,.13,.26),float3(.74,.78,.91),day);
-        c = pigment * (ambient*(.73+.27*n.y) + incidence*solar.z*float3(1,.83,.60));
+        float sweep = saturate(in.clip.x/448.0 + .08*u.windowDrift.w);
+        float2 banks = mix(u.windowDrift.xy,u.windowDrift.yz,sweep);
+        float passage = mix(banks.x,banks.y,sweep);
+        float3 keyTint = mix(float3(1,.57,.31),float3(1,.95,.87),solar.y);
+        ambient *= 1.0 + passage*(.043*day+.024*solar.w);
+        c = pigment * (ambient*(.73+.27*n.y) + incidence*solar.z*keyTint*(1.0+.17*passage));
         if (m == 2 || m == 5) {
             float wave = windowNoise(float2(p.x*5.3+t*.48,p.z*14.0+t*(1.1+wind)));
             c = mix(c,haze,(m == 5 ? .65 : .18)+.23*wave);

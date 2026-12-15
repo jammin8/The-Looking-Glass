@@ -885,7 +885,7 @@ fragment float4 roomOilPaintingFragment(
         float2 banks = mix(sg.windowDrift.xy,sg.windowDrift.yz,sweep);
         float passage = mix(banks.x,banks.y,sweep);
         float3 windowLight = sunPool * warmth * .37 + path.w * float3(.062,.10,.18);
-        windowLight *= 1.0 + .17*passage;
+        windowLight *= 1.0 + mix(.063,.17,daylight)*passage;
         patchTodTint *= 1.0 + passage*invSmoothstep(.06,.61,distanceFromPane)*(.043*daylight+.024*path.w);
         float2 lampDelta = (uv-source.xy) * float2(u.resolution.x/u.resolution.y,1.0) / max(.01,source.w);
         float lamp = source.z * exp(-dot(lampDelta,lampDelta)*1.7);
@@ -991,7 +991,16 @@ fragment float4 roomOilPaintingFragment(
                 float4 view = exterior.sample(s,w);
                 float paneCoverage = clearance*(1.0-.96*rail);
                 glassMask *= mix(paneCoverage,1.0,view.a);
-                col = mix(col,view.rgb,glassMask*.96);
+                float3 transmitted = view.rgb;
+                float reflection = sg.interiorSource.z*(1.0-daylight)*(1.0-view.a);
+                if (reflection > .001) {
+                    float2 towardSource = (sg.interiorSource.xy-u.windowRect.xy)*float2(.92,.75);
+                    float2 delta = (pane-towardSource)*float2(1.18,2.65);
+                    float glancing = .018+.023*pane.x*pane.x;
+                    float energy = reflection*glancing/(1.0+dot(delta,delta));
+                    transmitted = mix(transmitted,float3(.78,.35,.105),energy);
+                }
+                col = mix(col,transmitted,glassMask*.96);
                 glassMask *= 1.0-view.a;
             } else {
             glassMask *= smoothstep(0.004, 0.055, pigment);
