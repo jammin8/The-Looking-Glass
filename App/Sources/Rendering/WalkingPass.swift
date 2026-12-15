@@ -265,9 +265,13 @@ private struct CoatMesh {
             a + 0.5 * atan2(sin(b-a),cos(b-a))
         }
         let start = sections.count
-        slice(anchor + Point(0, 0.081, 0), 0, 0, u, 0.56)
-        slice(anchor, hind ? 0.071 : 0.058, 0.046, u, 0.62, between(-.pi/2,thigh))
-        slice((anchor + knee) * 0.5, hind ? 0.063 : 0.044, 0.038, u, 0.668, thigh)
+        let scapula = Point(-0.039, 0.096, -side * 0.68)
+        let shoulder = anchor + Point(0.009, 0.008, -side * 0.31)
+        slice(anchor + (hind ? Point(0,0.081,0) : scapula), 0, 0, u, 0.56)
+        slice(hind ? anchor : shoulder, hind ? 0.071 : 0.069, hind ? 0.046 : 0.054, u, 0.62, between(-.pi/2,thigh))
+        let upper = (anchor + knee) * 0.5
+        let elbowArc = Point(0.008,0.009,-side * 0.085)
+        slice(hind ? upper : upper + elbowArc, hind ? 0.063 : 0.051, 0.038, u, 0.668, thigh)
         slice(knee + (anchor - knee) * 0.18, 0.039, 0.032, u, 0.686, thigh, 4)
         slice(knee + (anchor + wrist - knee * 2) * 0.065, 0.036, 0.031, u, 0.694, between(thigh,shin), 4)
         slice(knee + (wrist - knee) * 0.18, 0.031, 0.026, u, 0.697, shin, 4)

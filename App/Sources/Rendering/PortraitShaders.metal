@@ -798,7 +798,9 @@ inline float paintedFrame(float2 w, int room, bool portrait) {
         float right = portrait ? .85 : .87;
         float jamb = portrait ? .44 : .45;
         float latch = portrait ? .70 : .72;
-        distance = min(abs(x-jamb)-.052,abs(x-latch)-.021);
+        float lintel = portrait ? .325-.235*x : .196-.207*x;
+        float casement = max(abs(x-latch)-.021,lintel-y);
+        distance = min(abs(x-jamb)-.052,casement);
         if (x < jamb) {
             float upper = portrait ? .266+.204*x : .236+.213*x;
             float lower = portrait ? .645+.058*x : .62+.053*x;
@@ -807,7 +809,9 @@ inline float paintedFrame(float2 w, int room, bool portrait) {
             float upper = portrait ? .307+.18*(1.0-x) : .247+.16*(1.0-x);
             float middle = portrait ? .52+.15*(1.0-x) : .486+.095*(1.0-x);
             float lower = portrait ? .736+.077*(1.0-x) : .721+.053*(1.0-x);
-            distance = min(distance,min(abs(x-right)-.012,min(abs(y-upper),min(abs(y-middle),abs(y-lower)))-.009));
+            float glazing = min(abs(x-right)-.012,min(abs(y-upper),min(abs(y-middle),abs(y-lower)))-.009);
+            distance = min(distance,max(glazing,lintel-y));
+            distance = min(distance,abs(y-lintel)-.012);
         }
     } else if (room == 0 && !portrait) {
         distance = min(abs(x-.5)-.052,abs(y-(.242-.07*x))-.006);
@@ -1022,7 +1026,8 @@ fragment float4 roomOilPaintingFragment(
                 float rail = paintedFrame(w,u.roomStyle,portrait);
                 if (u.roomStyle == 2) {
                     float gap = smoothstep(.49,.51,w.x)*invSmoothstep(portrait ? .668 : .69,portrait ? .685 : .71,w.x);
-                    clearance = mix(clearance,1.0,gap);
+                    float belowBeam = smoothstep(.0,.035,w.y-(portrait ? .39*w.x-.188 : .28*w.x-.161));
+                    clearance = mix(clearance,1.0,gap*belowBeam);
                 } else if (u.roomStyle == 3 && w.y < .39) {
                     float tracery = smoothstep(.004,.033,paint.r-paint.g*.81)*invSmoothstep(.0,.08,paint.b-paint.r);
                     rail = max(rail,tracery);
