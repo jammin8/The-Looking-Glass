@@ -66,6 +66,7 @@ struct RoamUniforms {
     float4 eyeCenters;
     float4 surfaceMotion;
     int paintedCoat;
+    float portraitScale;
 };
 
 struct CandleEmitterGPU {
@@ -618,7 +619,9 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
             float distance = (pawDelta.y + 0.003) / mix(0.018, 0.029, cushion);
             tightShadow = exp(-distance * distance) * pressure * 0.84 * strideBob * hopFade * r.spriteWeight;
         }
-        float2 softD = (uv - contact) / (sizeUV * shadowSpread * mix(float2(0.45, 0.072), float2(0.60, 0.105), cushion));
+        float2 shadowSize = sizeUV;
+        if (r.portraitScale > 0.0) shadowSize *= mix(1.0, 1.0/r.portraitScale, r.poseCrossfade);
+        float2 softD = (uv - contact) / (shadowSize * shadowSpread * mix(float2(0.45, 0.072), float2(0.60, 0.105), cushion));
         float softShadow = exp(-dot(softD, softD) * 1.4) * 0.42 * mix(0.24, 1.0, hopFade) * r.spriteWeight;
         float castShadow = 0.0;
         if (r.hasSpatialProbes != 0) {
@@ -691,7 +694,14 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
             }
             float4 dogA = sampleDogPose(roamingDogA, dogS, float2(sampleU, sampleV), sUV.y);
             float4 dogSample = dogA;
-            if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
+            if (r.portraitScale > 0.0) {
+                float2 restUV = (sUV - float2(0.5,kGroundOffset)) * r.portraitScale + float2(0.5,0.0808);
+                float4 portrait = sampleDogPose(roamingDogB, dogS, float2(restUV.x,1.0-restUV.y), restUV.y);
+                float2 coverage = float2(dogA.a,portrait.a) * float2(1.0-r.poseCrossfade,r.poseCrossfade);
+                float opacity = coverage.x + coverage.y;
+                dogSample.rgb = (dogA.rgb * coverage.x + portrait.rgb * coverage.y) / max(0.001,opacity);
+                dogSample.a = mix(opacity,smoothstep(.22,.78,opacity),4.0*r.poseCrossfade*(1.0-r.poseCrossfade));
+            } else if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
                 float4 dogB = sampleDogPose(roamingDogB, dogS, float2(sampleU, sampleV), sUV.y);
                 float blend = saturate(r.poseCrossfade);
                 if (r.paintedCoat != 0) {

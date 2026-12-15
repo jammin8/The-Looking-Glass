@@ -10,6 +10,10 @@ public struct CanineMotion: Sendable {
 
     public init() {}
 
+    public var restingPortraitWeight: Float {
+        1 - Self.ease((rise - 0.08) / 0.29)
+    }
+
     public mutating func steer(toward target: Float, moving: Bool, seconds: Float) -> Float {
         let dt = min(0.1, max(0, seconds))
         let current = heading ?? target

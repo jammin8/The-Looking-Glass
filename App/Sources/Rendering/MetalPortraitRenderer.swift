@@ -91,6 +91,7 @@ struct MetalRoamUniforms {
     var eyeCenters = SIMD4<Float>.zero
     var surfaceMotion = SIMD4<Float>.zero
     var paintedCoat: Int32 = 0
+    var portraitScale: Float = 0
 }
 
 struct MetalStrokeCardInstance {
@@ -1240,6 +1241,11 @@ final class MetalPortraitRenderer {
                     roamUniforms.spriteSizeUV = SIMD2(walk.framing.z, walk.framing.w)
                     roamUniforms.contactMotion = SIMD4(0, 0, 0, rState.contactMotion.w)
                     roamUniforms.poseCrossfade = 0
+                    if paintedThunder, walk.onBed, walk.motion.restingPortraitWeight > 0, let resting = heroDogLoafTex {
+                        roamTexB = resting
+                        roamUniforms.portraitScale = walk.framing.w / rState.spriteSizeUV.y
+                        roamUniforms.poseCrossfade = walk.motion.restingPortraitWeight
+                    }
                 }
                 telemetry.has3DRoaming = true
                 telemetry.roamingZone = rState.currentZone

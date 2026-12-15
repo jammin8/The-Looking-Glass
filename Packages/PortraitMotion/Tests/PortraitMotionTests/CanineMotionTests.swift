@@ -136,3 +136,23 @@ func continuousBedVelocity(rise: Float, distance: Float) {
     #expect(abs(route.sample(progress: 1).gaze) < 0.001)
     #expect(abs(route.sample(progress: 1).action?.balance ?? 0) < 0.001)
 }
+
+@Test(arguments: [12, 30, 60])
+func cushionHandoffFollowsRise(fps: Int) {
+    var dog = CanineMotion()
+    let dt = 1 / Float(fps)
+    #expect(dog.restingPortraitWeight == 1)
+    for moving in [true, false] {
+        var intermediate = 0
+        for _ in 0..<(fps * 2) {
+            let previous = dog.restingPortraitWeight
+            let speed = dog.steer(toward: -0.62, moving: moving, seconds: dt)
+            let weight = dog.restingPortraitWeight
+            #expect(moving ? weight <= previous : weight >= previous)
+            if weight > 0 && weight < 1 { intermediate += 1 }
+            if speed > 0 { #expect(weight == 0) }
+        }
+        #expect(intermediate >= fps / 5)
+        #expect(dog.restingPortraitWeight == (moving ? 0 : 1))
+    }
+}
