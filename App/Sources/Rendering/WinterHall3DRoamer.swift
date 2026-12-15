@@ -451,7 +451,7 @@ final class WinterHall3DRoamer {
         (pathQueue.last ?? segmentEndNode) == "daybed" ? .softBed : .floor
     }
 
-    func update(elapsedSeconds: Double, behavior: DogBehaviorFrame, drawableAspect: Float, allowDeparture: Bool = true) -> RoamingDogRenderState {
+    func update(elapsedSeconds: Double, behavior: DogBehaviorFrame, drawableAspect: Float, allowDeparture: Bool = true, continuousCoat: Bool = false) -> RoamingDogRenderState {
         let isSleeping = behavior.state.isAsleep
         if allowDeparture, behavior.movement == .walk, lastWalkStart != behavior.stateStartedAt {
             lastWalkStart = behavior.stateStartedAt
@@ -606,7 +606,11 @@ final class WinterHall3DRoamer {
         } else {
             targetWorldHeightM = 1.02
         }
-        currentSpriteHeightM += (targetWorldHeightM - currentSpriteHeightM) * min(1.0, Float(dt) * 7.0)
+        if continuousCoat && onChaise && motion.rise == 0 {
+            currentSpriteHeightM = targetWorldHeightM
+        } else {
+            currentSpriteHeightM += (targetWorldHeightM - currentSpriteHeightM) * min(1.0, Float(dt) * 7.0)
+        }
         let topUV = projectWorldToUV(SIMD3<Float>(worldPos.x, worldPos.y, worldPos.z + currentSpriteHeightM))
         let heightUV = max(0.012, min(0.85, topUV.y - footUV.y))
         let widthUV = heightUV / max(0.5, drawableAspect)
@@ -618,7 +622,8 @@ final class WinterHall3DRoamer {
         let lmU = max(0.0, min(1.0, (worldPos.x - fb.x) / max(0.01, fb.y - fb.x)))
         let lmV = max(0.0, min(1.0, (fb.w - worldPos.y) / max(0.01, fb.w - fb.z)))
 
-        let skipDaybedSelfOcc = (isHoppingDaybed && (airborne || supportSurfaceZ > 0)) || (onChaise && motion.rise > 0.08)
+        let restingMesh = onChaise && continuousCoat
+        let skipDaybedSelfOcc = restingMesh || (isHoppingDaybed && (airborne || supportSurfaceZ > 0)) || (onChaise && motion.rise > 0.08)
         let chaiseDepthBiasM: Float = (!hasDaybedPatch && !isMoving && currentNode == "daybed") ? 0.34 : 0
         var walkProjection: WalkProjection?
         var stance = SIMD2<Float>.zero
@@ -632,14 +637,14 @@ final class WinterHall3DRoamer {
             bodyLift = stride.bodyLift * (1 - restPoseBlend)
         }
         let floorPose = currentNode != "daybed" && currentNode != "window_seat" && motion.heading != nil
-        if !useChairPainting && (isMoving || floorPose || motion.rise > 0.08) {
-            let heading = motion.heading ?? 0
+        if !useChairPainting && (restingMesh || isMoving || floorPose || motion.rise > 0.08) {
+            let heading = motion.heading ?? target
             let forward = SIMD4<Float>(cos(heading), sin(heading), 0, 0)
             let right = SIMD4<Float>(sin(heading), -cos(heading), 0, 0)
             let basis = simd_float4x4(columns: (forward, SIMD4<Float>(0, 0, 1, 0), right, SIMD4(footPos, 1)))
             let h = heightUV * (1.34 / currentSpriteHeightM)
             let pose = CaninePose(motion: motion, flight: flight, compression: jumpCompression, seconds: Float(elapsedSeconds), landing: landing, action: action, gaze: gaze)
-            walkProjection = WalkProjection(motion: motion, pose: pose, origin: SIMD2(worldPos.x, worldPos.y), onBed: onChaise, transform: viewProjMat * basis,
+            walkProjection = WalkProjection(motion: motion, pose: pose, origin: SIMD2(worldPos.x, worldPos.y), onBed: onChaise, seconds: Float(dt), load: onChaise ? cushion.depth * liftOff : 0, transform: viewProjMat * basis,
                                             framing: SIMD4(footUV.x, footUV.y, h / max(0.5, drawableAspect), h))
         }
         let shadowUV = airborne ? projectWorldToUV(SIMD3<Float>(worldPos.x, worldPos.y, supportSurfaceZ)) : footUV

@@ -10,7 +10,7 @@ public struct CanineMotion: Sendable {
 
     public init() {}
 
-    public var restingPortraitWeight: Float {
+    public var foldedWeight: Float {
         1 - Self.ease((rise - 0.08) / 0.29)
     }
 

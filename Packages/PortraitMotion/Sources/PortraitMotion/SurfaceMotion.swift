@@ -67,3 +67,26 @@ public struct CushionResponse: Sendable {
         speed = (speed - rate * slope * seconds) * decay
     }
 }
+
+public struct CushionPrint: Sendable {
+    public private(set) var center = SIMD2<Float>.zero
+    public private(set) var pressure: Float = 0
+    private var initialized = false
+
+    public init() {}
+
+    public mutating func advance(at point: SIMD2<Float>, clearance: Float, load: Float, seconds: Float) {
+        let weight = max(0, min(1.32, load)) * (1 - CanineMotion.ease(clearance / 0.018))
+        let dt = min(0.25, max(0, seconds))
+        if initialized && dt == 0 { return }
+        if weight > 0 {
+            let offset = point - center
+            if offset.x * offset.x + offset.y * offset.y > 0.0009 { pressure = 0 }
+            center = point
+        }
+        let rate: Float = weight > pressure ? 31 : 13
+        pressure = initialized ? weight + (pressure - weight) * exp(-rate * dt) : weight
+        if pressure < 0.001 { pressure = 0 }
+        initialized = true
+    }
+}

@@ -91,7 +91,11 @@ struct MetalRoamUniforms {
     var eyeCenters = SIMD4<Float>.zero
     var surfaceMotion = SIMD4<Float>.zero
     var paintedCoat: Int32 = 0
-    var portraitScale: Float = 0
+    var bodyPressure: Float = 0
+    var paw0 = SIMD4<Float>.zero
+    var paw1 = SIMD4<Float>.zero
+    var paw2 = SIMD4<Float>.zero
+    var paw3 = SIMD4<Float>.zero
 }
 
 struct MetalStrokeCardInstance {
@@ -1142,7 +1146,8 @@ final class MetalPortraitRenderer {
                     elapsedSeconds: elapsedSeconds,
                     behavior: dog,
                     drawableAspect: aspect,
-                    allowDeparture: guestRoamer?.isWalking != true
+                    allowDeparture: guestRoamer?.isWalking != true,
+                    continuousCoat: companions.isEmpty && paintedThunder && usesLoafBlink && walkingPass != nil && oilGroundTex != nil
                 )
                 projectedBreathUV = roamer.projectedWindowBreathPaneUV()
                 chaiseCushionUV = rState.chaiseCushionUV
@@ -1233,7 +1238,9 @@ final class MetalPortraitRenderer {
                     }
                 }
                 if companions.isEmpty, usesLoafBlink, let walk = rState.walkProjection,
-                   let coat = roamingWalk2Tex, let pose = walkingPass?.encode(walk, coat: coat, portrait: heroDogLoafTex, portraitHeight: rState.spriteSizeUV.y, painted: paintedThunder, command: cmdBuf) {
+                   let coat = roamingWalk2Tex, let walkingPass, let pose = walkingPass.encode(walk, coat: coat, portrait: heroDogLoafTex, portraitHeight: rState.spriteSizeUV.y, painted: paintedThunder,
+                   blink: heroDogLoafBlinkTex, closure: blinkAmt, attention: uniforms.dogAttention,
+                   earMotion: uniforms.dogEarMotion, command: cmdBuf) {
                     roamTexA = pose
                     roamTexB = pose
                     roamUniforms.paintedCoat = paintedThunder ? 1 : 0
@@ -1242,10 +1249,12 @@ final class MetalPortraitRenderer {
                     roamUniforms.spriteSizeUV = SIMD2(walk.framing.z, walk.framing.w)
                     roamUniforms.contactMotion = SIMD4(0, 0, 0, rState.contactMotion.w)
                     roamUniforms.poseCrossfade = 0
-                    if paintedThunder, walk.onBed, walk.motion.restingPortraitWeight > 0, let resting = heroDogLoafTex {
-                        roamTexB = resting
-                        roamUniforms.portraitScale = walk.framing.w / rState.spriteSizeUV.y
-                        roamUniforms.poseCrossfade = walk.motion.restingPortraitWeight
+                    if paintedThunder {
+                        roamUniforms.bodyPressure = walk.motion.foldedWeight * walk.load
+                        roamUniforms.paw0 = walkingPass.impression(0)
+                        roamUniforms.paw1 = walkingPass.impression(1)
+                        roamUniforms.paw2 = walkingPass.impression(2)
+                        roamUniforms.paw3 = walkingPass.impression(3)
                     }
                 }
                 telemetry.has3DRoaming = true

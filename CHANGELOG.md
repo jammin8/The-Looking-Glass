@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Kept Thunder on one articulated body from rest through standing and back. Mapped blinks onto the moving face and made the painted cushion sink beneath his chest and each planted paw, then recover as he lifts off.
 - Kept each pupil visible from one pose at a time, tightened chest brushwork and softened the ear tips as Thunder stands.
 - Anchored the rig at the portrait’s eye line and kept facial brushwork on the skull through turns. The neck follows the corrected head position.
 - Aligned the resting face to each room camera through the overlap and rounded the leg joints as the paws unfold.

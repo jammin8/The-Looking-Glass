@@ -75,3 +75,26 @@ struct CushionTests {
         #expect(abs(cushion.depth - 1) < 0.00001)
     }
 }
+
+@Test(arguments: [12, 30, 60])
+func independentPawPressure(fps: Int) {
+    var front = CushionPrint()
+    var rear = CushionPrint()
+    let toe = SIMD2<Float>(0.67,0.28)
+    let heel = SIMD2<Float>(0.53,0.28)
+    let dt = 1 / Float(fps)
+    front.advance(at: toe, clearance: 0, load: 1, seconds: 0)
+    rear.advance(at: heel, clearance: 0.04, load: 1, seconds: 0)
+    #expect(front.pressure == 1 && rear.pressure == 0)
+    for _ in 0..<(fps / 2) {
+        let last = front.pressure
+        front.advance(at: heel, clearance: 0.025, load: 1, seconds: dt)
+        rear.advance(at: heel, clearance: 0, load: 1.29, seconds: dt)
+        #expect(front.center == toe && front.pressure <= last)
+        #expect(rear.center == heel && rear.pressure <= 1.29)
+    }
+    #expect(abs(front.pressure - 0.001503) < 0.00001)
+    #expect(rear.pressure > 1.28)
+    rear.advance(at: toe, clearance: 0, load: 0, seconds: dt)
+    #expect(rear.center == heel && rear.pressure > 0 && rear.pressure < 1.28)
+}

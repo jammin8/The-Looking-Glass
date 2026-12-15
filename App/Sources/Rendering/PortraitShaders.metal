@@ -66,7 +66,8 @@ struct RoamUniforms {
     float4 eyeCenters;
     float4 surfaceMotion;
     int paintedCoat;
-    float portraitScale;
+    float bodyPressure;
+    float4 paws[4];
 };
 
 struct CandleEmitterGPU {
@@ -598,7 +599,8 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
         const float kGroundOffset = r.flipX < -0.5 ? 0.20 : 0.0808;
         float2 sizeUV = max(r.spriteSizeUV, float2(0.012));
         float cushion = saturate(r.surfaceMotion.y);
-        float2 contact = r.footUV - float2(0.0, r.surfaceMotion.y * sizeUV.y * 0.056);
+        float seatDepth = r.flipX < -0.5 && r.paintedCoat != 0 ? 0.019 * r.surfaceMotion.y + 0.015 * r.bodyPressure : 0.056 * r.surfaceMotion.y;
+        float2 contact = r.footUV - float2(0.0, seatDepth * sizeUV.y);
         float2 quadBottomLeft = contact - sizeUV * float2(0.5, kGroundOffset);
 
         float heightAboveSurface = max(0.0, r.elevationM - r.supportElevationM);
@@ -620,7 +622,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
             tightShadow = exp(-distance * distance) * pressure * 0.84 * strideBob * hopFade * r.spriteWeight;
         }
         float2 shadowSize = sizeUV;
-        if (r.portraitScale > 0.0) shadowSize *= mix(1.0, 1.0/r.portraitScale, r.poseCrossfade);
+        if (r.flipX < -0.5) shadowSize *= mix(1.0,0.64,cushion);
         float2 softD = (uv - contact) / (shadowSize * shadowSpread * mix(float2(0.45, 0.072), float2(0.60, 0.105), cushion));
         float softShadow = exp(-dot(softD, softD) * 1.4) * 0.42 * mix(0.24, 1.0, hopFade) * r.spriteWeight;
         float castShadow = 0.0;
@@ -694,21 +696,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
             }
             float4 dogA = sampleDogPose(roamingDogA, dogS, float2(sampleU, sampleV), sUV.y);
             float4 dogSample = dogA;
-            if (r.portraitScale > 0.0) {
-                float2 restUV = (sUV - float2(0.5,kGroundOffset)) * r.portraitScale + float2(0.5,0.0808);
-                float4 portrait = sampleDogPose(roamingDogB, dogS, float2(restUV.x,1.0-restUV.y), restUV.y);
-                float2 maskUV = (restUV-float2(.73,.42))/float2(.24,.25);
-                float identity = invSmoothstep(.72,1.0,length(maskUV));
-                float weight = mix(r.poseCrossfade,smoothstep(.42,.58,r.poseCrossfade),identity);
-                float2 eyeCenter = restUV.x < .73 ? float2(.669,.541) : float2(.793,.547);
-                float2 eyeOffset = (restUV-eyeCenter)/float2(.061,.053);
-                float eyeMask = invSmoothstep(.58,1.0,length(eyeOffset));
-                weight = mix(weight,step(.5,r.poseCrossfade),eyeMask);
-                float2 coverage = float2(dogA.a,portrait.a) * float2(1.0-weight,weight);
-                float opacity = coverage.x + coverage.y;
-                dogSample.rgb = (dogA.rgb * coverage.x + portrait.rgb * coverage.y) / max(0.001,opacity);
-                dogSample.a = mix(opacity,smoothstep(.33,.67,opacity),4.0*r.poseCrossfade*(1.0-r.poseCrossfade));
-            } else if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
+            if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
                 float4 dogB = sampleDogPose(roamingDogB, dogS, float2(sampleU, sampleV), sUV.y);
                 float blend = saturate(r.poseCrossfade);
                 if (r.paintedCoat != 0) {
@@ -844,7 +832,32 @@ fragment float4 roomOilPaintingFragment(
     float3 patchTodTint = (float3(1.06, 1.08, 1.14) * wDay + float3(1.0, 1.0, 1.0) * wDusk + float3(0.36, 0.32, 0.36) * wNight) / wSum;
     bool impasto = sg.displayWhitePoint.w > 0.5;
     if (impasto) {
-        float3 ground = plateDusk.sample(s, texUV).rgb;
+        float2 fabric = texUV;
+        float foldLight = 1.0;
+        if (r.flipX < -0.5 && r.paintedCoat != 0 && r.padRoam1 > .001) {
+            float2 span = max(float2(.001),r.spriteSizeUV);
+            float2 bed = (uv-u.fireAnchorUV)/span;
+            if (abs(bed.y) < .24 && abs(bed.x) < .87) {
+                float sink = .019*r.surfaceMotion.y + .015*r.bodyPressure;
+                float2 belly = (bed + float2(.021,.033)) / float2(.316,.102);
+                float hollow = saturate(1.0-dot(belly,belly));
+                float depth = .034 * r.bodyPressure * hollow * hollow;
+                float pressure = 0;
+                float roll = 0;
+                for (int i=0; i<4; ++i) {
+                    float4 paw = r.paws[i];
+                    if (paw.z < .001) continue;
+                    float2 d = ((uv-paw.xy)/span + float2(0,sink+.012*paw.z))/float2(.112,.067);
+                    float edge = saturate(1.0-dot(d,d));
+                    float force = paw.z*edge*edge;
+                    pressure = max(pressure,force);
+                    roll += force*d.y;
+                }
+                fabric.y -= span.y * (depth + .024 * pressure);
+                foldLight += .45 * clamp(roll,-.5,.5) - .19*pressure - 3.5*depth;
+            }
+        }
+        float3 ground = plateDusk.sample(s, fabric).rgb * foldLight;
         float cloud = saturate(u.cloudAndWind.x);
         float3 skyWash = mix(float3(1.0), float3(0.64, 0.78, 0.98), cloud);
         float3 night = u.roomStyle == 1 || u.roomStyle == 2 ? float3(0.125, 0.17, 0.34) : float3(0.49, 0.46, 0.63);
@@ -1343,8 +1356,8 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
         float depth = (dot(d.xz,forward)-.055)*ring.mapping.w+.055;
         float side = dot(d.xz,float2(-forward.y,forward.x))*ring.mapping.w;
         float height = (d.y-.01)*ring.mapping.w+.01;
-        float muzzle = smoothstep(.112,.192,depth);
-        float2 faceUV = float2(.731-side*1.11,.502-height*1.22+.078*muzzle);
+        float muzzle = smoothstep(.112,.166,depth);
+        float2 faceUV = float2(.731-side*(1.11+.46*muzzle),.502-height*1.22+.059*muzzle);
         if (ring.center.w == 2) faceUV = float2(.722-side*1.80,.511-height*1.51);
         out.portrait = float3(faceUV,-paint);
     } else if (paint > 0.0) {
@@ -1362,6 +1375,8 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
 
 fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [[texture(0)]],
                            texture2d<float> portrait [[texture(1)]],
+                           texture2d<float> closedEyes [[texture(2)]],
+                           constant float &closure [[buffer(1)]],
                            constant int &painted [[buffer(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float2 mapped = painted != 0 ? in.uv * float2(1.017, 1.03) - float2(0.009, 0.052) : in.uv;
@@ -1377,6 +1392,11 @@ fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [
     color *= 0.84 + 0.28 * n.y + 0.09 * n.x;
     if (painted == 2 && in.portrait.z > .001) {
         float4 detail = portrait.sample(s,in.portrait.xy);
+        if (closure > .001 && in.portrait.y < .5) {
+            float2 eye = in.portrait.x < .73 ? float2(.669,.459) : float2(.793,.453);
+            float2 q = (in.portrait.xy-eye)/float2(.039,.032);
+            detail.rgb = mix(detail.rgb,closedEyes.sample(s,in.portrait.xy).rgb,closure*invSmoothstep(.42,1.0,dot(q,q)));
+        }
         color = mix(color,detail.rgb,detail.a*in.portrait.z);
     }
     return float4(color,1);

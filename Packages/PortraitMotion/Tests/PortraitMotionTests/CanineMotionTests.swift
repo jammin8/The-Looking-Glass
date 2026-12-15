@@ -138,22 +138,22 @@ func continuousBedVelocity(rise: Float, distance: Float) {
 }
 
 @Test(arguments: [12, 30, 60])
-func cushionHandoffFollowsRise(fps: Int) {
+func cushionFoldFollowsRise(fps: Int) {
     var dog = CanineMotion()
     let dt = 1 / Float(fps)
-    #expect(dog.restingPortraitWeight == 1)
+    #expect(dog.foldedWeight == 1)
     for moving in [true, false] {
         var intermediate = 0
         for _ in 0..<(fps * 2) {
-            let previous = dog.restingPortraitWeight
+            let previous = dog.foldedWeight
             let speed = dog.steer(toward: -0.62, moving: moving, seconds: dt)
-            let weight = dog.restingPortraitWeight
+            let weight = dog.foldedWeight
             #expect(moving ? weight <= previous : weight >= previous)
             if weight > 0 && weight < 1 { intermediate += 1 }
             if speed > 0 { #expect(weight == 0) }
         }
         #expect(intermediate >= fps / 5)
-        #expect(dog.restingPortraitWeight == (moving ? 0 : 1))
+        #expect(dog.foldedWeight == (moving ? 0 : 1))
     }
 }
 
@@ -170,7 +170,7 @@ func cushionRiseSequencesContact(fps: Int) {
         let heading = dog.heading ?? 0
         #expect(abs(heading - lastHeading) <= 3.91 * dt)
         lastHeading = heading
-        if dog.restingPortraitWeight > 0 {
+        if dog.foldedWeight > 0 {
             #expect(abs(heading + 0.34) < 0.001)
             #expect(abs(pose.hip - 0.106) < 0.001)
         }
@@ -187,13 +187,13 @@ func cushionRiseSequencesContact(fps: Int) {
 }
 
 @Test(arguments: [Float(-0.34), -0.86], [12, 30, 60])
-func cameraRegistrationCoversVisibleBlend(rest: Float, fps: Int) {
+func cameraRegistrationHoldsUntilUnfolding(rest: Float, fps: Int) {
     var dog = CanineMotion()
     for moving in [true,false] {
         for _ in 0..<(fps * 2) {
             let target = dog.cushionHeading(toward: moving ? 1.89 : rest, rest: rest)
             let speed = dog.steer(toward: target, moving: moving, seconds: 1 / Float(fps))
-            if dog.restingPortraitWeight > 0.10 { #expect(dog.portraitRegistration == 1) }
+            if dog.foldedWeight > 0.10 { #expect(dog.portraitRegistration == 1) }
             if speed > 0 { #expect(dog.portraitRegistration == 0) }
             if dog.rise < 0.3 { #expect(abs((dog.heading ?? 0) - rest) < 0.1) }
         }
