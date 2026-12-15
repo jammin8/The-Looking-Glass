@@ -925,7 +925,12 @@ fragment float4 roomOilPaintingFragment(
                 float clearance = (1.0-.90*lead)*(1.0-.82*wood);
                 bool portrait = u.resolution.y > u.resolution.x;
                 float bars = abs(abs(pane.x)-.34);
-                if (u.roomStyle == 2) bars = abs(pane.x + .12);
+                if (u.roomStyle == 2) {
+                    bars = abs(pane.x + .12);
+                    float rightJamb = portrait ? .365 : .425;
+                    float aperture = smoothstep(-.079,-.025,pane.x)*invSmoothstep(rightJamb-.055,rightJamb,pane.x);
+                    clearance = mix(clearance,1.0,aperture);
+                }
                 if (u.roomStyle == 0 || u.roomStyle == 3) bars = portrait ? bars : abs(pane.x);
                 float rail = invSmoothstep(.018,.046,bars);
                 float3 view = exterior.sample(s,w).rgb;
