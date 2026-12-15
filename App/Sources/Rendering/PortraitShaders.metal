@@ -578,7 +578,7 @@ inline bool dogCoversPixel(float2 uv, constant RoamUniforms& r) {
     return shadow || all(delta <= r.spriteSizeUV * float2(.6,1.02));
 }
 
-inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM, float3 patchTodTint,
+inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM, float3 patchTodTint, float stormCover,
     float breath, constant RoamUniforms& r, constant LivingHallFXUniforms& fx,
     texture2d<float> sceneFloorMask, texture2d<float> sceneLightmap,
     texture2d<float> roamingDogA, texture2d<float> roamingDogB) {
@@ -771,6 +771,12 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                     float3 reflection = mix(float3(0.046, 0.058, 0.076), float3(0.132, 0.101, 0.067), saturate(hearth));
                     litDog += (bounce + reflection * highlight) * openness * patchTodTint * (r.paintedCoat != 0 ? 0.24 : 1.0);
                 }
+                if (stormCover > 0.0) {
+                    float value = dot(litDog,float3(.26,.64,.10));
+                    float sunlit = smoothstep(.025,.19,litDog.r-litDog.b)*smoothstep(.035,.21,value);
+                    float3 diffuse = mix(litDog,float3(value),.56)*float3(.87,.93,1.02);
+                    litDog = mix(litDog,diffuse,stormCover*sunlit);
+                }
                 col = mix(col, litDog, clamp(finalAlpha, 0.0, 1.0));
             }
         }
@@ -834,6 +840,7 @@ fragment float4 roomOilPaintingFragment(
     float wSum = max(0.001, wDay + wDusk + wNight);
 
     float3 col;
+    float stormCover = 0.0;
     float3 patchTodTint = (float3(1.06, 1.08, 1.14) * wDay + float3(1.0, 1.0, 1.0) * wDusk + float3(0.36, 0.32, 0.36) * wNight) / wSum;
     bool impasto = !supportsGuest || sg.displayWhitePoint.w > 0.5;
     if (impasto) {
@@ -884,6 +891,7 @@ fragment float4 roomOilPaintingFragment(
                 float3 diffuse = mix(ground,float3(brightness),.32)*float3(.79,.94,1.12);
                 diffuse = (diffuse+.022)/(1.0+2.8*brightness);
                 ground = mix(ground,diffuse,cover);
+                stormCover = cover * daylight;
                 patchTodTint *= mix(float3(1.0),float3(.46,.54,.65),cover);
             }
             float reflected = saturate(1.0 - path.z - lamp);
@@ -942,9 +950,9 @@ fragment float4 roomOilPaintingFragment(
         float edge = max(abs(pane.x), max(-pane.y, pane.y + 1.0 - crown));
         glassMask = invSmoothstep(0.92, 1.0, edge);
         if (edge < 1.26 && (u.roomStyle == 0 || u.roomStyle == 3)) {
-            float blue = max(0.0,col.b-max(col.r,col.g));
-            float rim = invSmoothstep(1.04,1.26,edge)*smoothstep(.012,.105,blue);
-            col += float3(.069,.022,-.78)*(rim*blue);
+            float blue = max(0.0,col.b-mix(col.r,col.g,.74));
+            float rim = invSmoothstep(1.07,1.26,edge)*smoothstep(.003,.037,blue);
+            col += float3(.139,.026,-.90)*(rim*blue);
         }
         if (glassMask > 0.0) {
             float pigment = max(col.b, col.g);
@@ -1306,13 +1314,13 @@ fragment float4 roomOilPaintingFragment(
 
     bool guestBehind = guest.dogDepthM >= r.dogDepthM;
     if (drawGuest && guestBehind) {
-        col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, 1.0, guest, fx, sceneFloorMask, sceneLightmap, guestA, guestB);
+        col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, stormCover, 1.0, guest, fx, sceneFloorMask, sceneLightmap, guestA, guestB);
     }
     if (drawLead) {
-        col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, u.dogBreathAmount, r, fx, sceneFloorMask, sceneLightmap, roamingDogA, roamingDogB);
+        col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, stormCover, u.dogBreathAmount, r, fx, sceneFloorMask, sceneLightmap, roamingDogA, roamingDogB);
     }
     if (drawGuest && !guestBehind) {
-        col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, 1.0, guest, fx, sceneFloorMask, sceneLightmap, guestA, guestB);
+        col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, stormCover, 1.0, guest, fx, sceneFloorMask, sceneLightmap, guestA, guestB);
     }
 
     col += spectralLight(uv, u);

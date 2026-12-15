@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Replaced bright oval bird feet with splayed toes resting on the sill, neutralized blue spill along the stone window trim and softened warm coat highlights under cottage storm clouds.
 
 - Raised the garden sill beneath the songbird, softened blue spill around the stone frames, broke up lake reflections with crossed ripples and matched Thunder’s cottage light to the storm wash.
 - Anchored evening lights to individual buildings, preserved perched birds in front of painted window bars and foliage, and softened the cottage’s baked shafts of sunlight under cloud cover.

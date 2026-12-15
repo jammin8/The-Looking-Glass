@@ -19,3 +19,16 @@ func visitorsFlyPerchAndDepart(_ room: Int) {
     let active = WindowVisit(room: room, seconds: timed, requested: nil, sun: room == 0 || room == 3 ? -8 : 22, wet: room == 2, reduced: false)
     #expect(active.secret > 0 && active.secret < 1)
 }
+
+@Test(arguments: 0...3)
+func feetRestOnSillWithSeparatedToes(_ room: Int) {
+    let mesh = PerchingBird(room: room).vertices
+    let points = stride(from: 0, to: mesh.count, by: 2).map { mesh[$0] }
+    #expect(points.allSatisfy { $0.y >= -0.00001 })
+    for side: Float in [-1,1] {
+        let contact = points.filter { $0.x * side > 0 && $0.y < 0.00001 }
+        let forward = contact.filter { $0.z < -0.025 }
+        #expect(Set(forward.map { Int(($0.x * 1000).rounded()) }).count >= 3)
+        #expect(contact.contains { $0.z > 0 })
+    }
+}

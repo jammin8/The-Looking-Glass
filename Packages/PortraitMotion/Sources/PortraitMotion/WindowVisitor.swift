@@ -38,12 +38,13 @@ public struct PerchingBird: Sendable {
         let breast = [0xde6526, 0xffbc49, 0xf5e4ca, 0xddd3bb][room]
         let wing = [0x4f3934, 0x184257, 0x172846, 0x594033][room]
         let head = owl ? 0.247 : 0.217
-        func oval(_ origin: SIMD3<Float>, _ radius: SIMD3<Float>, _ rgb: Int, _ joint: Float, tilt: Float = 0) {
+        func oval(_ origin: SIMD3<Float>, _ radius: SIMD3<Float>, _ rgb: Int, _ joint: Float, tilt: Float = 0, splay: Float = 0) {
             let color = SIMD4<Float>(Float(rgb >> 16), Float((rgb >> 8) & 255), Float(rgb & 255), 255) / 255
             func point(_ i: Int, _ j: Int) -> SIMD4<Float> {
                 let u = Float(i) * .pi / 5, v = Float(j) * .pi / 6 - .pi / 2
                 var p = SIMD3(cos(v) * cos(u), sin(v), cos(v) * sin(u)) * radius
                 p.y += p.z * tilt
+                p.x += p.z * splay
                 return SIMD4(origin + p, joint)
             }
             for j in 0..<6 {
@@ -68,8 +69,16 @@ public struct PerchingBird: Sendable {
             let pupil = eye - SIMD3(0,0,owl ? 0.018 : 0.005)
             oval(pupil, SIMD3(repeating: owl ? 0.017 : 0.011), 0x140f16, 11)
             oval(pupil + SIMD3(-0.004,0.004,owl ? -0.016 : -0.010), SIMD3(repeating: 0.004), 0xffefd3, 11)
-            oval(SIMD3(side * 0.036,0.028,0), SIMD3(0.006,0.033,0.006), 0x916034, 10)
-            oval(SIMD3(side * 0.036,0.005,-0.014), SIMD3(0.016,0.005,0.029), 0xd99b48, 10)
+            let ankle = SIMD3<Float>(side * 0.036, 0.004, -0.007)
+            let width: Float = owl ? 0.007 : 0.005
+            oval(ankle + SIMD3(0,0.025,0), SIMD3(width,0.025,width), 0x674d40, 10)
+            for toe: Float in [-1,0,1] {
+                let reach: Float = toe == 0 ? 0.058 : 0.043
+                let spread = side * 0.18 + toe * 0.52
+                let center = ankle + SIMD3(spread * reach,0,-reach) * 0.5
+                oval(center, SIMD3(width,0.004,reach * 0.55), toe == 0 ? 0x997052 : 0x765340, 10, splay: -spread)
+            }
+            oval(ankle + SIMD3(0,0,0.014), SIMD3(width,0.004,0.018), 0x60483b, 10)
             oval(SIMD3(side * 0.079,0.127,0.031), SIMD3(0.026,0.058,0.112), wing, 12, tilt: -0.46)
             for i in 0..<5 {
                 let n = Float(i)
