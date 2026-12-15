@@ -218,7 +218,7 @@ private struct CoatMesh {
         let k = TwoBoneIKSolver.solve(hip: v(anchor), targetPaw: v(wrist), upperLen: hind ? 0.152 : 0.163,
                                       lowerLen: hind ? 0.139 : 0.150, bendForward: hind).kneePosition
         let bend = Point(Float(k.z), max(0.036, Float(k.y)), Float(k.x))
-        let extensionWeight = hind ? trailing * 0.24 : CanineMotion.ease(pose.reach / 0.145) * 0.32
+        let extensionWeight = hind ? 0.13 + trailing * 0.11 : CanineMotion.ease(pose.reach / 0.145) * 0.32
         let articulated = bend + ((anchor + wrist) * 0.5 - bend) * extensionWeight
         let tucked = Point(hind ? -0.192 : 0.072,0.049,side * 1.37)
         let knee = articulated + (tucked - articulated) * fold
@@ -237,9 +237,10 @@ private struct CoatMesh {
         slice(knee + (anchor + wrist - knee * 2) * 0.065, 0.036, 0.031, u, 0.694, between(thigh,shin), 4)
         slice(knee + (wrist - knee) * 0.18, 0.031, 0.026, u, 0.697, shin, 4)
         slice((knee + wrist) * 0.5, 0.027, 0.022, u, 0.699, shin, 4)
-        slice(wrist + (knee - wrist) * 0.10, 0.021, 0.020, u, 0.705, shin, 4)
-        slice(wrist, 0.022, 0.019, u, 0.707, between(shin,ankle), 4)
-        slice(wrist + (paw - wrist) * 0.32, 0.018, 0.017, u, 0.71, ankle, 4)
+        let round = wrist + (knee + paw - wrist * 2) * (hind ? 0.081 : 0.042)
+        slice(wrist + (knee - wrist) * 0.19, 0.023, 0.020, u, 0.705, shin, 4)
+        slice(round, 0.022, 0.020, u, 0.707, between(shin,ankle), 4)
+        slice(wrist + (paw - wrist) * 0.38, 0.019, 0.018, u, 0.71, ankle, 4)
         slice(paw - Point(0.007, 0, 0), 0.017, 0.018, u, 0.715, ankle, 4)
         slice(paw, 0, 0, u, 0.715, ankle, 4)
         oval(paw + Point(0.005, 0.002, 0), Point(0.037 + 0.008 * fold, 0.017 + 0.006 * fold, 0.026 + 0.006 * fold), 4)

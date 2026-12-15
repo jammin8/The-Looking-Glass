@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Bounded shadow shading to the projected footprint, evaluated all four pressure marks together and specialized the solo painted render path after the iPad recorded late frames. Rounded the hocks and kept the nose dark through turns.
 - Matched the face paint to the angle of the head so the nose keeps its silhouette in profile. Added lower-leg brushwork, softer ear roots, pressure shadows under individual toes and a Debug capture option for both transitions.
 - Reworked folded knees, the chest ruff and painted markings after the first continuous rig stretched the paws and left a circular seam around the face. The same paint coordinates now meet across adjoining surfaces at rest.
 - Kept Thunder on one articulated body from rest through standing and back. Mapped blinks onto the moving face and made the painted cushion sink beneath his chest and each planted paw, then recover as he lifts off.

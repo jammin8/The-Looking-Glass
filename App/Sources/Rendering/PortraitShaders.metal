@@ -67,7 +67,10 @@ struct RoamUniforms {
     float4 surfaceMotion;
     int paintedCoat;
     float bodyPressure;
-    float4 paws[4];
+    float4 pawX;
+    float4 pawY;
+    float4 pressure;
+    float2 shadowExtent;
 };
 
 struct CandleEmitterGPU {
@@ -565,12 +568,14 @@ inline float4 sampleDogPose(texture2d<float> pose, sampler filtering, float2 coo
     return mix(center, softened, invSmoothstep(0.18, 0.29, height));
 }
 
+constant bool supportsGuest [[function_constant(0)]];
+
 inline bool dogCoversPixel(float2 uv, constant RoamUniforms& r) {
     if (r.isActive == 0 || r.spriteWeight <= 0.005) return false;
-    float2 extent = max(r.spriteSizeUV, float2(0.012));
-    float2 delta = max(float2(0.0), abs(uv - r.footUV) - abs(float2(r.surfaceMotion.x, r.contactMotion.w)));
-    float2 castExtent = 0.52 * abs(r.castShadowDirUV) + 2.5 * max(extent * float2(0.48, 0.055), abs(r.castShadowDirUV) * float2(0.85, 0.90));
-    return all(delta <= max(extent * float2(1.5, 1.05), castExtent + float2(0.0, 0.05 * extent.y)));
+    float2 relative = uv - r.footUV;
+    float2 delta = abs(relative);
+    bool shadow = all(abs(relative - float2(r.surfaceMotion.x, r.contactMotion.w)) <= r.shadowExtent);
+    return shadow || all(delta <= r.spriteSizeUV * float2(.6,1.02));
 }
 
 inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM, float3 patchTodTint,
@@ -593,7 +598,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
         float depthShade = mix(1.0, 0.80, smoothstep(3.5, 11.0, r.dogDepthM));
         float3 dogTint = hallCalibrated * depthShade * mix(patchTodTint, float3(1.0, 0.83, 0.67), 0.28);
 
-        if (r.hasSpatialProbes == 2) {
+        if (!supportsGuest || r.hasSpatialProbes == 2) {
             dogTint = mix(float3(1.0), spatialRel, 0.26) * patchTodTint * depthShade;
         }
         const float kGroundOffset = r.flipX < -0.5 ? 0.20 : 0.0808;
@@ -658,7 +663,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                     float4 r1 = roamingDogA.sample(dogS, float2(clamp(sampleU - blurDu, 0.0, 1.0), clamp(reflV - blurDv, 0.0, 1.0)));
                     float4 r2 = roamingDogA.sample(dogS, float2(clamp(sampleU + blurDu, 0.0, 1.0), clamp(reflV + blurDv, 0.0, 1.0)));
                     float4 rSample = (r0 * 0.5 + r1 * 0.25 + r2 * 0.25);
-                    if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
+                    if (supportsGuest && r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
                         float4 rb = roamingDogB.sample(dogS, float2(sampleU, reflV));
                         rSample = mix(rSample, rb, clamp(r.poseCrossfade, 0.0, 1.0));
                     }
@@ -681,7 +686,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
             float breathOffsetV = breath * 0.008 * clamp(r.padRoam0, 0.0, 1.0) * breathZone;
             float sampleU = (r.flipX > 0.5) ? (1.0 - sUV.x) : sUV.x;
             float sampleV = clamp(1.0 - sUV.y + breathOffsetV, 0.001, 0.999);
-            if (r.eyeCenters.x > 0.0 && any(r.surfaceMotion.zw != float2(0.0))) {
+            if (supportsGuest && r.eyeCenters.x > 0.0 && any(r.surfaceMotion.zw != float2(0.0))) {
                 float2 headUV = float2(sampleU, sampleV);
                 float2 neck = (headUV - float2(0.728, 0.444)) / float2(0.273, 0.315);
                 float lift = invSmoothstep(0.38, 1.0, dot(neck, neck));
@@ -696,7 +701,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
             }
             float4 dogA = sampleDogPose(roamingDogA, dogS, float2(sampleU, sampleV), sUV.y);
             float4 dogSample = dogA;
-            if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
+            if (supportsGuest && r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
                 float4 dogB = sampleDogPose(roamingDogB, dogS, float2(sampleU, sampleV), sUV.y);
                 float blend = saturate(r.poseCrossfade);
                 if (r.paintedCoat != 0) {
@@ -727,7 +732,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                 float3 litDog = dogLin * dogTint * bodyGrad * footAO;
                 float bouncedLight = cushion * shadowDetail * smoothstep(0.015, 0.85, dogSample.a);
                 litDog += float3(0.007, 0.005, 0.004) * bouncedLight;
-                if (r.hasSpatialProbes == 2) {
+                if (!supportsGuest || r.hasSpatialProbes == 2) {
                     float3 incident = mix(r.warmIrradiance.rgb, r.coolIrradiance.rgb, smoothstep(0.15,0.85,sUV.x));
                     float exposure = smoothstep(kGroundOffset,0.56,sUV.y);
                     litDog += incident * exposure * (0.34*dogLin + 0.073*sqrt(dogLin));
@@ -754,7 +759,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                         litDog += grazing * (0.05 + 0.52 * sqrt(dogLin)) * smoothstep(0.22, 0.42, sUV.y);
                     }
                 }
-                if (r.eyeCenters.x > 0.0 && r.poseCrossfade < 0.96) {
+                if (supportsGuest && r.eyeCenters.x > 0.0 && r.poseCrossfade < 0.96) {
                     float2 eye = sampleU < 0.727 ? r.eyeCenters.xy : r.eyeCenters.zw;
                     float2 local = (float2(sampleU, sampleV) - eye) * 1024.0;
                     float2 iris = local / float2(12.0, 7.5);
@@ -774,7 +779,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
     return col;
 }
 
-constant bool supportsGuest [[function_constant(0)]];
+
 
 fragment float4 roomOilPaintingFragment(
     FullscreenVertexOut in [[stage_in]],
@@ -830,7 +835,7 @@ fragment float4 roomOilPaintingFragment(
 
     float3 col;
     float3 patchTodTint = (float3(1.06, 1.08, 1.14) * wDay + float3(1.0, 1.0, 1.0) * wDusk + float3(0.36, 0.32, 0.36) * wNight) / wSum;
-    bool impasto = sg.displayWhitePoint.w > 0.5;
+    bool impasto = !supportsGuest || sg.displayWhitePoint.w > 0.5;
     if (impasto) {
         float2 fabric = texUV;
         float foldLight = 1.0;
@@ -842,20 +847,14 @@ fragment float4 roomOilPaintingFragment(
                 float2 belly = (bed + float2(.021,.033)) / float2(.316,.102);
                 float hollow = saturate(1.0-dot(belly,belly));
                 float depth = .034 * r.bodyPressure * hollow * hollow;
-                float pressure = 0;
-                float roll = 0;
-                float contactShade = 0;
-                for (int i=0; i<4; ++i) {
-                    float4 paw = r.paws[i];
-                    if (paw.z < .001) continue;
-                    float2 d = ((uv-paw.xy)/span + float2(0,sink+.012*paw.z))/float2(.112,.067);
-                    float edge = saturate(1.0-dot(d,d));
-                    float force = paw.z*edge*edge;
-                    pressure = max(pressure,force);
-                    roll += force*d.y;
-                    float2 pad = d * float2(1.85,3.5);
-                    contactShade = max(contactShade,paw.z*saturate(1.0-dot(pad,pad)));
-                }
+                float4 dx = (uv.x-r.pawX) / (.112*span.x);
+                float4 dy = ((uv.y-r.pawY)/span.y+sink+.012*r.pressure)/.067;
+                float4 edge = saturate(1.0-dx*dx-dy*dy);
+                float4 force = r.pressure*edge*edge;
+                float4 pad = r.pressure*saturate(1.0-3.4225*dx*dx-12.25*dy*dy);
+                float pressure = max(max(force.x,force.y),max(force.z,force.w));
+                float contactShade = max(max(pad.x,pad.y),max(pad.z,pad.w));
+                float roll = dot(force,dy);
                 fabric.y -= span.y * (depth + .024 * pressure);
                 foldLight += .45 * clamp(roll,-.5,.5) - .13*pressure - .31*contactShade - 3.5*depth;
             }
@@ -984,7 +983,7 @@ fragment float4 roomOilPaintingFragment(
         }
     }
 
-    float daybedWeight = (r.isActive != 0) ? clamp(r.daybedPatchWeight, 0.0, 1.0) : 1.0;
+    float daybedWeight = !supportsGuest ? 0.0 : (r.isActive != 0) ? clamp(r.daybedPatchWeight, 0.0, 1.0) : 1.0;
     bool hasAsleepPatch = (dogAsleepPatch.get_width() > 4);
     float sleepCrossfade = hasAsleepPatch ? clamp(u.dogPoseBlend, 0.0, 1.0) : 0.0;
     float awakeWeight = (1.0 - sleepCrossfade) * daybedWeight;
@@ -1365,7 +1364,7 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
         height = height*cos(bind.w) - depth*sin(bind.w);
         float muzzle = smoothstep(.112,.166,reach);
         float2 faceUV = float2(.731-side*(1.11+.46*muzzle),.502-height*1.22+.059*muzzle);
-        if (ring.center.w == 1 && reach > .15) faceUV.y += .017;
+        if (ring.center.w == 1 && reach > .15) faceUV = float2(.731-side*.74,.574-height*.65);
         if (ring.center.w == 2) faceUV = float2(.722-side*1.80,.511-height*1.51);
         float faceWeight = ring.center.w == 2 ? 1.0 : smoothstep(.005,.094,reach);
         float frontal = saturate(-paint-.001);

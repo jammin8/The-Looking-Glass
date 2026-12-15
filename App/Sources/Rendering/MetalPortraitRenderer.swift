@@ -92,10 +92,20 @@ struct MetalRoamUniforms {
     var surfaceMotion = SIMD4<Float>.zero
     var paintedCoat: Int32 = 0
     var bodyPressure: Float = 0
-    var paw0 = SIMD4<Float>.zero
-    var paw1 = SIMD4<Float>.zero
-    var paw2 = SIMD4<Float>.zero
-    var paw3 = SIMD4<Float>.zero
+    var pawX = SIMD4<Float>.zero
+    var pawY = SIMD4<Float>.zero
+    var pressure = SIMD4<Float>.zero
+    var shadowExtent = SIMD2<Float>.zero
+
+    mutating func boundShadow() {
+        let spread = 1 + max(0,elevationM - supportElevationM) * 0.8
+        let cast = SIMD2(abs(castShadowDirUV.x),abs(castShadowDirUV.y))
+        let width = max(spriteSizeUV.x * 0.48,cast.x * 0.85)
+        let height = max(spriteSizeUV.y * 0.055,cast.y * 0.90)
+        let ambient = spriteSizeUV * SIMD2<Float>(1.44,0.26) * spread
+        let reach = cast * 0.52 + SIMD2(width,height) * 2.4
+        shadowExtent = SIMD2(max(ambient.x,reach.x),max(ambient.y,reach.y) + 0.06 * spriteSizeUV.y)
+    }
 }
 
 struct MetalStrokeCardInstance {
@@ -1251,10 +1261,12 @@ final class MetalPortraitRenderer {
                     roamUniforms.poseCrossfade = 0
                     if paintedThunder {
                         roamUniforms.bodyPressure = walk.motion.foldedWeight * walk.load
-                        roamUniforms.paw0 = walkingPass.impression(0)
-                        roamUniforms.paw1 = walkingPass.impression(1)
-                        roamUniforms.paw2 = walkingPass.impression(2)
-                        roamUniforms.paw3 = walkingPass.impression(3)
+                        for i in 0..<4 {
+                            let mark = walkingPass.impression(i)
+                            roamUniforms.pawX[i] = mark.x
+                            roamUniforms.pawY[i] = mark.y
+                            roamUniforms.pressure[i] = mark.z
+                        }
                     }
                 }
                 telemetry.has3DRoaming = true
@@ -1398,6 +1410,8 @@ final class MetalPortraitRenderer {
                 illuminate(&roamUniforms)
                 illuminate(&guestUniforms)
             }
+            roamUniforms.boundShadow()
+            guestUniforms.boundShadow()
             let hasFireFlip = (fireFlipbookTex != nil)
             let yuleLiveGain: Float = showYuleTree ? Float(snapshot.lighting.candlelight) : 0.0
 
@@ -1472,7 +1486,9 @@ final class MetalPortraitRenderer {
             finalPass.colorAttachments[0].loadAction = .dontCare
             finalPass.colorAttachments[0].storeAction = .store
             if let enc = cmdBuf.makeRenderCommandEncoder(descriptor: finalPass) {
-                enc.setRenderPipelineState(guestUniforms.isActive == 0 ? (soloHallPipeline ?? oilPaintingPipeline) : oilPaintingPipeline)
+                let soloRig = guestUniforms.isActive == 0 && oilGroundTex != nil && roamUniforms.hasSpatialProbes == 2 &&
+                    roamUniforms.flipX < -0.5 && roamUniforms.daybedPatchWeight == 0 && roamUniforms.poseCrossfade == 0
+                enc.setRenderPipelineState(soloRig ? (soloHallPipeline ?? oilPaintingPipeline) : oilPaintingPipeline)
                 enc.setFragmentTexture(activeBaseDay, index: 0)
                 enc.setFragmentTexture(activeBaseDusk, index: 1)
                 enc.setFragmentTexture(activeBaseNight, index: 2)
