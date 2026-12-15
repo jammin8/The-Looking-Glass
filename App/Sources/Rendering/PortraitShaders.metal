@@ -65,6 +65,7 @@ struct RoamUniforms {
     float4 contactMotion;
     float4 eyeCenters;
     float4 surfaceMotion;
+    int paintedCoat;
 };
 
 struct CandleEmitterGPU {
@@ -686,7 +687,13 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
             float4 dogSample = dogA;
             if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
                 float4 dogB = sampleDogPose(roamingDogB, dogS, float2(sampleU, sampleV), sUV.y);
-                dogSample = mix(dogA, dogB, clamp(r.poseCrossfade, 0.0, 1.0));
+                float blend = saturate(r.poseCrossfade);
+                if (r.paintedCoat != 0) {
+                    float2 eye = sampleU < 0.727 ? r.eyeCenters.xy : r.eyeCenters.zw;
+                    float2 lid = (float2(sampleU, sampleV) - eye) / float2(0.036, 0.027);
+                    blend *= invSmoothstep(0.43, 1.0, dot(lid, lid));
+                }
+                dogSample = mix(dogA, dogB, blend);
             }
             float finalAlpha = dogSample.a * depthVis * r.spriteWeight;
             if (cushion > 0.01 && sUV.y < 0.25 && dogSample.a < 0.995) {
@@ -698,6 +705,10 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
             }
             if (finalAlpha > 0.004) {
                 float3 dogLin = pow(max(dogSample.rgb, float3(0.0)), float3(0.91));
+                if (r.paintedCoat != 0) {
+                    float value = dot(dogLin, float3(0.2126, 0.7152, 0.0722));
+                    dogLin = mix(dogLin, float3(value), 0.19) * float3(0.62, 0.76, 0.91);
+                }
                 float shadowDetail = smoothstep(0.30, 0.53, sUV.y) * invSmoothstep(0.015, 0.16, dot(dogLin, float3(0.2126, 0.7152, 0.0722)));
                 dogLin += 0.145 * shadowDetail * sqrt(dogLin);
                 float bodyGrad = mix(0.74, 1.08, smoothstep(kGroundOffset, 0.72, sUV.y));
@@ -735,7 +746,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                     float3 bounce = float3(0.040, 0.020, 0.009) * exp(-dot(iris, iris)) * (0.75 + 0.45 * hearth);
                     float highlight = exp(-dot(glint, glint));
                     float3 reflection = mix(float3(0.046, 0.058, 0.076), float3(0.132, 0.101, 0.067), saturate(hearth));
-                    litDog += (bounce + reflection * highlight) * openness * patchTodTint;
+                    litDog += (bounce + reflection * highlight) * openness * patchTodTint * (r.paintedCoat != 0 ? 0.24 : 1.0);
                 }
                 col = mix(col, litDog, clamp(finalAlpha, 0.0, 1.0));
             }
@@ -1207,10 +1218,13 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
     return out;
 }
 
-fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [[texture(0)]]) {
+fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [[texture(0)]],
+                           constant int &painted [[buffer(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float4 fur = coat.sample(s, in.uv);
-    float3 pale = coat.sample(s, float2(0.35, 0.645) + fract(in.uv * 5.0) * 0.029).rgb;
+    float2 mapped = painted != 0 ? in.uv * float2(1.017, 1.03) - float2(0.009, 0.052) : in.uv;
+    float4 fur = coat.sample(s, mapped);
+    float2 ivory = painted != 0 ? float2(0.32, 0.528) : float2(0.35, 0.645);
+    float3 pale = coat.sample(s, ivory + fract(in.uv * 5.0) * 0.029).rgb;
     float3 color = mix(pale, fur.rgb, fur.a);
     if (in.material > 3.5) color = mix(pale, color, 0.23);
     else if (in.material > 2.5) color = float3(0.78, 0.63, 0.43);

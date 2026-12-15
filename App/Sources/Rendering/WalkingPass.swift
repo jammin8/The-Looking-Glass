@@ -185,7 +185,7 @@ final class WalkingPass {
 
     func contains(_ texture: any MTLTexture) -> Bool { texture === target }
 
-    func encode(_ walk: WalkProjection, coat: any MTLTexture, command: any MTLCommandBuffer) -> (any MTLTexture)? {
+    func encode(_ walk: WalkProjection, coat: any MTLTexture, painted: Bool, command: any MTLCommandBuffer) -> (any MTLTexture)? {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .clear
@@ -200,6 +200,8 @@ final class WalkingPass {
         encoder.setRenderPipelineState(pipeline)
         encoder.setDepthStencilState(depthState)
         encoder.setFragmentTexture(coat, index: 0)
+        var paintedCoat: Int32 = painted ? 1 : 0
+        encoder.setFragmentBytes(&paintedCoat, length: MemoryLayout<Int32>.stride, index: 0)
         var transform = walk.transform
         var framing = walk.framing
         encoder.setVertexBytes(&transform, length: MemoryLayout<simd_float4x4>.stride, index: 1)

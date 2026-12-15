@@ -91,6 +91,7 @@ struct MetalRoamUniforms {
     var contactMotion = SIMD4<Float>.zero
     var eyeCenters = SIMD4<Float>.zero
     var surfaceMotion = SIMD4<Float>.zero
+    var paintedCoat: Int32 = 0
 }
 
 struct MetalStrokeCardInstance {
@@ -270,6 +271,7 @@ final class MetalPortraitRenderer {
         } else {
             let loaded = try await CompanionLibrary.shared.load(from: url)
             guard let lead = loaded.first else { return }
+            paintedThunder = false
             companions = loaded
             usesLoafBlink = true
             heroDogLoafTex = lead[.restSphinx]
@@ -313,6 +315,7 @@ final class MetalPortraitRenderer {
     private var manualMove = false
     private var walkingPass: WalkingPass?
     private var usesLoafBlink = false
+    private var paintedThunder = false
     var pendingDogCue: Cue?
 
     private var slowRoomCache: (any MTLTexture)?
@@ -554,9 +557,10 @@ final class MetalPortraitRenderer {
             oilPlateHearthDuskTex = hasLightGroups ? nil : loadOilRGB("plate_dusk_hearth")
             hasHearthPlate = hasLightGroups ? Self.bundledImageURL("plate_dusk_hearth", subdirectory: oilDir) != nil : oilPlateHearthDuskTex != nil
             oilPlateSummerDuskTex = hasLightGroups ? nil : loadOilRGB("plate_dusk_summer")
-            oilDogAwakePatchTex = !companions.isEmpty && style == .candlelitWinterHall ? nil : loadOilStraightRGBA("dog_chair_patch")
-            oilDogBlinkPatchTex = !companions.isEmpty && style == .candlelitWinterHall ? nil : loadOilStraightRGBA("dog_chair_blink_patch") ?? loadOilStraightRGBA("dog_blink_patch")
-            oilDogAsleepPatchTex = !companions.isEmpty && style == .candlelitWinterHall ? nil : loadOilStraightRGBA("dog_asleep_patch")
+            let separateDog = style == .candlelitWinterHall && (paintedThunder || !companions.isEmpty)
+            oilDogAwakePatchTex = separateDog ? nil : loadOilStraightRGBA("dog_chair_patch")
+            oilDogBlinkPatchTex = separateDog ? nil : loadOilStraightRGBA("dog_chair_blink_patch") ?? loadOilStraightRGBA("dog_blink_patch")
+            oilDogAsleepPatchTex = separateDog ? nil : loadOilStraightRGBA("dog_asleep_patch")
             seasonWinterOverlayTex = loadOilStraightRGBA("season_winter_yule_tree_overlay")
 
             func loadSharedRGB(_ name: String) -> (any MTLTexture)? {
@@ -790,14 +794,26 @@ final class MetalPortraitRenderer {
             return nil
         }
 
+        paintedThunder = false
         usesLoafBlink = thunderBundled
         if thunderBundled {
-            heroDogLoafTex = loadSprite(["thunder_rest_loaf"])
-            heroDogLoafBlinkTex = loadSprite(["thunder_rest_loaf_blink"])
+            if let rest = loadSprite(["thunder_oil_rest"]),
+               let blink = loadSprite(["thunder_oil_blink"]),
+               let coat = loadSprite(["thunder_oil_coat"]),
+               rest.width == rest.height, rest.width == blink.width, rest.height == blink.height,
+               coat.width == coat.height {
+                paintedThunder = true
+                heroDogLoafTex = rest
+                heroDogLoafBlinkTex = blink
+                roamingWalk2Tex = coat
+            } else {
+                heroDogLoafTex = loadSprite(["thunder_rest_loaf"])
+                heroDogLoafBlinkTex = loadSprite(["thunder_rest_loaf_blink"])
+                roamingWalk2Tex = loadSprite(["thunder_walk_right_02"])
+            }
             heroDogSphinxTex = heroDogLoafTex
             heroDogAsleepTex = heroDogLoafBlinkTex
             roamingWalk1Tex = loadSprite(["thunder_walk_right_01"])
-            roamingWalk2Tex = loadSprite(["thunder_walk_right_02"])
             roamingWalk3Tex = loadSprite(["thunder_walk_right_03"])
             roamingSitWindowTex = loadSprite(["thunder_sit_window"])
             roamingRestSphinxTex = heroDogSphinxTex
@@ -815,7 +831,7 @@ final class MetalPortraitRenderer {
             roamingRestSphinxTex = heroDogSphinxTex ?? loadSprite(["spotted_rest_sphinx", "spotted_hearth_sphinx_sprite"])
             roamingRestAsleepTex = heroDogAsleepTex ?? loadSprite(["spotted_rest_asleep", "spotted_asleep_sprite"])
         }
-        print("[LookingGlass] Loaded hero dog sprites (\(thunderBundled ? "thunder" : "spotted")): loaf=\(heroDogLoafTex != nil) walk=\(roamingWalk1Tex != nil && roamingWalk2Tex != nil && roamingWalk3Tex != nil) sitWin=\(roamingSitWindowTex != nil) sphinx=\(roamingRestSphinxTex != nil) asleep=\(roamingRestAsleepTex != nil)")
+        print("[LookingGlass] Loaded hero dog sprites painted=\(paintedThunder) (\(thunderBundled ? "thunder" : "spotted")): loaf=\(heroDogLoafTex != nil) walk=\(roamingWalk1Tex != nil && roamingWalk2Tex != nil && roamingWalk3Tex != nil) sitWin=\(roamingSitWindowTex != nil) sphinx=\(roamingRestSphinxTex != nil) asleep=\(roamingRestAsleepTex != nil)")
     }
 
     func welcomeViewer() {
@@ -1159,13 +1175,17 @@ final class MetalPortraitRenderer {
                     if companions.isEmpty {
                         roamUniforms.surfaceMotion.z = uniforms.dogAttention
                         roamUniforms.surfaceMotion.w = uniforms.dogEarMotion
-                        roamUniforms.eyeCenters = SIMD4<Float>(684, 469, 805, 466) / 1024
+                        roamUniforms.paintedCoat = paintedThunder ? 1 : 0
+                        roamUniforms.eyeCenters = paintedThunder
+                            ? SIMD4<Float>(839, 576, 994, 568) / 1254
+                            : SIMD4<Float>(684, 469, 805, 466) / 1024
                     }
                 }
                 if companions.isEmpty, usesLoafBlink, let walk = rState.walkProjection,
-                   let coat = roamingWalk2Tex, let pose = walkingPass?.encode(walk, coat: coat, command: cmdBuf) {
+                   let coat = roamingWalk2Tex, let pose = walkingPass?.encode(walk, coat: coat, painted: paintedThunder, command: cmdBuf) {
                     roamTexA = pose
                     roamTexB = pose
+                    roamUniforms.paintedCoat = paintedThunder ? 1 : 0
                     roamUniforms.flipX = -1
                     roamUniforms.eyeCenters = .zero
                     roamUniforms.spriteSizeUV = SIMD2(walk.framing.z, walk.framing.w)
