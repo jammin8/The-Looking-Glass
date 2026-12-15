@@ -884,6 +884,7 @@ fragment float4 roomOilPaintingFragment(
                 float3 diffuse = mix(ground,float3(brightness),.32)*float3(.79,.94,1.12);
                 diffuse = (diffuse+.022)/(1.0+2.8*brightness);
                 ground = mix(ground,diffuse,cover);
+                patchTodTint *= mix(float3(1.0),float3(.46,.54,.65),cover);
             }
             float reflected = saturate(1.0 - path.z - lamp);
             wash *= 1.0 - warmStroke * reflected * .59;
@@ -940,6 +941,11 @@ fragment float4 roomOilPaintingFragment(
         float crown = u.roomStyle == 2 ? 1.0 : 1.0 - 0.43 * pane.x * pane.x;
         float edge = max(abs(pane.x), max(-pane.y, pane.y + 1.0 - crown));
         glassMask = invSmoothstep(0.92, 1.0, edge);
+        if (edge < 1.26 && (u.roomStyle == 0 || u.roomStyle == 3)) {
+            float blue = max(0.0,col.b-max(col.r,col.g));
+            float rim = invSmoothstep(1.04,1.26,edge)*smoothstep(.012,.105,blue);
+            col += float3(.069,.022,-.78)*(rim*blue);
+        }
         if (glassMask > 0.0) {
             float pigment = max(col.b, col.g);
             if (u.cloudAndWind.y > 0.1) {

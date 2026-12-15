@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Raised the garden sill beneath the songbird, softened blue spill around the stone frames, broke up lake reflections with crossed ripples and matched Thunder’s cottage light to the storm wash.
 - Anchored evening lights to individual buildings, preserved perched birds in front of painted window bars and foliage, and softened the cottage’s baked shafts of sunlight under cloud cover.
 - Replaced repetitive window scenery with a wooded river hamlet, rose garden, wheat valley and alpine abbey. Painted terrain follows local light and weather, with rippling water, moving foreground plants and smaller visiting birds.
 - Kept ear, crown and nose pigment attached through head turns. Curved each lower leg through the joint and widened the fabric depression around weight-bearing paws.

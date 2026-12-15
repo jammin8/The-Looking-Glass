@@ -71,7 +71,10 @@ vertex ExteriorPoint exteriorVertex(uint i [[vertex_id]], device const float4 *p
         out.p = p;
         return out;
     }
-    if (m == 1) {
+    float sillLift = u.events.z == 1 ? .082 : 0.0;
+    if (m == 6) {
+        p.y += sillLift;
+    } else if (m == 1) {
         p.x += (0.012+wind*0.057)*min(1.0,p.y)*sin(t*1.4+p.z*0.53+p.y*0.9+sin(t*.57+p.x));
     } else if (m == 4) {
         float2 hub = float2(-0.9,4.25);
@@ -104,7 +107,7 @@ vertex ExteriorPoint exteriorVertex(uint i [[vertex_id]], device const float4 *p
         p.y *= 1.0 - .13*load;
         p.xz = spinWindow(p.xz, .22+exit*2.5);
         p *= u.events.z == 3 ? float3(.78,.84,.82) : float3(.64,.67,.72);
-        p += float3(u.movement.w - entry*3.4 + exit*3.5, 1.30 + 1.8*flight + .12*sin(flight*6.28), 1.60 + 5.2*flight);
+        p += float3(u.movement.w - entry*3.4 + exit*3.5, 1.30 + sillLift + 1.8*flight + .12*sin(flight*6.28), 1.60 + 5.2*flight);
     }
     float2 field = float2(u.movement.y,.5);
     if (u.painted != 0 && (m <= 5 || m == 7 || m == 8)) {
@@ -142,7 +145,7 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
         float3 blue = mix(float3(.008,.012,.047),float3(.07,.34,.73),day);
         float streak = windowNoise(a*float2(3,7)+float2(t*.023,0))*.7 + windowNoise(a*float2(9,17)+float2(t*.04,0))*.3;
         float mass = smoothstep(.50-cloud*.43,.83-cloud*.43,streak);
-        c = mix(horizon,blue,saturate(p.y*1.34));
+        c = mix(horizon,blue,saturate(a.y*1.34));
         float stars = step(.986,windowHash(floor(a*147.0)))*(1.0-smoothstep(.03,.19,length(fract(a*147.0)-.5)));
         c += stars * (1.0-day)*.72;
         c = mix(c,mix(blue,haze,.69+streak*.28),saturate(mass+cloud*.4));
@@ -159,12 +162,20 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
                 water = smoothstep(shore,shore+.028,uv.y)*windowFalloff(width-.05,width,abs(uv.x-channel))*windowFalloff(.81,.90,uv.y);
                 if (water > 0) {
                     float speed = t*(.43+.68*wind);
-                    wave = windowNoise(float2(uv.x*14+speed,uv.y*142-speed*2.1))-.5;
-                    uv.y += water*wave*(.004+.013*wind);
+                    float swell = windowNoise(uv*float2(9,22)+float2(-speed*.41,speed*.37))-.5;
+                    float2 ripples = float2(uv.x*41+speed,uv.y*119-speed*1.4+swell*4);
+                    wave = .62*windowNoise(ripples)+.38*windowNoise(float2(ripples.x*.57-ripples.y*.16,ripples.y*1.45+speed*3.2))-.5;
+                    uv += water*float2(.004*swell,(wave+.45*swell)*(.006+.012*wind));
                 }
             }
             float2 tile = clamp(uv,float2(.009,.003),float2(.991,.997));
             float3 paint = landscape.sample(atlas,float2((room+tile.x)*.25,tile.y)).rgb;
+            if (water > 0 && room == 3) {
+                float2 offset = float2(wave*.002,.0031);
+                float2 center = float2((room+tile.x)*.25,tile.y);
+                float3 diffuse = landscape.sample(atlas,center-offset).rgb + landscape.sample(atlas,center+offset).rgb;
+                paint = mix(paint,.5*diffuse,.52*water);
+            }
             float value = dot(paint,float3(.26,.63,.11));
             float skyLimit = room == 2 ? .31 : (room == 1 ? .41 : .205);
             float sky = windowFalloff(skyLimit-.09,skyLimit+.04,uv.y)*smoothstep(.28,.52,paint.b)*smoothstep(-.06,.04,paint.b-paint.r);
@@ -180,7 +191,7 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
             float3 ground = paint*light + float3(.012,.021,.052)*(1.0-day);
             float veil = saturate((cloud*.15+.68*u.events.w)*smoothstep(4.0,42.0,p.z));
             ground = mix(ground,haze,veil);
-            ground += water*(.12*wave*light+smoothstep(.29,.46,wave)*float3(.22,.16,.079)*solar.z);
+            ground += water*(.054*wave*light+smoothstep(.28,.46,wave)*float3(.13,.10,.061)*solar.z);
             float3 skyPaint = mix(paint*light,c,.13+.68*cloud+.62*(1.0-day)-.51*cloud*(1.0-day));
             skyPaint += dusk*float3(.23,.075,.024);
             c = mix(ground,skyPaint,sky);
@@ -248,5 +259,9 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
     c *= 1.0 + variation;
     c += max(0.0,variation)*day*float3(.091,.057,.024);
     float perch = m >= 10 ? windowFalloff(1.91,2.8,p.z) : 0.0;
+    if (m == 6 && u.events.z == 1) {
+        float sill = windowFalloff(.078,.143,abs(p.x-u.movement.w));
+        perch = .97*sill*windowFalloff(.07,.20,abs(p.z-1.6));
+    }
     return float4(c,perch);
 }
