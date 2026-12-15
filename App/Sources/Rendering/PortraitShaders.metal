@@ -790,6 +790,47 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
 
 
 
+inline float paintedFrame(float2 w, int room, bool portrait) {
+    float x = w.x, y = w.y;
+    float distance;
+    if (room == 2) {
+        float left = portrait ? .19 : .186;
+        float right = portrait ? .85 : .87;
+        float jamb = portrait ? .44 : .45;
+        float latch = portrait ? .70 : .72;
+        distance = min(abs(x-jamb)-.052,abs(x-latch)-.021);
+        if (x < jamb) {
+            float upper = portrait ? .266+.204*x : .236+.213*x;
+            float lower = portrait ? .645+.058*x : .62+.053*x;
+            distance = min(distance,min(abs(x-left)-.014,min(abs(y-upper),abs(y-lower))-.012));
+        } else if (x > latch) {
+            float upper = portrait ? .307+.18*(1.0-x) : .247+.16*(1.0-x);
+            float middle = portrait ? .52+.15*(1.0-x) : .486+.095*(1.0-x);
+            float lower = portrait ? .736+.077*(1.0-x) : .721+.053*(1.0-x);
+            distance = min(distance,min(abs(x-right)-.012,min(abs(y-upper),min(abs(y-middle),abs(y-lower)))-.009));
+        }
+    } else if (room == 0 && !portrait) {
+        distance = min(abs(x-.5)-.052,abs(y-(.242-.07*x))-.006);
+        float peak = x < .5 ? .25 : .775;
+        distance = min(distance,y-.20*powr(abs(x-peak)*4.0,1.7));
+    } else {
+        float left = room == 0 ? .245 : (room == 1 ? (portrait ? .292 : .23) : (portrait ? .352 : .366));
+        float right = room == 0 ? .662 : (room == 1 ? (portrait ? .698 : .626) : (portrait ? .693 : .728));
+        float width = room == 0 ? .039 : (room == 1 ? .027 : .019);
+        distance = min(abs(x-left),abs(x-right))-width;
+        if (room == 0) {
+            distance = min(distance,min(abs(y-(.628-.042*x))-.009,abs(y-(.78-.03*x))-.004));
+        }
+        if (room == 3) {
+            float peak = x < left ? .145 : (x < right ? .535 : .89);
+            float apex = x < left ? .223 : (x < right ? .25 : .303);
+            float arch = apex + .11*powr(abs(x-peak)*5.5,1.65);
+            distance = min(distance,abs(y-arch)-.010);
+        }
+    }
+    return invSmoothstep(-.003,.009,distance);
+}
+
 fragment float4 roomOilPaintingFragment(
     FullscreenVertexOut in [[stage_in]],
     texture2d<float> plateDay [[texture(0)]],
@@ -978,17 +1019,16 @@ fragment float4 roomOilPaintingFragment(
                 float wood = smoothstep(.05,.29,paint.r-paint.b)*invSmoothstep(.02,.15,paint.b);
                 float clearance = (1.0-.90*lead)*(1.0-.82*wood);
                 bool portrait = u.resolution.y > u.resolution.x;
-                float bars = abs(abs(pane.x)-.34);
+                float rail = paintedFrame(w,u.roomStyle,portrait);
                 if (u.roomStyle == 2) {
-                    bars = abs(pane.x + .12);
-                    float rightJamb = portrait ? .365 : .425;
-                    float aperture = smoothstep(-.079,-.025,pane.x)*invSmoothstep(rightJamb-.055,rightJamb,pane.x);
-                    clearance = mix(clearance,1.0,aperture);
+                    float gap = smoothstep(.49,.51,w.x)*invSmoothstep(portrait ? .668 : .69,portrait ? .685 : .71,w.x);
+                    clearance = mix(clearance,1.0,gap);
+                } else if (u.roomStyle == 3 && w.y < .39) {
+                    float tracery = smoothstep(.004,.033,paint.r-paint.g*.81)*invSmoothstep(.0,.08,paint.b-paint.r);
+                    rail = max(rail,tracery);
                 }
-                if (u.roomStyle == 0 || u.roomStyle == 3) bars = portrait ? bars : abs(pane.x);
-                float rail = invSmoothstep(.018,.046,bars);
                 float4 view = exterior.sample(s,w);
-                float paneCoverage = clearance*(1.0-.96*rail);
+                float paneCoverage = clearance*(1.0-rail);
                 glassMask *= mix(paneCoverage,1.0,view.a);
                 float3 transmitted = view.rgb;
                 float reflection = sg.interiorSource.z*(1.0-daylight)*(1.0-view.a);
@@ -1385,7 +1425,7 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
                                   constant float4 &face [[buffer(3)]],
                                   constant float4 &bind [[buffer(4)]]) {
     CanineSection ring = rings[strip * 2 + (id & 1)];
-    float a = float(id >> 1) * 0.3926990817;
+    float a = float(id >> 1) * 0.2617993878;
     float3 radius = ring.axis.xyz * cos(a) + ring.lateral.xyz * sin(a);
     float4 clip = transform * float4(ring.center.xyz + radius, 1.0);
     float2 local = (clip.xy / clip.w * 0.5 + 0.5 - frame.xy) / frame.zw;

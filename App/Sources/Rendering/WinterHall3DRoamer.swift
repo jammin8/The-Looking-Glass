@@ -252,17 +252,21 @@ final class WinterHall3DRoamer {
             seat.x -= 0.15
             parsedNodes["daybed"] = seat
         }
+        let furnished = !scene.isOrthographic && parsedNodes["window_seat"] != nil && parsedNodes["dining_aisle"] != nil && parsedNodes["chaise_aisle"] != nil
+        if furnished {
+            parsedNodes["dining_aisle"] = HallAisle.dining
+            parsedNodes["window_seat"] = HallAisle.window
+            parsedNodes["north_of_chair"] = HallAisle.turn
+        }
         self.nodes = parsedNodes
 
         var adj: [String: [String]] = [:]
         for edge in scene.walkableNavMesh.edges where edge.count == 2 {
+            if furnished && !HallAisle.allows(edge[0], edge[1]) { continue }
             adj[edge[0], default: []].append(edge[1])
             adj[edge[1], default: []].append(edge[0])
         }
-        if adj["chaise_aisle"] != nil && adj["dining_aisle"] != nil,
-           let aisle = parsedNodes["chaise_aisle"], let dining = parsedNodes["dining_aisle"],
-           let box = scene.walkableNavMesh.obstacles?["crimson_fauteuil"], box.count == 4,
-           max(aisle.x, dining.x) + 0.65 < box[0] {
+        if furnished {
             adj["chaise_aisle", default: []].append("dining_aisle")
             adj["dining_aisle", default: []].append("chaise_aisle")
         }
@@ -736,7 +740,9 @@ final class WinterHall3DRoamer {
         let mid = (segmentStartPos + segmentEndPos) * 0.5
         let deltaXY = SIMD2<Float>(segmentEndPos.x - segmentStartPos.x, segmentEndPos.y - segmentStartPos.y)
         let dLen = simd_length(deltaXY)
-        if !segmentIsJump && dLen > 0.35 {
+        if segmentStartNode == "dining_aisle" || segmentEndNode == "dining_aisle" {
+            segmentControlPos = HallAisle.control(segmentStartPos, segmentEndPos)
+        } else if !segmentIsJump && dLen > 0.35 {
             let perp = SIMD2<Float>(-deltaXY.y / dLen, deltaXY.x / dLen)
             let curveSign: Float = ((visitCounter + nextNode.count) % 2 == 0) ? 1.0 : -1.0
             let arcMag = min(0.24, dLen * 0.095) * curveSign

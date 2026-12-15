@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Preserve painted window uprights, crossbars and arches in both orientations. Route Thunder along the open aisle beside the dining set and round his body, muzzle and limb contours.
 - Precompute the moving light curve once per frame and skip invisible cloud and star shading below the skyline. Extended the Hall color correction across the arch after the first device comparison.
 - Matched the passing light on foliage, the sill, visiting birds, fur and cast shadows. Added a faint nighttime reflection from lit interiors while keeping firelight independent of cloud cover.
 - Let slow clouds carry soft light across the scenery and into each painted room. Replaced the striped indoor motion, muted violet on the Hall arch and balanced blue Cottage shadows. Reduce Motion holds the new light pattern still.

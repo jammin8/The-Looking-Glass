@@ -30,6 +30,40 @@ private struct CoatMesh {
     var prints = [CushionPrint](repeating: CushionPrint(), count: 4)
     private var plants = [GroundPlant](repeating: GroundPlant(), count: 4)
     private var previous: Section?
+    var rounded = [Section]()
+
+    mutating func roundContours() {
+        rounded.removeAll(keepingCapacity: true)
+        rounded.reserveCapacity(sections.count * 2)
+        for i in stride(from: 0, to: sections.count, by: 2) {
+            let a = sections[i], b = sections[i+1]
+            let start = a.normal.x == 0 && a.normal.y == 0 && a.normal.z == 0
+            let end = b.normal.x == 0 && b.normal.y == 0 && b.normal.z == 0
+            let before = start || i == 0 ? a : sections[i-2]
+            let after = end || i+3 >= sections.count ? b : sections[i+3]
+            func curve(_ p: SIMD4<Float>, _ q: SIMD4<Float>, _ r: SIMD4<Float>, _ s: SIMD4<Float>) -> SIMD4<Float> {
+                let midpoint = (q+r)*0.5
+                return midpoint + ((q-p)+(r-s))*0.0625
+            }
+            var mid = Section(center: curve(before.center,a.center,b.center,after.center),
+                              normal: curve(before.normal,a.normal,b.normal,after.normal),
+                              lateral: curve(before.lateral,a.lateral,b.lateral,after.lateral),
+                              mapping: (a.mapping+b.mapping)*0.5)
+            mid.center.w = a.center.w
+            if start || end {
+                mid.center = (a.center + b.center)*0.5
+                mid.center.w = a.center.w
+                mid.normal = (a.normal + b.normal)*0.68
+                mid.lateral = (a.lateral + b.lateral)*0.68
+                mid.normal.w = (a.normal.w+b.normal.w)*0.5
+                mid.lateral.w = (a.lateral.w+b.lateral.w)*0.5
+            }
+            rounded.append(a)
+            rounded.append(mid)
+            rounded.append(mid)
+            rounded.append(b)
+        }
+    }
 
     mutating func slice(_ p: Point, _ height: Float, _ width: Float, _ u: Float, _ v: Float,
                         _ angle: Float = 0, _ material: Float = 0, yaw: Float = 0) {
@@ -336,12 +370,13 @@ final class WalkingPass {
         var framing = walk.framing
         encoder.setVertexBytes(&transform, length: MemoryLayout<simd_float4x4>.stride, index: 1)
         encoder.setVertexBytes(&framing, length: MemoryLayout<SIMD4<Float>>.stride, index: 2)
-        mesh.sections.withUnsafeBufferPointer { rings in
+        mesh.roundContours()
+        mesh.rounded.withUnsafeBufferPointer { rings in
             guard let start = rings.baseAddress else { return }
             for offset in stride(from: 0, to: rings.count, by: 60) {
                 let count = min(60, rings.count - offset)
                 encoder.setVertexBytes(start.advanced(by: offset), length: count * MemoryLayout<Section>.stride, index: 0)
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 34, instanceCount: count / 2)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 50, instanceCount: count / 2)
             }
         }
         encoder.endEncoding()
