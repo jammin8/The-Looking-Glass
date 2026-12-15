@@ -14,7 +14,7 @@ struct RoomUniforms {
     float4 fireboxRect;
     float4 fireGlowParams;
     float4 windowRect;
-    float2 sunbeamDir;
+    float2 cloudAndWind;
     float dogPoseBlend;
     float timeSeconds;
     float fireFlicker;
@@ -814,8 +814,7 @@ fragment float4 roomOilPaintingFragment(
     bool impasto = sg.displayWhitePoint.w > 0.5;
     if (impasto) {
         float3 ground = plateDusk.sample(s, texUV).rgb;
-        float cloud = u.weatherKind == 5 ? 0.85 : (u.weatherKind == 2 || u.weatherKind == 4 ? 0.72 :
-                      (u.weatherKind == 3 ? 0.42 : (u.weatherKind == 1 ? 0.32 : 0.0)));
+        float cloud = saturate(u.cloudAndWind.x);
         float3 skyWash = mix(float3(1.0), float3(0.64, 0.78, 0.98), cloud);
         float3 night = u.roomStyle == 1 || u.roomStyle == 2 ? float3(0.125, 0.17, 0.34) : float3(0.49, 0.46, 0.63);
         patchTodTint = (wDay * float3(1.12, 1.14, 1.18) + wDusk + wNight * night) * skyWash / wSum;
@@ -826,7 +825,7 @@ fragment float4 roomOilPaintingFragment(
                          + lgCandlesTex.sample(s, texUV).rgb * sg.lightGroupGains0.w;
             wash += 0.36 * saturate(key + amber);
         } else if (u.roomStyle == 1 || u.roomStyle == 2) {
-            float wind = u.weatherKind == 6 ? 1.15 : 0.29;
+            float wind = 0.18 + u.cloudAndWind.y * 1.14;
             float drift = sin(u.timeSeconds * wind + uv.y * 7.0);
             float stripes = dot(uv, u.roomStyle == 1 ? float2(43, -21) : float2(19, 32));
             float dappling = sin(stripes + drift) * sin(uv.y * 37.0 - drift * 0.73);
@@ -867,6 +866,10 @@ fragment float4 roomOilPaintingFragment(
         glassMask = invSmoothstep(0.92, 1.0, edge);
         if (glassMask > 0.0) {
             float pigment = max(col.b, col.g);
+            if (u.cloudAndWind.y > 0.1) {
+                float ripples = sin(pane.x * 5.0 + u.timeSeconds * 0.83 + sin(pane.y * 7.0 + u.timeSeconds * 0.5));
+                col *= 1.0 + ripples * (0.12 * u.cloudAndWind.y * glassMask);
+            }
             glassMask *= smoothstep(0.004, 0.055, pigment);
             float3 skyLight = mix(float3(0.022, 0.047, 0.115), float3(1.05, 1.1, 1.24), daylight);
             col = mix(col, col * skyLight + skyLight * (0.035 + 0.075 * u.moonlight), glassMask);
@@ -1073,7 +1076,7 @@ fragment float4 roomOilPaintingFragment(
                 float lf = float(layer);
                 float scale = 58.0 + lf * 36.0;
                 float speed = 0.048 - lf * 0.011;
-                float slant = 0.14 + lf * 0.04;
+                float slant = 0.06 + 0.25 * u.cloudAndWind.y + lf * 0.04;
                 float eddy = sin(uv.y * (14.0 + lf * 6.0) + smoothT * (0.7 + lf * 0.3) + lf * 2.1) * 0.012;
                 float2 p = float2(uv.x * aspect + uv.y * slant + eddy, uv.y + u.pad1 * speed) * scale;
                 float2 cell = floor(p);
@@ -1092,7 +1095,8 @@ fragment float4 roomOilPaintingFragment(
 
         if (u.weatherKind == 2 && u.weatherIntensity > 0.06) {
             float rainAmt = clamp(u.weatherIntensity, 0.0, 1.0);
-            float2 paneGrid = float2(uv.x * aspect * 46.0, uv.y * 46.0 + u.pad1 * 0.55);
+            float slant = u.cloudAndWind.y * 0.16;
+            float2 paneGrid = float2((uv.x * aspect + uv.y * slant) * 46.0, uv.y * 46.0 + u.pad1 * (0.35 + rainAmt));
             float2 rc = floor(paneGrid);
             float2 rf = fract(paneGrid) - 0.5;
             float rSeed = hash21(rc + 4.2);

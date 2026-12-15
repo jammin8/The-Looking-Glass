@@ -5,7 +5,7 @@ ASTCENC="${ASTCENC:-$(command -v astcenc || command -v astcenc-neon || command -
 
 SRGB_LAYERS="plate_day plate_dusk plate_night plate_dusk_hearth plate_dusk_summer lg_sky lg_key lg_hearth lg_candles lg_yule hearth_fire_flipbook dog_chair_patch dog_chair_blink_patch dog_asleep_patch season_winter_yule_tree_overlay
 thunder_rest_loaf thunder_rest_loaf_blink thunder_walk_right_01 thunder_walk_right_02 thunder_walk_right_03 thunder_sit_window
-oil_ground thunder_impasto_rest thunder_impasto_blink thunder_impasto_coat
+oil_ground oil_hall thunder_impasto_rest thunder_impasto_blink thunder_impasto_coat
 thunder_oil_rest thunder_oil_blink thunder_oil_coat
 spotted_loaf_chair_sprite spotted_rest_loaf loaf_chair_sprite
 spotted_loaf_chair_blink_sprite spotted_rest_loaf_blink loaf_chair_blink_sprite

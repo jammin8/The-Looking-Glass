@@ -1,7 +1,7 @@
 import PortraitCore
 import SwiftUI
 
-private extension WeatherKind {
+extension WeatherKind {
     var title: String { self == .partlyCloudy ? "Partly cloudy" : rawValue.capitalized }
     var symbol: String {
         switch self {
@@ -43,12 +43,9 @@ struct WeatherSettings: View {
             Section {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(sourceName).font(.system(.title2, design: .serif, weight: .semibold))
-                    Text(status).foregroundStyle(.secondary)
-                    if source == .place, let place = savedPlace {
-                        TimelineView(.periodic(from: .now, by: 30)) { context in
-                            Text(context.date.formatted(Date.FormatStyle(timeZone: TimeZone(identifier: place.timeZoneID) ?? .current).weekday().hour().minute()))
-                                .monospacedDigit()
-                        }
+                    if status != sourceName { Text(status).foregroundStyle(.secondary) }
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
+                        DaylightReadout(date: context.date, location: service.lastKnownLocation)
                     }
                 }.padding(.vertical, 6)
                 if source.usesNetwork {
@@ -153,6 +150,41 @@ struct WeatherSettings: View {
     }
 }
 
+private struct DaylightReadout: View {
+    let date: Date
+    let location: CoarseLocation
+
+    var body: some View {
+        let zone = TimeZone(secondsFromGMT: Int(location.utcOffsetSeconds)) ?? .current
+        let stamp = PortraitTimestamp(unixSeconds: Int64(date.timeIntervalSince1970))
+        let local = CivilDate(timestamp: stamp, utcOffsetSeconds: location.utcOffsetSeconds)
+        let sky = OfflineAstronomy.evaluate(date: local, location: location)
+        let clock = Date.FormatStyle(timeZone: zone).hour().minute()
+        let start = date.addingTimeInterval(-Double(local.secondsOfDay))
+        VStack(alignment: .leading, spacing: 8) {
+            Text(date.formatted(clock.weekday())).font(.headline)
+            if sky.sunriseMinutesFromMidnight == sky.sunsetMinutesFromMidnight {
+                Text("Polar night")
+            } else if sky.sunriseMinutesFromMidnight == 0 && sky.sunsetMinutesFromMidnight == 1439 {
+                Text("Midnight sun")
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 24) { sunTimes(sky, start, clock) }.fixedSize()
+                    VStack(alignment: .leading) { sunTimes(sky, start, clock) }
+                }
+            }
+        }.monospacedDigit().padding(.top, 6)
+    }
+
+    @ViewBuilder
+    private func sunTimes(_ sky: SkySnapshot, _ start: Date, _ clock: Date.FormatStyle) -> some View {
+        let rise = start.addingTimeInterval(Double(sky.sunriseMinutesFromMidnight * 60)).formatted(clock)
+        let set = start.addingTimeInterval(Double(sky.sunsetMinutesFromMidnight * 60)).formatted(clock)
+        Label(rise, systemImage: "sunrise").accessibilityLabel("Sunrise " + rise)
+        Label(set, systemImage: "sunset").accessibilityLabel("Sunset " + set)
+    }
+}
+
 @MainActor
 private struct PlaceSearch: View {
     let service: LocalWeatherService
@@ -218,6 +250,10 @@ private struct PlaceSearch: View {
 
     private func submit() {
         guard term.count >= 2, !searching else { return }
+        guard term.count <= 120 else {
+            message = "Enter a place name of up to 120 characters."
+            return
+        }
         message = nil
         results = []
         searching = true

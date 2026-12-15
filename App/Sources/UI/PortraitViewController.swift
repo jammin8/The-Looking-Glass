@@ -176,10 +176,11 @@ final class PortraitViewController: UIViewController {
                 at: session.liveTime, utcOffsetSeconds: session.weatherService.lastKnownLocation.utcOffsetSeconds,
                 northernHemisphere: session.weatherService.lastKnownLocation.latitudeDegrees >= 0
             )
-            let unlit = session.selectedRoomStyle == .candlelitWinterHall && season == .summerGreen
+            let hasFire = session.selectedRoomStyle == .enchantedStoneHearth
+                || (session.selectedRoomStyle == .candlelitWinterHall && season != .summerGreen)
             let rain: Float = (w.kind == .rain || w.kind == .drizzle) ? Float(w.intensity) : 0
             ambientAudio.update(
-                hearthFire: unlit ? 0 : Float(audioSnapshot.lighting.hearthFire),
+                hearthFire: hasFire ? Float(audioSnapshot.lighting.hearthFire) : 0,
                 rainIntensity: rain,
                 isNightDimWindow: audioSnapshot.lighting.isNightDimWindow
             )
@@ -200,10 +201,19 @@ final class PortraitViewController: UIViewController {
         twoFingerTap.numberOfTouchesRequired = 2
         view.addGestureRecognizer(twoFingerTap)
 
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(openSettingsOnHold(_:)))
+        hold.numberOfTouchesRequired = 2
+        hold.minimumPressDuration = 1.2
+        canvasView.addGestureRecognizer(hold)
+
         let maintenanceTap = UITapGestureRecognizer(target: self, action: #selector(toggleMaintenanceOverlay))
         maintenanceTap.numberOfTapsRequired = 2
         maintenanceTap.numberOfTouchesRequired = 3
         view.addGestureRecognizer(maintenanceTap)
+    }
+
+    @objc private func openSettingsOnHold(_ gesture: UILongPressGestureRecognizer) {
+        if gesture.state == .began { presentSettings() }
     }
 
     @objc private func handleTwoFingerSettingsTap() {
@@ -232,6 +242,7 @@ final class PortraitViewController: UIViewController {
 
     private func presentSettings(diagnostics: Bool = false) {
         guard presentedViewController == nil else { return }
+        twoFingerTapTimes.removeAll()
         let settings = PortraitSettings(
             session: session, renderer: renderer, diagnostics: diagnostics,
             sound: ambientAudio.isEnabled,

@@ -8,7 +8,7 @@ After 15 quiet seconds the colors warm and fine brush marks emerge over six seco
 
 ## Owner controls
 
-- Tap five times with two fingers within 3½ seconds to open Portrait settings.
+- Hold the painting with two fingers for a little over a second to open Portrait settings. Five two-finger taps within 3½ seconds also work.
 - Double-tap with three fingers to open Frame diagnostics. The time slider previews the light. Leaving diagnostics returns the painting to the current time.
 - Choose Auto for a handheld iPad. For a mounted frame, choose Portrait or Landscape. The painting can rotate inside the window if the window itself cannot turn.
 - Choose Touch for operation without sensor permission. Knock adds the accelerometer. Mic and Camera each include knock detection and are mutually exclusive. Camera observations and microphone transients are processed on the iPad.
@@ -19,7 +19,7 @@ After 15 quiet seconds the colors warm and fine brush marks emerge over six seco
 Open **Sky & weather** to choose how the scene changes.
 
 - **Offline almanac** follows a fictional seasonal forecast. **Choose a condition** holds one of eight weather effects indefinitely. Both work offline.
-- **Find a city or town** sends the submitted search to Open-Meteo over Wi-Fi. Check the region and time zone before choosing a result. The painting follows the place’s daylight, seasons and weather. Overnight screen dimming stays on the iPad’s clock.
+- **Find a city or town** sends the submitted search to Open-Meteo over Wi-Fi. Check the region and time zone before choosing a result. The weather page shows the local clock and estimated sunrise and sunset. The painting follows the place’s daylight, seasons and weather. Overnight screen dimming stays on the iPad’s clock.
 - **Use my approximate location** asks for a single reading. Update it after moving the frame. Live modes send coordinates rounded to a tenth of a degree over Wi-Fi. The app checks for fresh conditions after 45 minutes. If a reading expires after three hours, the almanac takes over until the next successful update.
 - **Forget saved locations** clears both saved places and returns to the offline almanac.
 

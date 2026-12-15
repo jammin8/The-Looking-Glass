@@ -19,7 +19,7 @@ struct MetalRoomUniforms {
     var fireboxRect: SIMD4<Float>
     var fireGlowParams: SIMD4<Float>
     var windowRect: SIMD4<Float>
-    var sunbeamDir: SIMD2<Float>
+    var cloudAndWind: SIMD2<Float>
     var dogPoseBlend: Float
     var timeSeconds: Float
     var fireFlicker: Float
@@ -62,7 +62,6 @@ private struct PaintedRoomManifest: Decodable {
     var fireGlowRadius: Float?
     var windowCenter: [Float]?
     var windowHalfSize: [Float]?
-    var sunbeamDir: [Float]?
 }
 
 struct MetalRoamUniforms {
@@ -168,6 +167,7 @@ final class MetalPortraitRenderer {
     private let dogCardPipeline: any MTLRenderPipelineState
     private let compositePipeline: any MTLRenderPipelineState
 
+    private var ordinaryHallTex: (any MTLTexture)?
     private var oilGroundTex: (any MTLTexture)?
     private var oilPlateDayTex: (any MTLTexture)?
     private var oilPlateDuskTex: (any MTLTexture)?
@@ -310,7 +310,6 @@ final class MetalPortraitRenderer {
     private var oilFireboxRect = SIMD4<Float>(0.375, 0.355, 0.075, 0.115)
     private var oilFireGlowParams = SIMD4<Float>(0.40, 0.42, 0.48, 1.0)
     private var oilWindowRect = SIMD4<Float>(0.87, 0.62, 0.11, 0.28)
-    private var oilSunbeamDir = SIMD2<Float>(-0.72, -0.68)
     private var smoothedSleepBlend: Float = 0.0
     private var behavior = DogBehaviorScheduler(seed: 0x5448_554E_4445_52)
     private var manualMove = false
@@ -556,6 +555,7 @@ final class MetalPortraitRenderer {
             }
 
             oilGroundTex = heroDogLoafTex != nil && roamingWalk1Tex != nil ? loadOilRGB("oil_ground") : nil
+            ordinaryHallTex = style == .candlelitWinterHall && oilGroundTex != nil ? loadOilRGB("oil_hall") : nil
             lgSkyTex = loadOilRGB("lg_sky")
             lgKeyTex = loadOilRGB("lg_key")
             lgHearthTex = loadOilRGB("lg_hearth")
@@ -626,7 +626,6 @@ final class MetalPortraitRenderer {
             oilFireboxRect = SIMD4<Float>(0.375, 0.355, 0.075, 0.115)
             oilFireGlowParams = SIMD4<Float>(0.40, 0.42, 0.48, (style == .enchantedStoneHearth) ? 1.0 : 0.0)
             oilWindowRect = SIMD4<Float>(0.87, 0.62, 0.11, 0.28)
-            oilSunbeamDir = SIMD2<Float>(-0.72, -0.68)
             if let url = Bundle.main.url(forResource: "painted_manifest", withExtension: "json", subdirectory: oilDir),
                let data = try? Data(contentsOf: url),
                let m = try? JSONDecoder().decode(PaintedRoomManifest.self, from: data),
@@ -641,9 +640,6 @@ final class MetalPortraitRenderer {
                 let wc = m.windowCenter ?? [0.87, 0.62]
                 let wh = m.windowHalfSize ?? [0.11, 0.28]
                 oilWindowRect = SIMD4<Float>(wc[0], wc[1], wh[0], wh[1])
-                if let sd = m.sunbeamDir, sd.count >= 2 {
-                    oilSunbeamDir = SIMD2<Float>(sd[0], sd[1])
-                }
             }
 
             if oilGroundTex != nil {
@@ -745,6 +741,7 @@ final class MetalPortraitRenderer {
         fireFlipbookTex = nil
         fireLuminanceCurve = []
         oilGroundTex = nil
+        ordinaryHallTex = nil
         oilPlateDayTex = nil; oilPlateDuskTex = nil; oilPlateNightTex = nil
         oilPlateHearthDuskTex = nil; oilPlateSummerDuskTex = nil
         oilDogAwakePatchTex = nil; oilDogBlinkPatchTex = nil; oilDogAsleepPatchTex = nil
@@ -1034,7 +1031,7 @@ final class MetalPortraitRenderer {
             fireboxRect: oilFireboxRect,
             fireGlowParams: oilFireGlowParams,
             windowRect: oilWindowRect,
-            sunbeamDir: oilSunbeamDir,
+            cloudAndWind: SIMD2(Float(snapshot.weather.cloudCover), Float(snapshot.weather.windStrength)),
             dogPoseBlend: smoothedSleepBlend,
             timeSeconds: wrappedTime,
             fireFlicker: flicker,
@@ -1060,9 +1057,10 @@ final class MetalPortraitRenderer {
         )
 
         if usingOilPaintingMode {
-            let defaultDuskTex = oilGroundTex ?? oilPlateDuskTex ?? fallback
             let resolvedSeason = seasonMode.resolvedSeason(at: snapshot.timestamp, utcOffsetSeconds: utcOffset, northernHemisphere: simLocation.latitudeDegrees >= 0)
             let showYuleTree = seasonMode.isYuleTreeVisible(month: localSimDate.month, day: localSimDate.day)
+            let paintedBase = showYuleTree ? oilGroundTex : (ordinaryHallTex ?? oilGroundTex)
+            let defaultDuskTex = paintedBase ?? oilPlateDuskTex ?? fallback
             telemetry.activeSeason = resolvedSeason
 
             let activeBaseDusk: any MTLTexture

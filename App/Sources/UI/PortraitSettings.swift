@@ -65,6 +65,11 @@ struct PortraitSettings: View {
     var body: some View {
         NavigationStack {
             Form {
+                if !session.hasCompletedOnboarding {
+                    Text("Choose a room to begin. Hold the painting with two fingers to return here anytime.")
+                        .font(.system(.body, design: .serif))
+                        .listRowBackground(Color.clear)
+                }
                 Section {
                     ForEach(RoomStyleID.allCases, id: \.self) { style in
                         Button {
@@ -95,7 +100,7 @@ struct PortraitSettings: View {
                         VStack(alignment: .leading, spacing: 5) {
                             Label("Sky & weather", systemImage: "cloud.sun")
                             TimelineView(.periodic(from: .now, by: 2)) { _ in
-                                Text(session.weatherService.lastStatusSummary).font(.subheadline).foregroundStyle(.secondary)
+                                Text(weatherSummary).font(.subheadline).foregroundStyle(.secondary)
                             }
                         }.padding(.vertical, 4)
                     }
@@ -126,7 +131,7 @@ struct PortraitSettings: View {
                     Button("Start with a welcome") { finish(true) }
                     Button("Preview light and check performance") { diagnostics = true }
                 } footer: {
-                    Text("To reopen settings, tap five times with two fingers. Double-tap with three fingers for diagnostics.")
+                    Text("To reopen settings, touch and hold the painting with two fingers. Double-tap with three fingers for diagnostics.")
                 }
             }
             .disabled(busy)
@@ -159,6 +164,16 @@ struct PortraitSettings: View {
                 : UIColor(red: 0.48, green: 0.235, blue: 0.095, alpha: 1)
         }))
         .interactiveDismissDisabled(busy || !session.hasCompletedOnboarding)
+    }
+
+    private var weatherSummary: String {
+        let service = session.weatherService
+        switch service.source {
+        case .place: return [service.selectedPlace?.label, service.lastStatusSummary].compactMap { $0 }.joined(separator: " · ")
+        case .device: return "My area · " + service.lastStatusSummary
+        case .almanac: return service.lastStatusSummary
+        case .manual: return service.manualCondition.title + " · Offline"
+        }
     }
 
     private var companionSection: some View {
