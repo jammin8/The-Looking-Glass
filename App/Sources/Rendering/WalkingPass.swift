@@ -229,7 +229,7 @@ private struct CoatMesh {
                            hind ? pose.hip : pose.shoulder, side + (hind ? sway : -sway))
         let step = (Float(limb.paw.z) - 0.5 - x) * pose.drive
         let unfold = walk.onBed ? pose.unfoldingPaw(hind: hind, near: side > 0)
-            : SIMD2<Float>((1 - pose.rise) * (hind ? 0.068 : 0.155), 0)
+            : SIMD2<Float>((1 - pose.rise) * (hind ? 0.068 : 0.155 - 0.133 * pose.sit), 0)
         let lead = (side > 0 ? 1 : -1) * min(0.016, (hind ? pose.rearLift : pose.foreLift) * 0.21)
         let lift = (Float(limb.paw.y) - 0.081) * pose.drive + (hind ? pose.rearLift : pose.foreLift) + lead
         let local = SIMD2(x + step + unfold.x - lead + (hind ? pose.rearReach : pose.reach), side)

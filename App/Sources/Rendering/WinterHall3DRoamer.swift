@@ -191,6 +191,13 @@ final class WinterHall3DRoamer {
     private let jumpPairs: Set<String>
 
     var reservedZone: String?
+    private func available(_ zone: String) -> Bool {
+        guard nodes[zone] != nil, zone != reservedZone else { return false }
+        if zone == "window_seat" { return reservedZone != "persian_rug" }
+        if zone == "persian_rug" { return reservedZone != "window_seat" }
+        return true
+    }
+
     var isWalking: Bool { segmentProgress < 1 || !pathQueue.isEmpty }
     var settling: Bool { !isWalking && motion.rise > 0 }
     var destination: String { pathQueue.last ?? segmentEndNode }
@@ -267,6 +274,8 @@ final class WinterHall3DRoamer {
             adj[edge[1], default: []].append(edge[0])
         }
         if furnished {
+            adj["chaise_aisle", default: []].append("window_seat")
+            adj["window_seat", default: []].append("chaise_aisle")
             adj["chaise_aisle", default: []].append("dining_aisle")
             adj["dining_aisle", default: []].append("chaise_aisle")
         }
@@ -365,7 +374,7 @@ final class WinterHall3DRoamer {
         if scene.isOrthographic {
             let aspect = Float(scene.width) / Float(scene.height)
             let scale = SIMD2<Float>(aspect, 1)
-            let targets = preferredZones.filter { $0 != reservedZone && nodes[$0] != nil }
+            let targets = preferredZones.filter { available($0) }
             func distance(_ zone: String) -> Float {
                 guard let node = nodes[zone] else { return .infinity }
                 return simd_length_squared((normalizedUV - projectWorldToUV(node)) * scale)
@@ -410,7 +419,7 @@ final class WinterHall3DRoamer {
         }
         let floorHit = pNear + dir * tFloor
 
-        let candidates = preferredZones.filter { $0 != reservedZone && nodes[$0] != nil }
+        let candidates = preferredZones.filter { available($0) }
         let nearest = candidates.min { a, b in
             let pa = nodes[a]!
             let pb = nodes[b]!
@@ -426,7 +435,7 @@ final class WinterHall3DRoamer {
     }
 
     func triggerNextRoamNow() {
-        let stable = preferredZones.filter { $0 != reservedZone && nodes[$0] != nil }
+        let stable = preferredZones.filter { available($0) }
         guard !stable.isEmpty else { return }
         for _ in 0..<stable.count {
             let target = stable[visitCounter % stable.count]
@@ -439,7 +448,7 @@ final class WinterHall3DRoamer {
     }
 
     func navigate(to destination: String) {
-        guard nodes[destination] != nil else { return }
+        guard available(destination) else { return }
         let startAnchor = (segmentProgress < 1.0) ? segmentEndNode : currentNode
         guard let route = shortestPath(from: startAnchor, to: destination) else { return }
         let tail = Array(route.dropFirst())
@@ -460,7 +469,7 @@ final class WinterHall3DRoamer {
         if allowDeparture, behavior.movement == .walk, lastWalkStart != behavior.stateStartedAt {
             lastWalkStart = behavior.stateStartedAt
             if segmentProgress >= 1, pathQueue.isEmpty {
-                let choices = preferredZones.filter { $0 != currentNode && $0 != reservedZone && nodes[$0] != nil }
+                let choices = preferredZones.filter { $0 != currentNode && available($0) }
                 if !choices.isEmpty {
                     var random = SplitMix64(seed: behavior.stateStartedAt.bitPattern)
                     navigate(to: choices[random.nextInt(upperBound: choices.count)])
@@ -478,6 +487,9 @@ final class WinterHall3DRoamer {
         let tangentNow = (segmentControlPos - segmentStartPos) * (1 - segmentProgress) + (segmentEndPos - segmentControlPos) * segmentProgress
         let course = isWalking ? atan2(tangentNow.y, tangentNow.x) : (motion.heading ?? 0)
         var target = course
+        if currentNode == "window_seat" && !isWalking {
+            target = HallAisle.windowHeading
+        }
         if currentNode == "daybed", let bed = nodes["daybed"] {
             let rest: Float = scene.isOrthographic || scene.cameraPosition.count < 3 ? -0.34 :
                 atan2(scene.cameraPosition[1] - bed.y, scene.cameraPosition[0] - bed.x) + 1.23
@@ -489,7 +501,7 @@ final class WinterHall3DRoamer {
         var flight: Float = 0
         var landing: Float = 0
         var action: JumpAction?
-        var gaze: Float = 0
+        var gaze: Float = currentNode == "window_seat" ? 0.24 * motion.foldedWeight : 0
         var jumpCompression: Float = 0
         var airborne = false
         var loadedNode = currentNode
@@ -640,7 +652,7 @@ final class WinterHall3DRoamer {
             stance = (locked - footUV) / SIMD2<Float>(widthUV, heightUV) * (1 - restPoseBlend)
             bodyLift = stride.bodyLift * (1 - restPoseBlend)
         }
-        let floorPose = currentNode != "daybed" && currentNode != "window_seat" && motion.heading != nil
+        let floorPose = currentNode != "daybed" && motion.heading != nil
         if !useChairPainting && (restingMesh || isMoving || floorPose || motion.rise > 0.08) {
             let heading = motion.heading ?? target
             let cameraHeading: Float = scene.isOrthographic || scene.cameraPosition.count < 2 ? -.pi / 2 :
@@ -649,7 +661,7 @@ final class WinterHall3DRoamer {
             let right = SIMD4<Float>(sin(heading), -cos(heading), 0, 0)
             let basis = simd_float4x4(columns: (forward, SIMD4<Float>(0, 0, 1, 0), right, SIMD4(footPos, 1)))
             let h = heightUV * (1.34 / currentSpriteHeightM)
-            let pose = CaninePose(motion: motion, flight: flight, compression: jumpCompression, seconds: Float(elapsedSeconds), landing: landing, action: action, gaze: gaze)
+            let pose = CaninePose(motion: motion, flight: flight, compression: jumpCompression, seconds: Float(elapsedSeconds), landing: landing, action: action, gaze: gaze, sitting: currentNode == "window_seat" && !isSleeping)
             walkProjection = WalkProjection(motion: motion, pose: pose, origin: SIMD2(worldPos.x, worldPos.y), onBed: onChaise, viewYaw: heading - cameraHeading, seconds: Float(dt), load: onChaise ? cushion.depth * liftOff : 0, transform: viewProjMat * basis,
                                             framing: SIMD4(footUV.x, footUV.y, h / max(0.5, drawableAspect), h))
         }
@@ -740,7 +752,7 @@ final class WinterHall3DRoamer {
         let mid = (segmentStartPos + segmentEndPos) * 0.5
         let deltaXY = SIMD2<Float>(segmentEndPos.x - segmentStartPos.x, segmentEndPos.y - segmentStartPos.y)
         let dLen = simd_length(deltaXY)
-        if segmentStartNode == "dining_aisle" || segmentEndNode == "dining_aisle" {
+        if ["dining_aisle", "window_seat"].contains(segmentStartNode) || ["dining_aisle", "window_seat"].contains(segmentEndNode) {
             segmentControlPos = HallAisle.control(segmentStartPos, segmentEndPos)
         } else if !segmentIsJump && dLen > 0.35 {
             let perp = SIMD2<Float>(-deltaXY.y / dLen, deltaXY.x / dLen)

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Set Thunder on the open rug facing the Hall window, keeping his articulated coat and raised chest through the sit. Reserve the shared rug space for one dog at a time.
 - Preserve painted window uprights, crossbars and arches in both orientations. Route Thunder along the open aisle beside the dining set and round his body, muzzle and limb contours.
 - Precompute the moving light curve once per frame and skip invisible cloud and star shading below the skyline. Extended the Hall color correction across the arch after the first device comparison.
 - Matched the passing light on foliage, the sill, visiting birds, fur and cast shadows. Added a faint nighttime reflection from lit interiors while keeping firelight independent of cloud cover.

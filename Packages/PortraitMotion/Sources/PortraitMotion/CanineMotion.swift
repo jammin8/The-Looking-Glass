@@ -53,6 +53,7 @@ public struct CanineMotion: Sendable {
 }
 
 public struct CaninePose: Sendable {
+    public let sit: Float
     public let hip: Float
     public let shoulder: Float
     public let head: Float
@@ -78,7 +79,7 @@ public struct CaninePose: Sendable {
         return SIMD2(reach * (1 - phase), clearance * 4 * phase * (1 - phase))
     }
 
-    public init(motion: CanineMotion, flight: Float, compression: Float, seconds: Float, landing: Float = 0, action: JumpAction? = nil, gaze: Float = 0) {
+    public init(motion: CanineMotion, flight: Float, compression: Float, seconds: Float, landing: Float = 0, action: JumpAction? = nil, gaze: Float = 0, sitting: Bool = false) {
         let lift = CanineMotion.ease((motion.rise - 0.40) / 0.55)
         let press = CanineMotion.ease((motion.rise - 0.23) / 0.52)
         phase = motion.distance / GroundStride.length * 2 * .pi
@@ -95,7 +96,8 @@ public struct CaninePose: Sendable {
         balance = action?.balance ?? 0
         let transfer = cos(2 * phase) * drive * 0.012
         hip = 0.106 + 0.216 * lift + transfer - compression - pitch + (action == nil ? 0.038 * landing : 0)
-        shoulder = 0.127 + 0.204 * press - transfer - compression + pitch
+        sit = sitting ? 1 - press : 0
+        shoulder = 0.127 + 0.204 * press - transfer - compression + pitch + 0.197 * sit
         head = shoulder + 0.119 + pitch * 0.58 + gaze * 0.072 + 0.022 * sin(phase * 2 - 0.9) * drive + 0.004 * sin(seconds * 2.3)
     }
 }
