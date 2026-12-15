@@ -11,6 +11,13 @@ final class FrameInspection {
     private let enabled = ProcessInfo.processInfo.environment["LG_INSPECT_FRAME"] == "1"
     private let series = ProcessInfo.processInfo.environment["LG_INSPECT_SERIES"] == "1"
     private let gait = ProcessInfo.processInfo.environment["LG_INSPECT_GAIT"] == "1"
+    private let sparse = ProcessInfo.processInfo.environment["LG_INSPECT_SPARSE"] == "1"
+    private let routeMoments = [
+        2.2, 2.98, 3.05, 3.10, 3.15, 3.19, 3.23, 3.28, 3.34, 3.4, 3.5, 3.6,
+        4.08, 4.38, 4.78, 5.3, 5.5, 5.6, 5.75, 5.9, 6.1, 6.3, 6.5, 7.0, 7.9,
+        9.0, 10.2, 10.9, 11.4, 11.6, 11.8, 12.0, 12.3, 12.5, 12.7, 12.9,
+        13.0, 13.2, 13.5, 14.0, 14.8, 15.05, 15.15, 15.25, 15.5, 16.5, 17.6
+    ]
     private let route = ProcessInfo.processInfo.environment["LG_INSPECT_ROUTE"] == "1"
     var previewBird: Bool { enabled && route }
     private var reduced: (any MTLTexture)?
@@ -54,6 +61,7 @@ final class FrameInspection {
         var source = texture
         let temporarySlot: DispatchSemaphore?
         if route {
+            if sparse && (index >= routeMoments.count || elapsed < routeMoments[index]) { return }
             guard elapsed >= 2, elapsed < (jumping ? 18 : 27), index < 760, pending.wait(timeout: .now()) == .success else { return }
             temporarySlot = pending
             width /= 2

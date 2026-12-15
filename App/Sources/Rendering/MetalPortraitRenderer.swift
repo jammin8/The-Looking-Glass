@@ -1443,10 +1443,16 @@ final class MetalPortraitRenderer {
                 if !reduced { millAngle = (millAngle + Float(frameDt) * (0.09 + 0.67 * uniforms.cloudAndWind.y)).truncatingRemainder(dividingBy: 2 * .pi) }
                 let exposure = min(1, max(0, (Float(sundial.solarAltitudeDeg) + 10) / 26))
                 let halfWidth = oilWindowRect.z * aspect / (2 * oilWindowRect.w)
+                let perch: Float = switch roomStyle {
+                case .enchantedStoneHearth: isPortrait ? 0 : -0.44
+                case .botanicalConservatory: 0.03
+                case .sunlitStorybookCottage: 0.18
+                case .candlelitWinterHall: isPortrait ? 0 : -0.47
+                }
                 let params = WindowUniforms(
                     atmosphere: SIMD4(exposure, uniforms.cloudAndWind.x, uniforms.cloudAndWind.y, wKindInt == 3 ? uniforms.weatherIntensity : 0),
                     illumination: light.sky,
-                    movement: SIMD4(reduced ? 0 : wrappedTime, halfWidth, millAngle, 0),
+                    movement: SIMD4(reduced ? 0 : wrappedTime, halfWidth, millAngle, perch * halfWidth * 1.6),
                     events: SIMD4(visit.elapsed, visit.secret, Float(styleIndex), wKindInt == 4 ? uniforms.weatherIntensity : 0))
                 exterior = windowPass.encode(room: Int(styleIndex), uniforms: params, elapsed: elapsedSeconds,
                                              timestamp: snapshot.timestamp.unixSeconds, visit: visit, command: cmdBuf)

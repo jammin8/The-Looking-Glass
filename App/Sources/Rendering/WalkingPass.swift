@@ -61,9 +61,19 @@ private struct CoatMesh {
         slice(Point(0.215, chest + 0.057, -sway), 0.092, 0.078, 0.701, 0.551, 0.86)
         slice(Point(0.255, pose.head - 0.022, -sway), 0.076, 0.068, 0.746, 0.514, 0.65)
         slice(Point(0.306, pose.head, -sway), 0, 0, 0.796, 0.484)
-        let resting = walk.onBed ? 1 - CanineMotion.ease((pose.rise - 0.1) / 0.88) : 0
+        let resting = walk.onBed ? 1 - CanineMotion.ease((pose.rise - 0.28) / 0.68) : 0
+        if resting > 0 {
+            for i in sections.indices {
+                let fullness = 1 - CanineMotion.ease((sections[i].center.x - 0.14) / 0.13)
+                let lift = resting * fullness
+                sections[i].center.y += 0.042 * lift
+                sections[i].normal.y *= 1 + 0.39 * lift
+                sections[i].lateral.z *= 1 + 0.28 * lift
+            }
+        }
+        let headStart = sections.count
         let yaw = -walk.motion.look + sway * 1.8 + resting * 1.27
-        let base = Point(0.235, pose.head + resting * 0.063, -sway)
+        let base = Point(0.235, pose.head + resting * 0.089, -sway)
         func skull(_ x: Float, _ y: Float, _ z: Float = 0) -> Point {
             let reach = x * cos(pose.gaze) - y * sin(pose.gaze)
             let elevation = x * sin(pose.gaze) + y * cos(pose.gaze)
@@ -85,6 +95,14 @@ private struct CoatMesh {
             slice(skull(0.05 + drift, 0.177, sign * 0.095), 0, 0, 0.805, 0.336, 1.57 + pose.gaze, 2, yaw: yaw)
             oval(skull(0.112, 0.035, sign * 0.056), Point(0.012, 0.011, 0.012), 1)
             oval(skull(0.119, 0.039, sign * 0.063), Point(repeating: 0.003), 3)
+        }
+        let skullScale = 1.09 + 0.27 * resting
+        let pivot = SIMD4(skull(0.055,0.01), Float(0))
+        let scale = SIMD4<Float>(skullScale,skullScale,skullScale,1)
+        for i in headStart..<sections.count {
+            sections[i].center = pivot + (sections[i].center - pivot) * scale
+            sections[i].normal *= scale
+            sections[i].lateral *= scale
         }
         for i in 0...16 {
             let t = Float(i) / 16

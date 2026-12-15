@@ -53,7 +53,11 @@ vertex ExteriorPoint exteriorVertex(uint i [[vertex_id]], device const float4 *p
         float2 hub = float2(-0.9,4.25);
         p.xy = hub + spinWindow(p.xy-hub, u.movement.z);
     } else if (m == 5) {
-        p.y += 0.07*sin(p.x*19.0+t*7.0+p.z*11.0);
+        float phase = fract(points[2*i+1].w+t*.76394);
+        float2 jet = normalize(p.xz-float2(0,9));
+        p.xz += jet * (phase*.95);
+        p.y += phase * (7.30-8.38*phase);
+        p.x += .08*wind*phase*phase;
     } else if (m >= 10) {
         float age = u.events.x;
         float entry = 1.0-smoothstep(0.0,2.35,age);
@@ -75,7 +79,7 @@ vertex ExteriorPoint exteriorVertex(uint i [[vertex_id]], device const float4 *p
         float load = exp(-powr(abs(age-2.4)*8.0,2.0)) + exp(-powr(abs(age-10.8)*8.0,2.0));
         p.y *= 1.0 - .13*load;
         p.xz = spinWindow(p.xz, .22+exit*2.5);
-        p += float3(-.169 - entry*3.4 + exit*3.5, 1.30 + 1.8*flight + .12*sin(flight*6.28), 1.60 + 5.2*flight);
+        p += float3(u.movement.w - entry*3.4 + exit*3.5, 1.30 + 1.8*flight + .12*sin(flight*6.28), 1.60 + 5.2*flight);
     }
     out.p = p;
     out.clip = float4(p.x/u.movement.y,(p.y-2.0)*2.0,p.z*1.001-.4,p.z);
@@ -96,11 +100,11 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
     float3 haze = mix(horizon, float3(.66,.73,.84)*(.1+.85*day), cloud);
     float3 c;
     if (m < 0) {
-        float2 uv = p.xy*.5+.5;
+
         float2 a = float2(p.x*u.movement.y,p.y);
         float3 blue = mix(float3(.008,.012,.047),float3(.07,.34,.73),day);
         float streak = windowNoise(a*float2(3,7)+float2(t*.023,0))*.7 + windowNoise(a*float2(9,17)+float2(t*.04,0))*.3;
-        float mass = smoothstep(.65-cloud*.53,.94-cloud*.49,streak);
+        float mass = smoothstep(.50-cloud*.43,.83-cloud*.43,streak);
         c = mix(horizon,blue,saturate(p.y*1.34));
         float stars = step(.986,windowHash(floor(a*147.0)))*(1.0-smoothstep(.03,.19,length(fract(a*147.0)-.5)));
         c += stars * (1.0-day)*.72;
@@ -130,7 +134,7 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
         }
         if (m == 3) c += float3(.98,.49,.095)*(1.0-day)*(.83+.15*sin(t*2.0+p.x*4.0));
         if (m == 6 && u.events.x >= 0) {
-            float contact = length((p.xz-float2(-.169,1.6))*float2(7,10));
+            float contact = length((p.xz-float2(u.movement.w,1.6))*float2(7,10));
             c *= 1.0-.66*exp(-contact*contact)*smoothstep(1.8,2.36,u.events.x)*(1.0-smoothstep(10.9,11.3,u.events.x));
         }
         if (m >= 10) c += pigment*float3(.49,.31,.20)*(1.0-day);
@@ -150,6 +154,18 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
             }
         }
     }
-    float tooth = windowHash(floor(in.clip.xy/float2(2.5,1.6)));
-    return float4(c*(.94+.12*tooth),1);
+    float2 canvas = in.clip.xy;
+    float tooth = windowHash(floor(canvas/float2(2.5,1.6)));
+    float2 stroke = float2(canvas.x+.55*canvas.y,canvas.y-.19*canvas.x);
+    float bristle = windowNoise(stroke/float2(9,2))-.5;
+    float dab = windowNoise(stroke/float2(18,13))-.5;
+    if (m == 6) {
+        float grain = windowNoise(float2(p.x*9.0,p.z*115.0));
+        c *= .62+.60*grain+.23*smoothstep(1.68,1.79,p.z);
+    }
+    float weight = m < 0 ? .42 : (m >= 10 ? .68 : 1.0);
+    float variation = (.31*(tooth-.5)+.61*bristle+.47*dab)*weight;
+    c *= 1.0 + variation;
+    c += max(0.0,variation)*day*float3(.091,.057,.024);
+    return float4(c,1);
 }

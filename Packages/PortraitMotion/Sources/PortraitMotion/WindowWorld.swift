@@ -124,10 +124,21 @@ private final class Landscape {
 
     private func pine(_ p: V, _ h: Float) {
         ring(p, h * 0.038, h * 0.024, 0.58 * h, 0x563536, count: 5)
-        for i in 0...3 {
+        for i in 0...6 {
             let k = Float(i)
-            let color = [0x1d3744, 0x255050, 0x2e6362, 0x45796b][i]
-            ring(p + V(0, (0.15 + k * 0.16) * h, 0), h * (0.218 - k * 0.036), 0, h * 0.41, color, 1, count: 7)
+            let radius = h * (0.225 - k * 0.028)
+            let base = p + V(0, (0.14 + k * 0.117) * h, 0)
+            let apex = base + V(0, h * (0.34 - k * 0.028), 0)
+            var tips = [V]()
+            for j in 0..<16 {
+                let a = Float(j) * .pi / 8 + k * 1.18
+                let length = (j % 2 == 0 ? 1 : Float(0.64)) * random(0.83,1.13)
+                tips.append(base + V(cos(a)*length,0.46-length*0.49,sin(a)*length)*radius)
+            }
+            for j in tips.indices {
+                let green = j % 2 == 0 ? 0x235048 : 0x3a6c59
+                triangle(tips[j],apex,tips[(j+1)%16],i == 0 ? 0x193746 : green,1)
+            }
         }
     }
 
@@ -233,9 +244,11 @@ private final class Landscape {
             let t = Float(i) * .pi / 6
             let axis = V(cos(t), 0, sin(t))
             for j in 0..<19 {
-                let k = Float(j) / 18
-                let offset = axis * (0.74 * k) + V(0, 1.48 + 6.8 * k * (1 - k), 0)
-                crown(f + offset, 0.023, 0.066, 0xb2e9eb, 5)
+                let phase = Float(j) / 19
+                let center = f + axis * 0.18 + V(0, 1.48, 0)
+                let first = mesh.count
+                crown(center, 0.021, 0.048, 0xb2e9eb, 5)
+                for index in stride(from: first+1, to: mesh.count, by: 2) { mesh[index].w = phase }
             }
         }
     }

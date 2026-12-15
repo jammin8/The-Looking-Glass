@@ -473,7 +473,7 @@ final class WinterHall3DRoamer {
 
         let tangentNow = (segmentControlPos - segmentStartPos) * (1 - segmentProgress) + (segmentEndPos - segmentControlPos) * segmentProgress
         let facingRoom = currentNode == "daybed" && (!isWalking || motion.rise < 0.44)
-        let target = facingRoom ? Float(-0.62) : isWalking ? atan2(tangentNow.y, tangentNow.x) : (motion.heading ?? 0)
+        let target = facingRoom ? Float(-0.34) : isWalking ? atan2(tangentNow.y, tangentNow.x) : (motion.heading ?? 0)
         let steering = isWalking || motion.heading != nil ? motion.steer(toward: target, moving: isWalking, seconds: Float(dt)) : 0
         let startOfStep = worldPos
         var jumping = segmentIsJump && segmentProgress < 1
@@ -592,7 +592,9 @@ final class WinterHall3DRoamer {
         let footPos = SIMD3<Float>(worldPos.x, worldPos.y, worldPos.z)
         let footUV = projectWorldToUV(footPos)
         let targetWorldHeightM: Float
-        if !isMoving && settledPose == .sitWindow {
+        if onChaise && motion.rise < 0.44 {
+            targetWorldHeightM = 0.82
+        } else if !isMoving && settledPose == .sitWindow {
             targetWorldHeightM = 0.94
         } else if !isMoving && (settledPose == .restSphinx || settledPose == .restAsleep) {
             targetWorldHeightM = 0.90

@@ -700,7 +700,7 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                 float2 coverage = float2(dogA.a,portrait.a) * float2(1.0-r.poseCrossfade,r.poseCrossfade);
                 float opacity = coverage.x + coverage.y;
                 dogSample.rgb = (dogA.rgb * coverage.x + portrait.rgb * coverage.y) / max(0.001,opacity);
-                dogSample.a = mix(opacity,smoothstep(.22,.78,opacity),4.0*r.poseCrossfade*(1.0-r.poseCrossfade));
+                dogSample.a = mix(opacity,smoothstep(.33,.67,opacity),4.0*r.poseCrossfade*(1.0-r.poseCrossfade));
             } else if (r.poseCrossfade > 0.005 && roamingDogB.get_width() > 4) {
                 float4 dogB = sampleDogPose(roamingDogB, dogS, float2(sampleU, sampleV), sUV.y);
                 float blend = saturate(r.poseCrossfade);
@@ -736,6 +736,9 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                     float3 incident = mix(r.warmIrradiance.rgb, r.coolIrradiance.rgb, smoothstep(0.15,0.85,sUV.x));
                     float exposure = smoothstep(kGroundOffset,0.56,sUV.y);
                     litDog += incident * exposure * (0.34*dogLin + 0.073*sqrt(dogLin));
+                    float peak = max(litDog.r,max(litDog.g,litDog.b));
+                    float highlight = max(0.0,peak-.63);
+                    litDog *= (peak-highlight+highlight/(1.0+2.7*highlight))/max(peak,.0001);
                 } else if (r.hasSpatialProbes != 0) {
                     float rimDir = r.coolIrradiance.w;
                     float warmSide = (rimDir >= 0.0) ? smoothstep(0.32, 0.92, sUV.x) : invSmoothstep(0.08, 0.68, sUV.x);
@@ -920,9 +923,11 @@ fragment float4 roomOilPaintingFragment(
                 float lead = invSmoothstep(.009,.042,max(paint.b,paint.g));
                 float wood = smoothstep(.05,.29,paint.r-paint.b)*invSmoothstep(.02,.15,paint.b);
                 float clearance = (1.0-.90*lead)*(1.0-.82*wood);
-                float rail = u.roomStyle == 2 ? invSmoothstep(.026,.067,abs(pane.x+.12)) :
-                             u.roomStyle == 0 ? invSmoothstep(.017,.046,abs(pane.x)) :
-                             invSmoothstep(.018,.052,abs(abs(pane.x)-.34));
+                bool portrait = u.resolution.y > u.resolution.x;
+                float bars = abs(abs(pane.x)-.34);
+                if (u.roomStyle == 2) bars = abs(pane.x + .12);
+                if (u.roomStyle == 0 || u.roomStyle == 3) bars = portrait ? bars : abs(pane.x);
+                float rail = invSmoothstep(.018,.046,bars);
                 float3 view = exterior.sample(s,w).rgb;
                 glassMask *= clearance*(1.0-.96*rail);
                 col = mix(col,view,glassMask*.96);

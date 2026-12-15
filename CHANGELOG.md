@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Refined Thunder’s proportions during the cushion transition and preserved detail in sunlit fur. Moved birds clear of the window bars, broke up straight fir silhouettes, added brush texture to the view and gave fountain droplets continuous arcs.
 - Blended Thunder’s resting portrait into the moving dog as his chest rises and reversed that transition on settling. Kept the cushion anchor fixed while the two poses exchange coverage.
 
 - Added depth-tested 3D landscapes outside all four painted rooms. Wind moves foliage and mill sails. The light on the landscape, room and dog follows the selected sky. Tap a window for a visiting bird or watch for a different surprise in each room.
