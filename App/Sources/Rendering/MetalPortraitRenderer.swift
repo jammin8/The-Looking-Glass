@@ -921,7 +921,8 @@ final class MetalPortraitRenderer {
         snapshot: RenderSnapshot,
         liveTime: PortraitTimestamp,
         simLocation: CoarseLocation,
-        elapsedSeconds: Double
+        elapsedSeconds: Double,
+        displayTimestamp: CFTimeInterval
     ) {
         let startTime = CACurrentMediaTime()
         let size = layer.drawableSize
@@ -1534,7 +1535,12 @@ final class MetalPortraitRenderer {
                                size: roamUniforms.spriteSizeUV, walking: walkingPass?.contains(roamTexA) == true)
             #endif
             trackCompletion(cmdBuf, drawable: drawable)
-            cmdBuf.present(drawable)
+            if oilGroundTex != nil && displayTimestamp > 0 {
+                let presentationTime = displayTimestamp + 2.5 / 60.0
+                cmdBuf.present(drawable, atTime: presentationTime)
+            } else {
+                cmdBuf.present(drawable)
+            }
             cmdBuf.commit()
             let frameMs = (CACurrentMediaTime() - startTime) * 1000.0
             telemetry.rollingFrameMs = telemetry.rollingFrameMs == 0 ? frameMs : (telemetry.rollingFrameMs * 0.9 + frameMs * 0.1)

@@ -186,7 +186,8 @@ final class PortraitViewController: UIViewController {
             )
         }
         renderer?.draw(into: canvasView.metalLayer, snapshot: snapshot, liveTime: session.liveTime,
-                       simLocation: session.weatherService.lastKnownLocation, elapsedSeconds: elapsed)
+                       simLocation: session.weatherService.lastKnownLocation, elapsedSeconds: elapsed,
+                       displayTimestamp: link.timestamp)
 
     }
 
