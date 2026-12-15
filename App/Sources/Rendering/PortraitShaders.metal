@@ -882,11 +882,10 @@ fragment float4 roomOilPaintingFragment(
         float sunPool = invSmoothstep(.04,.54,distanceFromPane) * path.z;
         float3 warmth = mix(float3(1.0,.57,.31),float3(1,.95,.87),path.y);
         float sweep = saturate(.5 + run / max(.14,2.0*u.windowRect.z) + .08*sg.windowDrift.w);
-        float2 banks = mix(sg.windowDrift.xy,sg.windowDrift.yz,sweep);
-        float passage = mix(banks.x,banks.y,sweep);
+        float passage = (sg.windowDrift.z*sweep+sg.windowDrift.y)*sweep+sg.windowDrift.x;
         float3 windowLight = sunPool * warmth * .37 + path.w * float3(.062,.10,.18);
         windowLight *= 1.0 + mix(.063,.17,daylight)*passage;
-        patchTodTint *= 1.0 + passage*invSmoothstep(.06,.61,distanceFromPane)*(.043*daylight+.024*path.w);
+        patchTodTint *= 1.0 + passage*saturate(1.12-1.83*distanceFromPane)*(.043*daylight+.024*path.w);
         float2 lampDelta = (uv-source.xy) * float2(u.resolution.x/u.resolution.y,1.0) / max(.01,source.w);
         float lamp = source.z * exp(-dot(lampDelta,lampDelta)*1.7);
         patchTodTint += windowLight + float3(1,.52,.23)*lamp*.62;
@@ -956,11 +955,11 @@ fragment float4 roomOilPaintingFragment(
         float crown = u.roomStyle == 2 ? 1.0 : 1.0 - 0.43 * pane.x * pane.x;
         float edge = max(abs(pane.x), max(-pane.y, pane.y + 1.0 - crown));
         glassMask = invSmoothstep(0.92, 1.0, edge);
-        if (edge < 1.26 && (u.roomStyle == 0 || u.roomStyle == 3)) {
+        if (edge < 1.38 && (u.roomStyle == 0 || u.roomStyle == 3)) {
             if (u.roomStyle == 3) {
-                float arch = smoothstep(.42,.75,pane.y+.43*pane.x*pane.x)*invSmoothstep(1.10,1.26,edge);
+                float arch = smoothstep(.31,.65,pane.y+.43*pane.x*pane.x)*invSmoothstep(1.17,1.38,edge);
                 float violet = max(0.0,min(col.r,col.b)-col.g);
-                col += float3(-.42,.38,-.66)*violet*arch;
+                col += float3(-.46,.54,-.65)*violet*arch;
             }
             float blue = max(0.0,col.b-mix(col.r,col.g,.74));
             float rim = invSmoothstep(1.07,1.26,edge)*smoothstep(.003,.037,blue);

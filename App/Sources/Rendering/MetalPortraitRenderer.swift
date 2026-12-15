@@ -1403,6 +1403,7 @@ final class MetalPortraitRenderer {
             }
             let reduced = UIAccessibility.isReduceMotionEnabled
             let drift = daylightDrift.advance(seconds: frameDt, wind: uniforms.cloudAndWind.y, reduced: reduced)
+            let coefficients = WindowLightDrift.coefficients(drift)
             let light = PaintedLight(room: roomStyle, portrait: isPortrait, windowX: oilWindowRect.x,
                                      sundial: sundial, weather: snapshot.weather, candle: uniforms.candlelight,
                                      fire: uniforms.hearthFire * (1 + 0.09 * livingFX.hearthPulse))
@@ -1454,7 +1455,7 @@ final class MetalPortraitRenderer {
                 displayWhitePoint: SIMD4<Float>(displayWhitePoint, oilGroundTex == nil ? 0 : 1),
                 solarPath: light.sky,
                 interiorSource: light.lamp,
-                windowDrift: drift
+                windowDrift: coefficients
             )
 
             var exterior: (any MTLTexture)?
@@ -1486,7 +1487,7 @@ final class MetalPortraitRenderer {
                 let params = WindowUniforms(
                     atmosphere: SIMD4(exposure, uniforms.cloudAndWind.x, uniforms.cloudAndWind.y, wKindInt == 3 ? uniforms.weatherIntensity : 0),
                     illumination: light.sky,
-                    windowDrift: drift,
+                    windowDrift: coefficients,
                     movement: SIMD4(reduced ? 0 : wrappedTime, halfWidth, millAngle, perch * halfWidth * 1.6),
                     events: SIMD4(visit.elapsed, visit.secret, Float(styleIndex), wKindInt == 4 ? uniforms.weatherIntensity : 0))
                 exterior = windowPass.encode(room: Int(styleIndex), atlas: windowLandscapes ?? clearTex, uniforms: params, elapsed: elapsedSeconds,

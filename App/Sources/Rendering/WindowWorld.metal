@@ -143,13 +143,17 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
     float3 c;
     if (m < 0 || m == 7) {
         float2 a = m == 7 ? float2(p.x,2.0*(p.y-2.0))/p.z : float2(p.x*u.movement.y,p.y);
-        float3 blue = mix(float3(.008,.012,.047),float3(.07,.34,.73),day);
-        float streak = windowNoise(a*float2(3,7)-float2(t*.011,0))*.7 + windowNoise(a*float2(9,17)-float2(t*.018,0))*.3;
-        float mass = smoothstep(.50-cloud*.43,.83-cloud*.43,streak);
-        c = mix(horizon,blue,saturate(a.y*1.34));
-        float stars = step(.986,windowHash(floor(a*147.0)))*(1.0-smoothstep(.03,.19,length(fract(a*147.0)-.5)));
-        c += stars * (1.0-day)*.72;
-        c = mix(c,mix(blue,haze,.69+streak*.28),saturate(mass+cloud*.4));
+        float skyLimit = u.events.z == 2 ? .31 : (u.events.z == 1 ? .41 : .205);
+        c = horizon;
+        if (m < 0 || .5-.5*a.y < skyLimit+.04) {
+            float3 blue = mix(float3(.008,.012,.047),float3(.07,.34,.73),day);
+            float streak = windowNoise(a*float2(3,7)-float2(t*.011,0))*.7 + windowNoise(a*float2(9,17)-float2(t*.018,0))*.3;
+            float mass = smoothstep(.50-cloud*.43,.83-cloud*.43,streak);
+            c = mix(horizon,blue,saturate(a.y*1.34));
+            float stars = step(.986,windowHash(floor(a*147.0)))*(1.0-smoothstep(.03,.19,length(fract(a*147.0)-.5)));
+            c += stars * (1.0-day)*.72;
+            c = mix(c,mix(blue,haze,.69+streak*.28),saturate(mass+cloud*.4));
+        }
         if (m == 7) {
             constexpr sampler atlas(filter::linear,address::clamp_to_edge);
             float room = u.events.z;
@@ -178,15 +182,13 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
                 paint = mix(paint,.5*diffuse,.52*water);
             }
             float value = dot(paint,float3(.26,.63,.11));
-            float skyLimit = room == 2 ? .31 : (room == 1 ? .41 : .205);
             float sky = windowFalloff(skyLimit-.09,skyLimit+.04,uv.y)*smoothstep(.28,.52,paint.b)*smoothstep(-.06,.04,paint.b-paint.r);
             float3 evening = float3(1.24,.71,.41);
             float3 moon = float3(.048,.075,.16) + solar.w * float3(.063,.095,.19);
             float3 sun = mix(evening,float3(1.03,1.01,.99),smoothstep(.0,.48,solar.y));
             float3 light = mix(moon,mix(float3(.67,.76,.87),sun,solar.z),day);
             float sweep = saturate(uv.x + (uv.y-.5)*.32 + .08*u.windowDrift.w);
-            float2 banks = mix(u.windowDrift.xy,u.windowDrift.yz,sweep);
-            float passage = mix(banks.x,banks.y,sweep);
+            float passage = (u.windowDrift.z*sweep+u.windowDrift.y)*sweep+u.windowDrift.x;
             float strength = day*(.049+.105*solar.z)+.063*solar.w;
             light *= 1.0 + passage*strength;
             float snow = u.atmosphere.w * (1.0-water) * smoothstep(.07,.39,value);
@@ -222,8 +224,7 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
         if (m == 0 || m == 1) pigment = mix(pigment,float3(.84,.88,1),snow*.87);
         float3 ambient = mix(float3(.054,.075,.17)+solar.w*float3(.09,.13,.26),float3(.74,.78,.91),day);
         float sweep = saturate(in.clip.x/448.0 + .08*u.windowDrift.w);
-        float2 banks = mix(u.windowDrift.xy,u.windowDrift.yz,sweep);
-        float passage = mix(banks.x,banks.y,sweep);
+        float passage = (u.windowDrift.z*sweep+u.windowDrift.y)*sweep+u.windowDrift.x;
         float3 keyTint = mix(float3(1,.57,.31),float3(1,.95,.87),solar.y);
         ambient *= 1.0 + passage*(.043*day+.024*solar.w);
         c = pigment * (ambient*(.73+.27*n.y) + incidence*solar.z*keyTint*(1.0+.17*passage));

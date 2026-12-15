@@ -61,6 +61,10 @@ public struct WindowLightDrift: Sendable {
 
     public init() {}
 
+    public static func coefficients(_ drift: SIMD4<Float>) -> SIMD4<Float> {
+        SIMD4(drift.x, 2 * (drift.y - drift.x), drift.x - 2 * drift.y + drift.z, drift.w)
+    }
+
     public mutating func advance(seconds: Double, wind: Float, reduced: Bool) -> SIMD4<Float> {
         guard !reduced else { return .zero }
         phase += min(0.25, max(0, seconds)) * (0.085 + 0.078 * Double(min(1, max(0, wind))))

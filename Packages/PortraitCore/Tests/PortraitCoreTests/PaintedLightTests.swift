@@ -92,3 +92,20 @@ func passingShadeChangesSunlitFurAndCastStrengthButLeavesFireAlone() {
     #expect(abs(dim.1.x - bright.1.x) < 0.00001)
     #expect(probe(hearth, shade) == probe(hearth, beam))
 }
+
+@Test
+func shaderPolynomialMatchesLightAtTheDog() {
+    let room = light(.candlelitWinterHall, true, 16, .clear)
+    let window = SIMD4<Float>(0.161,0.551,0.081,0.165)
+    var pattern = WindowLightDrift()
+    for _ in 0..<80 {
+        let drift = pattern.advance(seconds: 0.25, wind: 0.7, reduced: false)
+        let c = WindowLightDrift.coefficients(drift)
+        for offset: Float in [-0.15,-0.06,0,0.04,0.14] {
+            let point = SIMD2(window.x + offset, window.y)
+            let t = min(1, max(0, 0.5 + offset / (2 * window.z) + 0.08 * c.w))
+            let value = (c.z * t + c.y) * t + c.x
+            #expect(abs(room.passage(at: point, window: window, drift: drift) - value) < 0.00001)
+        }
+    }
+}
