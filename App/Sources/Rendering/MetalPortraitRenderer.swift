@@ -1476,7 +1476,7 @@ final class MetalPortraitRenderer {
                 case .enchantedStoneHearth: isPortrait ? 0 : -0.44
                 case .botanicalConservatory: 0.03
                 case .sunlitStorybookCottage: 0.18
-                case .candlelitWinterHall: isPortrait ? 0 : -0.47
+                case .candlelitWinterHall: isPortrait ? 0 : -0.39
                 }
                 let params = WindowUniforms(
                     atmosphere: SIMD4(exposure, uniforms.cloudAndWind.x, uniforms.cloudAndWind.y, wKindInt == 3 ? uniforms.weatherIntensity : 0),

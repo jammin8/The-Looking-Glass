@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Anchored evening lights to individual buildings, preserved perched birds in front of painted window bars and foliage, and softened the cottage’s baked shafts of sunlight under cloud cover.
 - Replaced repetitive window scenery with a wooded river hamlet, rose garden, wheat valley and alpine abbey. Painted terrain follows local light and weather, with rippling water, moving foreground plants and smaller visiting birds.
 - Kept ear, crown and nose pigment attached through head turns. Curved each lower leg through the joint and widened the fabric depression around weight-bearing paws.
 - Bounded shadow shading to the projected footprint, evaluated all four pressure marks together and specialized the solo painted render path after the iPad recorded late frames. Rounded the hocks and kept the nose dark through turns.

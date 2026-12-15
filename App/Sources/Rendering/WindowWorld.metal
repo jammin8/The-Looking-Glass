@@ -37,6 +37,27 @@ inline float windowNoise(float2 p) {
                mix(windowHash(i+float2(0,1)), windowHash(i+1.0), f.x), f.y);
 }
 
+inline float lamplight(float2 uv, float2 center) {
+    float2 d = (uv-center)*float2(142,182);
+    float r = dot(d,d);
+    return exp(-r) + .14*exp(-r*.11);
+}
+
+inline float villageLights(float2 uv, float room) {
+    if (uv.y < .30 || uv.y > .49) return 0;
+    if (room == 0) {
+        return lamplight(uv,float2(.314,.452))*.43 + lamplight(uv,float2(.505,.425))*.62
+             + lamplight(uv,float2(.558,.424))*.33 + lamplight(uv,float2(.647,.456))*.47
+             + lamplight(uv,float2(.848,.362))*.36;
+    }
+    if (room == 2) {
+        return lamplight(uv,float2(.738,.357))*.52 + lamplight(uv,float2(.798,.358))*.31
+             + lamplight(uv,float2(.897,.38))*.40;
+    }
+    return lamplight(uv,float2(.269,.405))*.38 + lamplight(uv,float2(.337,.404))*.51
+         + lamplight(uv,float2(.439,.395))*.32;
+}
+
 vertex ExteriorPoint exteriorVertex(uint i [[vertex_id]], device const float4 *points [[buffer(0)]],
                                   constant WindowUniforms &u [[buffer(1)]]) {
     float4 src = points[2*i];
@@ -164,14 +185,8 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
             skyPaint += dusk*float3(.23,.075,.024);
             c = mix(ground,skyPaint,sky);
             if (day < .9 && room != 1) {
-                float2 house = room == 0 ? float2(.53,.444) : (room == 2 ? float2(.76,.373) : float2(.35,.399));
-                float2 b = (uv-house)*float2(1,2);
-                float zone = windowFalloff(.032,room == 0 ? .205 : .092,length(b));
-                float2 pane = b*float2(27,23);
-                float id = windowHash(floor(pane));
-                float2 cell = fract(pane)-.5;
-                float lamp = exp(-dot(cell,cell)*31.0)+.18*exp(-dot(cell,cell)*7.0);
-                c += float3(.98,.46,.11)*zone*lamp*step(.47,id)*windowFalloff(.07,.85,day);
+                float glow = villageLights(uv,room)*windowFalloff(.07,.85,day);
+                c += float3(1.0,.43,.105)*glow*(1.0-.67*u.events.w);
             }
         }
         if (surprise >= 0 && u.events.z == 2) {
@@ -232,5 +247,6 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
     float variation = (.31*(tooth-.5)+.61*bristle+.47*dab)*weight;
     c *= 1.0 + variation;
     c += max(0.0,variation)*day*float3(.091,.057,.024);
-    return float4(c,1);
+    float perch = m >= 10 ? windowFalloff(1.91,2.8,p.z) : 0.0;
+    return float4(c,perch);
 }

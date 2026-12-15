@@ -878,6 +878,13 @@ fragment float4 roomOilPaintingFragment(
         float3 wash = patchTodTint;
         float warmStroke = saturate(ground.r-ground.b);
         if (u.roomStyle == 1 || u.roomStyle == 2) {
+            if (u.roomStyle == 2 && cloud > .25) {
+                float cover = smoothstep(.25,.91,cloud)*(1.0-path.z);
+                float brightness = dot(ground,float3(.28,.62,.10));
+                float3 diffuse = mix(ground,float3(brightness),.32)*float3(.79,.94,1.12);
+                diffuse = (diffuse+.022)/(1.0+2.8*brightness);
+                ground = mix(ground,diffuse,cover);
+            }
             float reflected = saturate(1.0 - path.z - lamp);
             wash *= 1.0 - warmStroke * reflected * .59;
             float dusk = wNight/wSum;
@@ -955,9 +962,11 @@ fragment float4 roomOilPaintingFragment(
                 }
                 if (u.roomStyle == 0 || u.roomStyle == 3) bars = portrait ? bars : abs(pane.x);
                 float rail = invSmoothstep(.018,.046,bars);
-                float3 view = exterior.sample(s,w).rgb;
-                glassMask *= clearance*(1.0-.96*rail);
-                col = mix(col,view,glassMask*.96);
+                float4 view = exterior.sample(s,w);
+                float paneCoverage = clearance*(1.0-.96*rail);
+                glassMask *= mix(paneCoverage,1.0,view.a);
+                col = mix(col,view.rgb,glassMask*.96);
+                glassMask *= 1.0-view.a;
             } else {
             glassMask *= smoothstep(0.004, 0.055, pigment);
             float3 skyLight = mix(float3(0.022, 0.047, 0.115), float3(1.05, 1.1, 1.24), daylight);
