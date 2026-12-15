@@ -244,10 +244,13 @@ final class PortraitSessionController {
         guard minimumTestBrightness, let screen else { return }
         activeScreen = screen
         if savedPreLaunchBrightness == nil { savedPreLaunchBrightness = screen.brightness }
-        if screen.brightness > 0 { screen.brightness = 0 }
-        if !hasCheckedInitialBrightness || nextBrightnessCheck == 0 {
-            print("[LookingGlass] Test display brightness=\(screen.brightness)")
+        let reading = screen.brightness
+        if nextBrightnessCheck != 0, ProcessInfo.processInfo.systemUptime >= nextBrightnessCheck,
+           lastAppliedBrightness != reading {
+            print("[LookingGlass] Test display brightness=\(reading)")
+            lastAppliedBrightness = reading
         }
+        if reading > 0 { screen.brightness = 0 }
         hasCheckedInitialBrightness = true
         nextBrightnessCheck = ProcessInfo.processInfo.systemUptime + 1
     }
