@@ -41,6 +41,8 @@ final class PortraitSessionController {
     private var lastTickUptime: TimeInterval = 0
     private var lastSoftRebuildUptime: TimeInterval = -1000
     private var lastFootprintLogUptime: TimeInterval = -1000
+    private let minimumTestBrightness = ProcessInfo.processInfo.environment["LG_MINIMUM_BRIGHTNESS"] == "1"
+    private var nextBrightnessCheck: TimeInterval = 0
     private var hasCheckedInitialBrightness = false
     private var displaySlew: AmbientDisplaySlewState?
     private var lastDisplaySlewUptime: TimeInterval = 0
@@ -71,7 +73,7 @@ final class PortraitSessionController {
         didSet {
             UserDefaults.standard.set(nightDimEnabled, forKey: Self.nightDimKey)
             if !nightDimEnabled {
-                restoreScreenBrightness()
+                if !minimumTestBrightness { restoreScreenBrightness() }
                 displaySlew = nil
                 displayWhitePoint = SIMD3<Float>(1, 1, 1)
             }
@@ -199,6 +201,7 @@ final class PortraitSessionController {
         if savedPreLaunchBrightness == nil, let screen {
             savedPreLaunchBrightness = screen.brightness
         }
+        applyTestBrightness(screen)
         nextDeviceClockUpdate = 0
         sensors.updateDeviceMetrics(screen: screen)
         sensors.setTier(savedSensorTier)
@@ -237,6 +240,18 @@ final class PortraitSessionController {
         restoreScreenBrightness()
     }
 
+    private func applyTestBrightness(_ screen: UIScreen?) {
+        guard minimumTestBrightness, let screen else { return }
+        activeScreen = screen
+        if savedPreLaunchBrightness == nil { savedPreLaunchBrightness = screen.brightness }
+        if screen.brightness > 0 { screen.brightness = 0 }
+        if !hasCheckedInitialBrightness || nextBrightnessCheck == 0 {
+            print("[LookingGlass] Test display brightness=\(screen.brightness)")
+        }
+        hasCheckedInitialBrightness = true
+        nextBrightnessCheck = ProcessInfo.processInfo.systemUptime + 1
+    }
+
     private func restoreScreenBrightness() {
         if hasCheckedInitialBrightness, let original = savedPreLaunchBrightness, let screen = activeScreen {
             screen.brightness = original
@@ -257,6 +272,7 @@ final class PortraitSessionController {
         if sensors.telemetry.activeTier != savedSensorTier || savedSensorTier == .tier2Microphone {
             sensors.setTier(savedSensorTier)
         }
+        applyTestBrightness(screen)
         nextDeviceClockUpdate = 0
         let now = realWallClock()
         engine.reconcileAfterResume(wallClock: now, monotonicSeconds: monotonicSecondsNow())
@@ -331,6 +347,7 @@ final class PortraitSessionController {
             )
             cachedFrame = (inputs, snap)
         }
+        if minimumTestBrightness, uptime >= nextBrightnessCheck { applyTestBrightness(screen) }
         if nightDimEnabled, let screen {
             let realLighting = liveAudioSnapshot?.lighting ?? snap.lighting
             let displayTarget = realLighting.isNightDimWindow && !deviceNightWindow
@@ -362,7 +379,7 @@ final class PortraitSessionController {
             displayWhitePoint = SIMD3<Float>(Float(wp.r), Float(wp.g), Float(wp.b))
 
             let desired = CGFloat(slew.currentBrightness)
-            if !hasCheckedInitialBrightness || abs(lastAppliedBrightness - desired) > 0.004 {
+            if !minimumTestBrightness && (!hasCheckedInitialBrightness || abs(lastAppliedBrightness - desired) > 0.004) {
                 screen.brightness = desired
                 lastAppliedBrightness = desired
             }
