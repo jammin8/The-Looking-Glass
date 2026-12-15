@@ -97,13 +97,14 @@ private struct CoatMesh {
         let gazeHold = walk.onBed ? 1 - CanineMotion.ease((pose.rise - 0.34) / 0.46) : 0
         let yaw = (-walk.motion.look + sway * 1.8) * (1 - gazeHold) + gazeHold * 1.23
         let azimuth = walk.viewYaw - yaw
-        let frontal = CanineMotion.ease((cos(azimuth) - 0.30) / 0.56)
+        let frontal = CanineMotion.ease((cos(azimuth) + 0.32) / 1.17)
         let headLift = CanineMotion.ease((pose.rise - 0.14) / 0.24)
         let base = Point(0.235 - 0.021 * resting, pose.head + resting * (0.104 + 0.024 * headLift), -sway)
         func skull(_ x: Float, _ y: Float, _ z: Float = 0) -> Point {
             let snout = max(0, x - 0.112) * gazeHold
-            let reach = (x - 0.33 * snout) * cos(pose.gaze) - y * sin(pose.gaze)
-            let elevation = x * sin(pose.gaze) + y * cos(pose.gaze)
+            let length = x - 0.33 * snout
+            let reach = length * cos(pose.gaze) - y * sin(pose.gaze)
+            let elevation = length * sin(pose.gaze) + y * cos(pose.gaze)
             return base + Point(reach * cos(yaw) - z * sin(yaw), elevation, z * cos(yaw) + reach * sin(yaw))
         }
         slice(skull(-0.045, 0), 0, 0, 0.755, 0.475, pose.gaze, yaw: yaw)
@@ -237,16 +238,22 @@ private struct CoatMesh {
         slice(knee + (anchor + wrist - knee * 2) * 0.065, 0.036, 0.031, u, 0.694, between(thigh,shin), 4)
         slice(knee + (wrist - knee) * 0.18, 0.031, 0.026, u, 0.697, shin, 4)
         slice((knee + wrist) * 0.5, 0.027, 0.022, u, 0.699, shin, 4)
-        let round = wrist + (knee + paw - wrist * 2) * (hind ? 0.081 : 0.042)
-        slice(wrist + (knee - wrist) * 0.19, 0.023, 0.020, u, 0.705, shin, 4)
-        slice(round, 0.022, 0.020, u, 0.707, between(shin,ankle), 4)
-        slice(wrist + (paw - wrist) * 0.38, 0.019, 0.018, u, 0.71, ankle, 4)
+        let entry = wrist + (knee - wrist) * (hind ? 0.32 : 0.21)
+        let exit = wrist + (paw - wrist) * (hind ? 0.49 : 0.38)
+        for j in 0...4 {
+            let t = Float(j) * 0.25
+            let a = entry + (wrist - entry) * t
+            let b = wrist + (exit - wrist) * t
+            let tangent = atan2(b.y - a.y, b.x - a.x)
+            let radius = 0.024 - 0.005 * t + (hind ? 0.012 : 0.004) * t * (1 - t)
+            slice(a + (b - a) * t, radius, 0.021 - 0.003 * t, u, 0.705 + 0.005 * t, tangent, 4)
+        }
         slice(paw - Point(0.007, 0, 0), 0.017, 0.018, u, 0.715, ankle, 4)
         slice(paw, 0, 0, u, 0.715, ankle, 4)
         oval(paw + Point(0.005, 0.002, 0), Point(0.037 + 0.008 * fold, 0.017 + 0.006 * fold, 0.026 + 0.006 * fold), 4)
         for i in start..<sections.count {
             let ring = (i - start + 1) / 2
-            let along = min(1, Float(ring) / 11)
+            let along = min(1, Float(ring) / 13)
             sections[i].mapping.z = 2 + fold
             sections[i].mapping.w = (hind ? -1 : 1) * (0.01 + along)
         }

@@ -847,16 +847,16 @@ fragment float4 roomOilPaintingFragment(
                 float2 belly = (bed + float2(.021,.033)) / float2(.316,.102);
                 float hollow = saturate(1.0-dot(belly,belly));
                 float depth = .034 * r.bodyPressure * hollow * hollow;
-                float4 dx = (uv.x-r.pawX) / (.112*span.x);
-                float4 dy = ((uv.y-r.pawY)/span.y+sink+.012*r.pressure)/.067;
+                float4 dx = (uv.x-r.pawX) / (.128*span.x);
+                float4 dy = ((uv.y-r.pawY)/span.y+sink+.012*r.pressure)/.079;
                 float4 edge = saturate(1.0-dx*dx-dy*dy);
                 float4 force = r.pressure*edge*edge;
                 float4 pad = r.pressure*saturate(1.0-3.4225*dx*dx-12.25*dy*dy);
                 float pressure = max(max(force.x,force.y),max(force.z,force.w));
                 float contactShade = max(max(pad.x,pad.y),max(pad.z,pad.w));
                 float roll = dot(force,dy);
-                fabric.y -= span.y * (depth + .024 * pressure);
-                foldLight += .45 * clamp(roll,-.5,.5) - .13*pressure - .31*contactShade - 3.5*depth;
+                fabric.y -= span.y * (depth + .029 * pressure);
+                foldLight += .61 * clamp(roll,-.5,.5) - .13*pressure - .31*contactShade - 3.5*depth;
             }
         }
         float3 ground = plateDusk.sample(s, fabric).rgb * foldLight;
@@ -1368,8 +1368,11 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
         if (ring.center.w == 2) faceUV = float2(.722-side*1.80,.511-height*1.51);
         float faceWeight = ring.center.w == 2 ? 1.0 : smoothstep(.005,.094,reach);
         float frontal = saturate(-paint-.001);
-        float coatWeight = mix(faceWeight,1.0,bind.y);
-        out.portrait = float3(faceUV,coatWeight*frontal);
+        float crown = smoothstep(.034,.084,height);
+        float pigment = mix(frontal,1.0,max(crown,ring.center.w == 2 ? 1.0 : 0.0));
+        float coatWeight = mix(faceWeight*pigment,1.0,bind.y);
+        if (ring.center.w == 1 && reach > .15) coatWeight = .82;
+        out.portrait = float3(faceUV,coatWeight);
     } else if (paint >= 2.0) {
         bool rear = ring.mapping.w < 0;
         float along = abs(ring.mapping.w) - .01;

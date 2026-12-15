@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Kept ear, crown and nose pigment attached through head turns. Curved each lower leg through the joint and widened the fabric depression around weight-bearing paws.
 - Bounded shadow shading to the projected footprint, evaluated all four pressure marks together and specialized the solo painted render path after the iPad recorded late frames. Rounded the hocks and kept the nose dark through turns.
 - Matched the face paint to the angle of the head so the nose keeps its silhouette in profile. Added lower-leg brushwork, softer ear roots, pressure shadows under individual toes and a Debug capture option for both transitions.
 - Reworked folded knees, the chest ruff and painted markings after the first continuous rig stretched the paws and left a circular seam around the face. The same paint coordinates now meet across adjoining surfaces at rest.
