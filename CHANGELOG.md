@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Aligned the resting face to each room camera through the overlap and rounded the leg joints as the paws unfold.
 - Carried Thunder’s painted facial markings and coat onto the rising mesh. Staggered his paw placement, chest lift, hind-leg push and turn so his weight shifts before he walks.
 - Scheduled idle painted frames against the display clock. Retained immediate presentation during movement after A12 tests showed delays when scheduling both states.
 - Kept painted flowers on the cottage casements from showing through the swallow in the open center.

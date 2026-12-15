@@ -473,7 +473,12 @@ final class WinterHall3DRoamer {
 
         let tangentNow = (segmentControlPos - segmentStartPos) * (1 - segmentProgress) + (segmentEndPos - segmentControlPos) * segmentProgress
         let course = isWalking ? atan2(tangentNow.y, tangentNow.x) : (motion.heading ?? 0)
-        let target = currentNode == "daybed" ? motion.cushionHeading(toward: isWalking ? course : -0.34) : course
+        var target = course
+        if currentNode == "daybed", let bed = nodes["daybed"] {
+            let rest: Float = scene.isOrthographic || scene.cameraPosition.count < 3 ? -0.34 :
+                atan2(scene.cameraPosition[1] - bed.y, scene.cameraPosition[0] - bed.x) + 1.23
+            target = motion.cushionHeading(toward: isWalking ? course : rest, rest: rest)
+        }
         let steering = isWalking || motion.heading != nil ? motion.steer(toward: target, moving: isWalking, seconds: Float(dt)) : 0
         let startOfStep = worldPos
         var jumping = segmentIsJump && segmentProgress < 1

@@ -18,8 +18,11 @@ public struct CanineMotion: Sendable {
         Self.ease((rise - 0.42) / 0.40)
     }
 
-    public func cushionHeading(toward target: Float) -> Float {
-        let rest: Float = -0.34
+    public var portraitRegistration: Float {
+        1 - Self.ease((rise - 0.32) / 0.19)
+    }
+
+    public func cushionHeading(toward target: Float, rest: Float = -0.34) -> Float {
         let delta = atan2(sin(target - rest), cos(target - rest))
         return rest + delta * cushionTurn
     }

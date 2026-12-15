@@ -185,3 +185,17 @@ func cushionRiseSequencesContact(fps: Int) {
     #expect(starts[2] <= starts[3])
     if fps >= 30 { #expect(starts[0] < starts[1] && starts[2] < starts[3]) }
 }
+
+@Test(arguments: [Float(-0.34), -0.86], [12, 30, 60])
+func cameraRegistrationCoversVisibleBlend(rest: Float, fps: Int) {
+    var dog = CanineMotion()
+    for moving in [true,false] {
+        for _ in 0..<(fps * 2) {
+            let target = dog.cushionHeading(toward: moving ? 1.89 : rest, rest: rest)
+            let speed = dog.steer(toward: target, moving: moving, seconds: 1 / Float(fps))
+            if dog.restingPortraitWeight > 0.10 { #expect(dog.portraitRegistration == 1) }
+            if speed > 0 { #expect(dog.portraitRegistration == 0) }
+            if dog.rise < 0.3 { #expect(abs((dog.heading ?? 0) - rest) < 0.1) }
+        }
+    }
+}

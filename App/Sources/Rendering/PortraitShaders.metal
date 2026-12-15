@@ -1352,6 +1352,7 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
 
 fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [[texture(0)]],
                            texture2d<float> portrait [[texture(1)]],
+                           constant float2 &registration [[buffer(1)]],
                            constant int &painted [[buffer(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float2 mapped = painted != 0 ? in.uv * float2(1.017, 1.03) - float2(0.009, 0.052) : in.uv;
@@ -1363,10 +1364,13 @@ fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [
     else if (in.material > 2.5) color = float3(0.78, 0.63, 0.43);
     else if (in.material > 1.5) color = painted != 0 ? mix(float3(0.039, 0.021, 0.063), color, 0.36) : mix(float3(0.035, 0.032, 0.031), color, 0.22);
     else if (in.material > 0.5) color = float3(0.008, 0.006, 0.005);
-    if (painted == 2 && in.portrait.z > .001) {
-        float4 detail = portrait.sample(s,in.portrait.xy);
-        color = mix(color,detail.rgb,detail.a*in.portrait.z);
-    }
     float3 n = in.normal * rsqrt(max(0.0000001, dot(in.normal, in.normal)));
-    return float4(color * (0.84 + 0.28 * n.y + 0.09 * n.x), 1);
+    color *= 0.84 + 0.28 * n.y + 0.09 * n.x;
+    if (painted == 2 && max(in.portrait.z,registration.y) > .001) {
+        float2 projected = (in.position.xy/640.0 - float2(.5,.8))*registration.x + float2(.5,.9192);
+        float2 brush = in.portrait.z > .001 ? mix(in.portrait.xy,projected,registration.y) : projected;
+        float4 detail = portrait.sample(s,brush);
+        color = mix(color,detail.rgb,detail.a*max(registration.y,in.portrait.z));
+    }
+    return float4(color,1);
 }

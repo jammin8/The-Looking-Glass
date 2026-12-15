@@ -70,7 +70,7 @@ private struct CoatMesh {
                 sections[i].center.y += 0.042 * lift
                 sections[i].normal.y *= 1 + 0.39 * lift
                 sections[i].lateral.z *= 1 + 0.28 * lift
-                sections[i].mapping.z = resting * fullness
+                sections[i].mapping.z = resting
                 sections[i].mapping.w = (hip - 0.106) + (chest - hip - 0.021) * CanineMotion.ease((sections[i].center.x + 0.21) / 0.36)
             }
         }
@@ -162,17 +162,24 @@ private struct CoatMesh {
         let extensionWeight = hind ? trailing * 0.24 : CanineMotion.ease(pose.reach / 0.145) * 0.32
         let knee = bend + ((anchor + wrist) * 0.5 - bend) * extensionWeight
         let u: Float = hind ? 0.298 : 0.618
-        let angle: Float = -1.570796
+        let thigh = atan2(knee.y-anchor.y, knee.x-anchor.x)
+        let shin = atan2(wrist.y-knee.y, wrist.x-knee.x)
+        let ankle = atan2(paw.y-wrist.y, paw.x-wrist.x)
+        func between(_ a: Float, _ b: Float) -> Float {
+            a + 0.5 * atan2(sin(b-a),cos(b-a))
+        }
         slice(anchor + Point(0, 0.081, 0), 0, 0, u, 0.56)
-        slice(anchor, hind ? 0.071 : 0.058, 0.046, u, 0.62, angle)
-        slice((anchor + knee) * 0.5, hind ? 0.063 : 0.044, 0.038, u, 0.668, angle)
-        slice(knee + (anchor - knee) * 0.15, 0.038, 0.031, u, 0.686, angle, 4)
-        slice(knee + (anchor + wrist - knee * 2) * 0.04, 0.034, 0.029, u, 0.694, angle, 4)
-        slice(knee + (wrist - knee) * 0.15, 0.031, 0.026, u, 0.697, angle, 4)
-        slice((knee + wrist) * 0.5, 0.027, 0.022, u, 0.699, angle, 4)
-        slice(wrist, 0.02, 0.018, u, 0.707, angle, 4)
-        slice(paw - Point(0.011, 0, 0), 0.018, 0.017, u, 0.715, angle, 4)
-        slice(paw - Point(0.011, 0.012, 0), 0, 0, u, 0.715, angle, 4)
+        slice(anchor, hind ? 0.071 : 0.058, 0.046, u, 0.62, between(-.pi/2,thigh))
+        slice((anchor + knee) * 0.5, hind ? 0.063 : 0.044, 0.038, u, 0.668, thigh)
+        slice(knee + (anchor - knee) * 0.18, 0.039, 0.032, u, 0.686, thigh, 4)
+        slice(knee + (anchor + wrist - knee * 2) * 0.065, 0.036, 0.031, u, 0.694, between(thigh,shin), 4)
+        slice(knee + (wrist - knee) * 0.18, 0.031, 0.026, u, 0.697, shin, 4)
+        slice((knee + wrist) * 0.5, 0.027, 0.022, u, 0.699, shin, 4)
+        slice(wrist + (knee - wrist) * 0.10, 0.021, 0.020, u, 0.705, shin, 4)
+        slice(wrist, 0.022, 0.019, u, 0.707, between(shin,ankle), 4)
+        slice(wrist + (paw - wrist) * 0.32, 0.018, 0.017, u, 0.71, ankle, 4)
+        slice(paw - Point(0.007, 0, 0), 0.017, 0.018, u, 0.715, ankle, 4)
+        slice(paw, 0, 0, u, 0.715, ankle, 4)
         oval(paw + Point(0.005, 0.002, 0), Point(0.037, 0.017, 0.026), 4)
     }
 }
@@ -212,7 +219,7 @@ final class WalkingPass {
 
     func contains(_ texture: any MTLTexture) -> Bool { texture === target }
 
-    func encode(_ walk: WalkProjection, coat: any MTLTexture, portrait: (any MTLTexture)?, painted: Bool, command: any MTLCommandBuffer) -> (any MTLTexture)? {
+    func encode(_ walk: WalkProjection, coat: any MTLTexture, portrait: (any MTLTexture)?, portraitHeight: Float, painted: Bool, command: any MTLCommandBuffer) -> (any MTLTexture)? {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .clear
@@ -230,6 +237,9 @@ final class WalkingPass {
         encoder.setFragmentTexture(portrait ?? coat, index: 1)
         var face = mesh.faceFrame
         encoder.setVertexBytes(&face, length: MemoryLayout<SIMD4<Float>>.stride, index: 3)
+        var registration = SIMD2<Float>(walk.framing.w / max(0.001, portraitHeight),
+                                        walk.onBed ? walk.motion.portraitRegistration : 0)
+        encoder.setFragmentBytes(&registration, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
         var paintedCoat: Int32 = painted ? (portrait == nil ? 1 : 2) : 0
         encoder.setFragmentBytes(&paintedCoat, length: MemoryLayout<Int32>.stride, index: 0)
         var transform = walk.transform
