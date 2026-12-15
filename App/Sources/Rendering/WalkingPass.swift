@@ -45,7 +45,7 @@ private struct CoatMesh {
         }
     }
 
-    mutating func build(_ walk: WalkProjection) {
+    mutating func build(_ walk: WalkProjection, portraitHeight: Float) {
         sections.removeAll(keepingCapacity: true)
         let pose = walk.pose
         let sway = sin(pose.phase) * pose.drive * 0.014
@@ -102,11 +102,32 @@ private struct CoatMesh {
             oval(skull(0.119, 0.039, sign * 0.063), Point(repeating: 0.003), 3)
         }
         let skullScale = 1.16 + 0.24 * resting
-        faceFrame = SIMD4(base, yaw)
         let pivot = SIMD4(skull(0.055,0.01), Float(0))
         let scale = SIMD4<Float>(skullScale,skullScale,skullScale,1)
+        var correction = SIMD4<Float>.zero
+        if walk.onBed && portraitHeight > 0 && walk.motion.portraitRegistration > 0 {
+            let eye = pivot + (SIMD4(skull(0.112,0.035),Float(0)) - pivot) * scale
+            let clip = walk.transform * SIMD4(eye.x,eye.y,eye.z,1)
+            let portraitWidth = portraitHeight * walk.framing.z / walk.framing.w
+            let center = SIMD2<Float>(walk.framing.x,walk.framing.y)
+            let target = center + SIMD2<Float>(0.231 * portraitWidth,0.463 * portraitHeight)
+            let xy = (target * 2 - SIMD2<Float>(repeating: 1)) * clip.w
+            let registered = walk.transform.inverse * SIMD4(xy.x,xy.y,clip.z,clip.w)
+            if abs(registered.w) > 0.0001 {
+                let delta = registered / registered.w - eye
+                correction = SIMD4(delta.x,delta.y,delta.z,0) * walk.motion.portraitRegistration
+            }
+        }
+        if resting > 0 {
+            for i in 0..<headStart {
+                let neck = CanineMotion.ease((sections[i].center.x - 0.14) / 0.13)
+                sections[i].center += correction * neck
+                sections[i].center.y += neck * resting * 0.062
+            }
+        }
+        faceFrame = SIMD4(base, yaw) + correction
         for i in headStart..<sections.count {
-            sections[i].center = pivot + (sections[i].center - pivot) * scale
+            sections[i].center = pivot + (sections[i].center - pivot) * scale + correction
             sections[i].normal *= scale
             sections[i].lateral *= scale
             sections[i].mapping.z = -gazeHold
@@ -230,16 +251,13 @@ final class WalkingPass {
         pass.depthAttachment.clearDepth = 1
         pass.depthAttachment.storeAction = .dontCare
         guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return nil }
-        mesh.build(walk)
+        mesh.build(walk, portraitHeight: painted ? portraitHeight : 0)
         encoder.setRenderPipelineState(pipeline)
         encoder.setDepthStencilState(depthState)
         encoder.setFragmentTexture(coat, index: 0)
         encoder.setFragmentTexture(portrait ?? coat, index: 1)
         var face = mesh.faceFrame
         encoder.setVertexBytes(&face, length: MemoryLayout<SIMD4<Float>>.stride, index: 3)
-        var registration = SIMD2<Float>(walk.framing.w / max(0.001, portraitHeight),
-                                        walk.onBed ? walk.motion.portraitRegistration : 0)
-        encoder.setFragmentBytes(&registration, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
         var paintedCoat: Int32 = painted ? (portrait == nil ? 1 : 2) : 0
         encoder.setFragmentBytes(&paintedCoat, length: MemoryLayout<Int32>.stride, index: 0)
         var transform = walk.transform
