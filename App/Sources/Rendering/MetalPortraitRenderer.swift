@@ -115,6 +115,8 @@ struct MetalSiderealGalaxyUniforms {
     var keyTintAndYuleGain: SIMD4<Float>
     var fireFlagsAndToe: SIMD4<Float>
     var displayWhitePoint: SIMD4<Float>
+    var solarPath: SIMD4<Float>
+    var interiorSource: SIMD4<Float>
 }
 
 struct MetalStarGPU {
@@ -245,7 +247,7 @@ final class MetalPortraitRenderer {
     private var roamer3D: WinterHall3DRoamer?
     var hallMotion: Bool? {
         guard let roamer3D else { return nil }
-        return roamer3D.isWalking || roamer3D.settling || guestRoamer?.isWalking == true || queuedTap != nil || queuedNext
+        return flyingBird || inviteBird || roamer3D.isWalking || roamer3D.settling || guestRoamer?.isWalking == true || queuedTap != nil || queuedNext
     }
     private var lastWelcomeTime: Double = 0
     private var lastRitualCue = false
@@ -314,6 +316,12 @@ final class MetalPortraitRenderer {
     private var behavior = DogBehaviorScheduler(seed: 0x5448_554E_4445_52)
     private var manualMove = false
     private var walkingPass: WalkingPass?
+    private var windowPass: WindowPass?
+    private var inviteBird = false
+    private var birdStart: Double?
+    private var windowEpoch: Double?
+    private var flyingBird = false
+    private var millAngle: Float = 0
     private var usesLoafBlink = false
     private var paintedThunder = false
     var pendingDogCue: Cue?
@@ -361,6 +369,9 @@ final class MetalPortraitRenderer {
                 roamer3D = nil
                 guestRoamer = nil
                 guestReturning = false
+                inviteBird = false
+                flyingBird = false
+                birdStart = nil
                 queuedTap = nil
                 queuedNext = false
             }
@@ -452,6 +463,7 @@ final class MetalPortraitRenderer {
         self.fallbackClearTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 0])
         self.paperToothTex = Self.makeColdPressPaperTexture(device: device, size: 512)
         self.moistureFieldPass = MoistureFieldPass(device: device, library: library)
+        self.windowPass = WindowPass(device: device, library: library)
         self.walkingPass = WalkingPass(device: device, library: library)
         self.buildStarCatalogueBuffer()
         print("[LookingGlass] Metal init OK on \(device.name), apple5=\(telemetry.astcSupported)")
@@ -869,6 +881,12 @@ final class MetalPortraitRenderer {
     }
 
     func handleTapToRoam(normalizedX: Double, normalizedYBottomUp: Double) {
+        if oilGroundTex != nil, windowPass != nil,
+           abs(Float(normalizedX) - oilWindowRect.x) < oilWindowRect.z,
+           abs(Float(normalizedYBottomUp) - oilWindowRect.y) < oilWindowRect.w {
+            inviteBird = true
+            return
+        }
         queuedTap = SIMD2<Float>(Float(normalizedX), Float(normalizedYBottomUp))
         queuedNext = false
     }
@@ -1245,8 +1263,18 @@ final class MetalPortraitRenderer {
                 hasSeasonOverlay: seasonWinterOverlayTex != nil && hasHearthPlate
             )
 
-            if roomStyle == .candlelitWinterHall {
+            switch roomStyle {
+            case .candlelitWinterHall:
                 uniforms.hearthFire = livingFX.hearthFireLive
+            case .enchantedStoneHearth:
+                livingFX.hearthFireLive = uniforms.hearthFire
+            case .botanicalConservatory, .sunlitStorybookCottage:
+                uniforms.hearthFire = 0
+                livingFX.hearthFireLive = 0
+                uniforms.fireGlowParams.w = 0
+            }
+            if roomStyle != .candlelitWinterHall {
+                livingFX.summerFirefliesWeight = 0
             }
 
             let hk = rituals.evaluateHousekeeping(localDate: liveDate)
@@ -1335,6 +1363,25 @@ final class MetalPortraitRenderer {
                 firePhaseGain = a + (b - a) * (fireContFrame - Float(frame))
             }
             livingFX.hearthPulse = min(1, max(-1, (firePhaseGain - 1) * 2.5))
+            if roomStyle == .enchantedStoneHearth {
+                livingFX.hearthPulse = flicker * 2 - 1
+            }
+            let light = PaintedLight(room: roomStyle, portrait: isPortrait, windowX: oilWindowRect.x,
+                                     sundial: sundial, weather: snapshot.weather, candle: uniforms.candlelight,
+                                     fire: uniforms.hearthFire * (1 + 0.09 * livingFX.hearthPulse))
+            if oilGroundTex != nil {
+                func illuminate(_ dog: inout MetalRoamUniforms) {
+                    guard dog.isActive != 0 else { return }
+                    let incident = light.incident(at: dog.footUV.x, width: dog.spriteSizeUV.x,
+                                                  height: dog.spriteSizeUV.y, cushion: dog.supportElevationM > 0.01)
+                    dog.hasSpatialProbes = 2
+                    dog.warmIrradiance = SIMD4(incident.left, incident.strength)
+                    dog.coolIrradiance = SIMD4(incident.right, 0)
+                    dog.castShadowDirUV = incident.cast
+                }
+                illuminate(&roamUniforms)
+                illuminate(&guestUniforms)
+            }
             let hasFireFlip = (fireFlipbookTex != nil)
             let yuleLiveGain: Float = showYuleTree ? Float(snapshot.lighting.candlelight) : 0.0
 
@@ -1364,9 +1411,40 @@ final class MetalPortraitRenderer {
                     fireFlipbookExposure,
                     0.0036
                 ),
-                displayWhitePoint: SIMD4<Float>(displayWhitePoint, oilGroundTex == nil ? 0 : 1)
+                displayWhitePoint: SIMD4<Float>(displayWhitePoint, oilGroundTex == nil ? 0 : 1),
+                solarPath: light.sky,
+                interiorSource: light.lamp
             )
 
+            var exterior: (any MTLTexture)?
+            if oilGroundTex != nil, let windowPass {
+                let reduced = UIAccessibility.isReduceMotionEnabled
+                #if DEBUG
+                if inspection.previewBird && birdStart == nil { birdStart = 2 }
+                #endif
+                if inviteBird {
+                    if elapsedSeconds - (birdStart ?? -20) >= 13 { birdStart = elapsedSeconds }
+                    inviteBird = false
+                }
+                let rain = snapshot.weather.kind == .rain || snapshot.weather.kind == .drizzle
+                let localTime = Double(snapshot.timestamp.unixSeconds + utcOffset)
+                let origin = localTime - elapsedSeconds
+                if abs((windowEpoch ?? .infinity) - origin) > 1.5 { windowEpoch = origin }
+                let seconds = elapsedSeconds + (windowEpoch ?? origin)
+                let visit = WindowVisit(room: Int(styleIndex), seconds: seconds, requested: birdStart.map { elapsedSeconds - $0 },
+                                        sun: Float(sundial.solarAltitudeDeg), wet: rain || snapshot.weather.kind == .snow, reduced: reduced)
+                flyingBird = visit.flying
+                if !reduced { millAngle = (millAngle + Float(frameDt) * (0.09 + 0.67 * uniforms.cloudAndWind.y)).truncatingRemainder(dividingBy: 2 * .pi) }
+                let exposure = min(1, max(0, (Float(sundial.solarAltitudeDeg) + 10) / 26))
+                let halfWidth = oilWindowRect.z * aspect / (2 * oilWindowRect.w)
+                let params = WindowUniforms(
+                    atmosphere: SIMD4(exposure, uniforms.cloudAndWind.x, uniforms.cloudAndWind.y, wKindInt == 3 ? uniforms.weatherIntensity : 0),
+                    illumination: light.sky,
+                    movement: SIMD4(reduced ? 0 : wrappedTime, halfWidth, millAngle, 0),
+                    events: SIMD4(visit.elapsed, visit.secret, Float(styleIndex), wKindInt == 4 ? uniforms.weatherIntensity : 0))
+                exterior = windowPass.encode(room: Int(styleIndex), uniforms: params, elapsed: elapsedSeconds,
+                                             timestamp: snapshot.timestamp.unixSeconds, visit: visit, command: cmdBuf)
+            }
             let finalPass = MTLRenderPassDescriptor()
             finalPass.colorAttachments[0].texture = drawable.texture
             finalPass.colorAttachments[0].loadAction = .dontCare
@@ -1397,6 +1475,7 @@ final class MetalPortraitRenderer {
                 enc.setFragmentTexture(moistureFieldPass?.currentTexture ?? fallback, index: 21)
                 enc.setFragmentTexture(guestA, index: 22)
                 enc.setFragmentTexture(guestB, index: 23)
+                enc.setFragmentTexture(exterior ?? fallback, index: 24)
                 atmosphere.candleTiles.withUnsafeBytes { tiles in
                     if let base = tiles.baseAddress {
                         enc.setFragmentBytes(base, length: tiles.count, index: 7)

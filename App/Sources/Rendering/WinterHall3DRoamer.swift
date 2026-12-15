@@ -472,7 +472,7 @@ final class WinterHall3DRoamer {
         lastUpdateTime = elapsedSeconds
 
         let tangentNow = (segmentControlPos - segmentStartPos) * (1 - segmentProgress) + (segmentEndPos - segmentControlPos) * segmentProgress
-        let facingRoom = currentNode == "daybed" && motion.rise < 0.44
+        let facingRoom = currentNode == "daybed" && (!isWalking || motion.rise < 0.44)
         let target = facingRoom ? Float(-0.62) : isWalking ? atan2(tangentNow.y, tangentNow.x) : (motion.heading ?? 0)
         let steering = isWalking || motion.heading != nil ? motion.steer(toward: target, moving: isWalking, seconds: Float(dt)) : 0
         let startOfStep = worldPos

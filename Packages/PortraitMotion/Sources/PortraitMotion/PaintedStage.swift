@@ -19,21 +19,21 @@ public struct PaintedStage: Sendable {
         let other: SIMD3<Float>
         switch room {
         case .hearth:
-            seat = portrait ? SIMD2(0.555, 0.224) : SIMD2(0.566, 0.395)
-            height = 0.385
+            seat = portrait ? SIMD2(0.555, 0.224) : SIMD2(0.566, 0.413)
+            height = 0.424
             scale = portrait ? 0.342 : 0.413
-            recession = portrait ? 0.030 : 0.074
+            recession = portrait ? 0.030 : 0.060
             landing = SIMD3(-0.23, -1.36, 0)
             rug = SIMD3(0.34, -1.54, 0)
             other = SIMD3(-0.65, -1.15, 0)
         case .conservatory:
-            seat = portrait ? SIMD2(0.565, 0.203) : SIMD2(0.614, 0.260)
+            seat = portrait ? SIMD2(0.565, 0.212) : SIMD2(0.614, 0.268)
             height = 0.32
-            scale = portrait ? 0.330 : 0.456
-            recession = portrait ? 0.031 : 0.042
-            landing = SIMD3(-0.27, -1.31, 0)
-            rug = SIMD3(-0.71, -1.07, 0)
-            other = SIMD3(0.24, -1.46, 0)
+            scale = portrait ? 0.283 : 0.456
+            recession = portrait ? 0.037 : 0.045
+            landing = SIMD3(-0.885, -1.23, 0)
+            rug = SIMD3(-0.947, -0.43, 0)
+            other = SIMD3(-0.852, -1.77, 0)
         case .cottage:
             seat = portrait ? SIMD2(0.50, 0.365) : SIMD2(0.536, 0.337)
             height = 0.385

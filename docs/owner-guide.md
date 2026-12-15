@@ -1,6 +1,12 @@
 # Living with The Looking Glass
 
-The portrait opens in the last room you chose. A single tap in a painted room asks the lead dog to move toward that part of the floor. The dog may stay still for many minutes between walks.
+The portrait opens in the last room you chose. A single tap on the floor asks the lead dog to move toward that part of the floor. The dog may stay still for many minutes between walks.
+
+## At the window
+
+Tap the glass to invite a bird. It flies in, rests on the sill for a few seconds and leaves. With Reduce Motion enabled, the visitor appears perched. Spontaneous visits favor dry weather, with songbirds by day and an owl after dark.
+
+The view changes with the selected place’s light, wind and weather. The landscapes are imaginary. Look for lanterns above the village at dusk, butterflies in the sunny conservatory garden, a rainbow over the cottage mill during a low sun shower, and a shooting star above the castle lake on a dry night.
 
 ## Oil painting at rest
 

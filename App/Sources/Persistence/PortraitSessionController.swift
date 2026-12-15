@@ -36,6 +36,9 @@ final class PortraitSessionController {
     let sensors: SensorManager
     let weatherService: LocalWeatherService
 
+    #if DEBUG
+    private let inspectSky = ProcessInfo.processInfo.environment["LG_INSPECT_SKY"] == "1"
+    #endif
     private let bootMonotonic = ProcessInfo.processInfo.systemUptime
     private var lastSaveUptime: TimeInterval = 0
     private var lastTickUptime: TimeInterval = 0
@@ -389,6 +392,23 @@ final class PortraitSessionController {
             hasCheckedInitialBrightness = true
         }
 
+        #if DEBUG
+        if inspectSky {
+            let stage: (Int, WeatherKind) = switch uptime - bootMonotonic {
+            case ..<4.5: (8, .clear)
+            case ..<8.5: (12, .clear)
+            case ..<12: (16, .rain)
+            case ..<15: (19, .snow)
+            default: (23, .clear)
+            }
+            var preview = engine
+            preview.setLiveWeather(.manual(stage.1))
+            let stamp = CivilDate(year: 2026, month: 3, day: 21, hour: stage.0)
+                .toTimestamp(utcOffsetSeconds: weatherService.lastKnownLocation.utcOffsetSeconds)
+            return preview.renderSnapshot(thermalLevel: thermal, isOnExternalPower: onPower,
+                                          visibleMotion: visibleMotion, displayTimestampOverride: stamp)
+        }
+        #endif
         return snap
     }
 

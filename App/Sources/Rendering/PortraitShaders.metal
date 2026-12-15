@@ -108,6 +108,8 @@ struct SiderealGalaxyUniforms {
     float4 keyTintAndYuleGain;
     float4 fireFlagsAndToe;
     float4 displayWhitePoint;
+    float4 solarPath;
+    float4 interiorSource;
 };
 
 struct StarGPU {
@@ -589,6 +591,9 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
         float depthShade = mix(1.0, 0.80, smoothstep(3.5, 11.0, r.dogDepthM));
         float3 dogTint = hallCalibrated * depthShade * mix(patchTodTint, float3(1.0, 0.83, 0.67), 0.28);
 
+        if (r.hasSpatialProbes == 2) {
+            dogTint = mix(float3(1.0), spatialRel, 0.26) * patchTodTint * depthShade;
+        }
         const float kGroundOffset = r.flipX < -0.5 ? 0.20 : 0.0808;
         float2 sizeUV = max(r.spriteSizeUV, float2(0.012));
         float cushion = saturate(r.surfaceMotion.y);
@@ -619,7 +624,8 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
         if (r.hasSpatialProbes != 0) {
             float2 castCenter = contact + r.castShadowDirUV * 0.52;
             float2 castD = (uv - castCenter) / float2(max(sizeUV.x * 0.48, abs(r.castShadowDirUV.x) * 0.85), max(sizeUV.y * 0.055, abs(r.castShadowDirUV.y) * 0.90));
-            castShadow = exp(-dot(castD, castD) * 1.65) * 0.48 * hopFade * r.spriteWeight;
+            float strength = r.hasSpatialProbes == 2 ? r.warmIrradiance.w : 1.0;
+            castShadow = exp(-dot(castD, castD) * 1.65) * 0.48 * hopFade * r.spriteWeight * strength;
         }
         float ambientShadow = max(softShadow, castShadow);
         float combinedShadow = min(0.88, ambientShadow + (1.0 - ambientShadow) * tightShadow) * shadowOcc;
@@ -716,7 +722,11 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                 float3 litDog = dogLin * dogTint * bodyGrad * footAO;
                 float bouncedLight = cushion * shadowDetail * smoothstep(0.015, 0.85, dogSample.a);
                 litDog += float3(0.007, 0.005, 0.004) * bouncedLight;
-                if (r.hasSpatialProbes != 0) {
+                if (r.hasSpatialProbes == 2) {
+                    float3 incident = mix(r.warmIrradiance.rgb, r.coolIrradiance.rgb, smoothstep(0.15,0.85,sUV.x));
+                    float exposure = smoothstep(kGroundOffset,0.56,sUV.y);
+                    litDog += incident * exposure * (0.34*dogLin + 0.073*sqrt(dogLin));
+                } else if (r.hasSpatialProbes != 0) {
                     float rimDir = r.coolIrradiance.w;
                     float warmSide = (rimDir >= 0.0) ? smoothstep(0.32, 0.92, sUV.x) : invSmoothstep(0.08, 0.68, sUV.x);
                     float coolSide = 1.0 - warmSide;
@@ -784,6 +794,7 @@ fragment float4 roomOilPaintingFragment(
     texture2d<float> moistureFieldTex [[texture(21)]],
     texture2d<float> guestA [[texture(22)]],
     texture2d<float> guestB [[texture(23)]],
+    texture2d<float> exterior [[texture(24)]],
     constant uint2* candleTiles [[buffer(7)]],
     constant uint2* starTiles [[buffer(8)]],
     constant RoamUniforms& guest [[buffer(6)]],
@@ -818,7 +829,30 @@ fragment float4 roomOilPaintingFragment(
         float3 skyWash = mix(float3(1.0), float3(0.64, 0.78, 0.98), cloud);
         float3 night = u.roomStyle == 1 || u.roomStyle == 2 ? float3(0.125, 0.17, 0.34) : float3(0.49, 0.46, 0.63);
         patchTodTint = (wDay * float3(1.12, 1.14, 1.18) + wDusk + wNight * night) * skyWash / wSum;
+        float4 path = sg.solarPath;
+        float4 source = sg.interiorSource;
+        float2 fromWindow = uv - u.windowRect.xy;
+        float run = fromWindow.x + (0.5-u.windowRect.x + path.x*.35) * fromWindow.y;
+        float distanceFromPane = abs(run) + 0.18*abs(fromWindow.y);
+        float sunPool = invSmoothstep(.04,.54,distanceFromPane) * path.z;
+        float3 warmth = mix(float3(1.0,.57,.31),float3(1,.95,.87),path.y);
+        float3 windowLight = sunPool * warmth * .37 + path.w * float3(.062,.10,.18);
+        float2 lampDelta = (uv-source.xy) * float2(u.resolution.x/u.resolution.y,1.0) / max(.01,source.w);
+        float lamp = source.z * exp(-dot(lampDelta,lampDelta)*1.7);
+        patchTodTint += windowLight + float3(1,.52,.23)*lamp*.62;
         float3 wash = patchTodTint;
+        float warmStroke = saturate(ground.r-ground.b);
+        if (u.roomStyle == 1 || u.roomStyle == 2) {
+            float reflected = saturate(1.0 - path.z - lamp);
+            wash *= 1.0 - warmStroke * reflected * .59;
+            float dusk = wNight/wSum;
+            ground = mix(ground,float3(dot(ground,float3(.3,.54,.16))),dusk*.67*(1.0-lamp));
+            wash += float3(.52,.28,.09) * lamp;
+        } else {
+            float2 hearth = (uv-source.xy)/max(u.fireboxRect.zw,float2(.01));
+            float darken = invSmoothstep(.5,1.55,length(hearth))*invSmoothstep(.02,.36,source.z);
+            ground *= 1.0-darken*.945;
+        }
         if (sg.fireFlagsAndToe.x > 0.5 && lgSkyTex.get_width() > 4) {
             float3 key = lgKeyTex.sample(s, texUV).rgb * sg.lightGroupGains0.y * sg.keyTintAndYuleGain.xyz;
             float3 amber = lgHearthTex.sample(s, texUV).rgb * sg.lightGroupGains0.z
@@ -829,7 +863,7 @@ fragment float4 roomOilPaintingFragment(
             float drift = sin(u.timeSeconds * wind + uv.y * 7.0);
             float stripes = dot(uv, u.roomStyle == 1 ? float2(43, -21) : float2(19, 32));
             float dappling = sin(stripes + drift) * sin(uv.y * 37.0 - drift * 0.73);
-            wash *= 1.0 + (u.roomStyle == 1 ? 0.11 : 0.065) * dappling * daylight * (1.0 - cloud);
+            wash *= 1.0 + (u.roomStyle == 1 ? 0.11 : 0.065) * dappling * sunPool;
         }
         col = ground * wash;
     } else if (sg.fireFlagsAndToe.x > 0.5 && lgSkyTex.get_width() > 4) {
@@ -870,9 +904,23 @@ fragment float4 roomOilPaintingFragment(
                 float ripples = sin(pane.x * 5.0 + u.timeSeconds * 0.83 + sin(pane.y * 7.0 + u.timeSeconds * 0.5));
                 col *= 1.0 + ripples * (0.12 * u.cloudAndWind.y * glassMask);
             }
+            if (exterior.get_width() > 4) {
+                float2 w = pane * float2(.5,-.5)+.5;
+                float3 paint = plateDusk.sample(s,texUV).rgb;
+                float lead = invSmoothstep(.009,.042,max(paint.b,paint.g));
+                float wood = smoothstep(.05,.29,paint.r-paint.b)*invSmoothstep(.02,.15,paint.b);
+                float clearance = (1.0-.90*lead)*(1.0-.82*wood);
+                float rail = u.roomStyle == 2 ? invSmoothstep(.026,.067,abs(pane.x+.12)) :
+                             u.roomStyle == 0 ? invSmoothstep(.017,.046,abs(pane.x)) :
+                             invSmoothstep(.018,.052,abs(abs(pane.x)-.34));
+                float3 view = exterior.sample(s,w).rgb;
+                glassMask *= clearance*(1.0-.96*rail);
+                col = mix(col,view,glassMask*.96);
+            } else {
             glassMask *= smoothstep(0.004, 0.055, pigment);
             float3 skyLight = mix(float3(0.022, 0.047, 0.115), float3(1.05, 1.1, 1.24), daylight);
             col = mix(col, col * skyLight + skyLight * (0.035 + 0.075 * u.moonlight), glassMask);
+            }
             if (u.weatherKind == 4) {
                 float haze = 0.4 + 0.23 * sin(u.timeSeconds * 0.19 + pane.y * 3.0 + pane.x);
                 col = mix(col, float3(0.50, 0.59, 0.68) * (0.19 + daylight), haze * glassMask * u.weatherIntensity);
@@ -957,17 +1005,6 @@ fragment float4 roomOilPaintingFragment(
         float distantOak = oakSheenMask * smoothstep(4.0, 7.0, roomDepthM);
         col /= 1.0 + distantOak * dot(col, float3(0.2126, 0.7152, 0.0722)) * 1.25;
     }
-    bool guestBehind = guest.dogDepthM >= r.dogDepthM;
-    if (drawGuest && guestBehind) {
-        col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, 1.0, guest, fx, sceneFloorMask, sceneLightmap, guestA, guestB);
-    }
-    if (drawLead) {
-        col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, u.dogBreathAmount, r, fx, sceneFloorMask, sceneLightmap, roamingDogA, roamingDogB);
-    }
-    if (drawGuest && !guestBehind) {
-        col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, 1.0, guest, fx, sceneFloorMask, sceneLightmap, guestA, guestB);
-    }
-
     float aspect = u.resolution.x / max(1.0, u.resolution.y);
     float smoothT = u.timeSeconds;
     if (fx.emitterCount > 0) {
@@ -1208,6 +1245,17 @@ fragment float4 roomOilPaintingFragment(
                 }
             }
         }
+    }
+
+    bool guestBehind = guest.dogDepthM >= r.dogDepthM;
+    if (drawGuest && guestBehind) {
+        col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, 1.0, guest, fx, sceneFloorMask, sceneLightmap, guestA, guestB);
+    }
+    if (drawLead) {
+        col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, u.dogBreathAmount, r, fx, sceneFloorMask, sceneLightmap, roamingDogA, roamingDogB);
+    }
+    if (drawGuest && !guestBehind) {
+        col = compositeDog(col, uv, texUV, roomDepthM, patchTodTint, 1.0, guest, fx, sceneFloorMask, sceneLightmap, guestA, guestB);
     }
 
     col += spectralLight(uv, u);

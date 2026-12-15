@@ -1,0 +1,48 @@
+import Testing
+import PortraitCore
+
+private func light(_ room: RoomStyleID, _ portrait: Bool, _ hour: Int, _ kind: WeatherKind, fire: Float = 0) -> PaintedLight {
+    let date = CivilDate(year: 2026, month: 3, day: 22, hour: hour)
+    let stamp = date.toTimestamp(utcOffsetSeconds: 0)
+    let weather = Almanac(worldSeed: 34).weather(at: stamp, liveOverride: .manual(kind))
+    let sun = SiderealSky.evaluateSundial(timestamp: stamp, location: .fictionalStorybookDefault,
+                                            candlelight: 0.5, cloudCover: weather.cloudCover)
+    let window: Float = switch room {
+    case .enchantedStoneHearth: portrait ? 0.837 : 0.873
+    case .botanicalConservatory: portrait ? 0.536 : 0.567
+    case .sunlitStorybookCottage: portrait ? 0.240 : 0.174
+    case .candlelitWinterHall: portrait ? 0.161 : 0.269
+    }
+    return PaintedLight(room: room, portrait: portrait, windowX: window,
+                        sundial: sun, weather: weather, candle: 0.5, fire: fire)
+}
+
+@Test(arguments: RoomStyleID.allCases, [false, true])
+func paintedWindowsFollowTheSameSky(room: RoomStyleID, portrait: Bool) {
+    let morning = light(room, portrait, 8, .clear)
+    let afternoon = light(room, portrait, 16, .clear)
+    let noon = light(room, portrait, 12, .clear)
+    let night = light(room, portrait, 0, .clear)
+    #expect(morning.sky.x > 0 && afternoon.sky.x < 0)
+    #expect(noon.sky.y > morning.sky.y)
+    #expect(night.sky.z == 0 && noon.sky.w == 0)
+    for weather in [WeatherKind.overcast, .mist, .drizzle, .rain, .snow] {
+        #expect(light(room, portrait, 12, weather).sky.z < noon.sky.z * 0.2)
+    }
+    let floor = noon.incident(at: 0.72, width: 0.3, height: 0.4, cushion: false)
+    let chair = noon.incident(at: 0.72, width: 0.3, height: 0.4, cushion: true)
+    #expect(abs(chair.cast.x) < abs(floor.cast.x))
+    #expect(floor.cast.y < 0 && floor.strength > 0)
+    #expect(room == .enchantedStoneHearth ? floor.cast.x < 0 : floor.cast.x > 0)
+}
+
+@Test
+func roomSourcesOnlyIlluminateTheirOwnFurniture() {
+    let hearth = light(.enchantedStoneHearth, false, 0, .rain, fire: 0.95)
+    let cottage = light(.sunlitStorybookCottage, false, 0, .rain, fire: 0.95)
+    let lamp = light(.botanicalConservatory, false, 0, .rain, fire: 0.95)
+    #expect(cottage.lamp.z == 0)
+    #expect(lamp.lamp.x > 0.8 && lamp.lamp.z > 0.5)
+    let fire = hearth.incident(at: 0.6, width: 0.3, height: 0.4, cushion: false)
+    #expect(fire.left.x > fire.right.x && fire.cast.x > 0)
+}

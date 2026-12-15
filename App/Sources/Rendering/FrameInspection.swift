@@ -12,6 +12,7 @@ final class FrameInspection {
     private let series = ProcessInfo.processInfo.environment["LG_INSPECT_SERIES"] == "1"
     private let gait = ProcessInfo.processInfo.environment["LG_INSPECT_GAIT"] == "1"
     private let route = ProcessInfo.processInfo.environment["LG_INSPECT_ROUTE"] == "1"
+    var previewBird: Bool { enabled && route }
     private var reduced: (any MTLTexture)?
     private var scaler: MPSImageBilinearScale?
     private let pending = DispatchSemaphore(value: 4)

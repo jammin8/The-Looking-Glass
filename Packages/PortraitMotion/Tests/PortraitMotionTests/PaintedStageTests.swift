@@ -63,3 +63,12 @@ func paintedRoomRotationAndJumps(room: PaintedStage.Room) throws {
         #expect(abs(previously - 1) < 0.0001)
     }
 }
+
+@Test(arguments: [true, false])
+func conservatoryPawsClearLeatherBase(portrait: Bool) {
+    let stage = PaintedStage(.conservatory, portrait: portrait)
+    for point in stage.nodes.values where point.z == 0 {
+        let rightPaw = stage.projected(point + SIMD3(0.25, 0, 0))
+        #expect(rightPaw.x < (portrait ? 0.345 : 0.428))
+    }
+}
