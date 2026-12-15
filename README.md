@@ -1,24 +1,40 @@
 # The Looking Glass
 
-An enchanted, self-contained **living portrait** engine for iPadOS—designed to turn a framed Apple iPad mini (5th generation, A12 Bionic, iPadOS 26+) into a quiet, autonomous, painterly storybook window that runs 24/7 for years without subscriptions, accounts, or technical maintenance.
+A quiet, autonomous painting for a framed iPad mini 5. The winter hall is under development on the physical A12 device. Long-term framed operation and unattended deployment still need verification.
 
-## Design Pillars
+[Owner controls, private companion import and unattended operation](docs/owner-guide.md)
 
-- **Living artwork, not an app:** Fixed 4:3 composition with zero HUD, menus, or camera parallax—enjoyable by multiple viewers simultaneously as a framed painting.
-- **Code-generated art & motion pipeline:** Parametric fixed-topology quadruped template + pure-Swift procedural gait, IK, and pose-card motion (`PortraitMotion`), rendered via a unified painterly Metal renderer supporting both live skinned dogs and offline ASTC baking.
-- **Autonomous, non-repetitive world (`PortraitCore`):** Pure Swift 6 deterministic simulation with a stateless integer-time Almanac, continuous-time multi-octave weather fronts, offline solar/lunar astronomy, presence-gated rare luminous events with a privacy-safe window ledger, social dog-to-dog proposals, and persisted environmental aftermath traces.
-- **24/7 appliance engineering on A12 / 3 GB RAM:** Thin Metal compositor with linear per-light-source room passes, once-a-minute `RGBA16F` slow-light caching, dynamic hearth fire flicker, mandatory paper-grain dithering, demand-driven frame pacing, and a near-off overnight dim window.
-- **Local-first privacy & clean content separation:** All personal portrait assets, names, and coarse location live outside this public repository in portable store-only `.lppkg` content packages. Sensors are strictly opt-in, processed transiently on-device, and never leave the iPad.
+## What runs today
+
+- **Winter hall.** A fixed Metal canvas combines painted lighting layers with the sky, fire, seasonal effects and a drying window. Frame pacing adapts to movement and thermal conditions.
+- **Companions.** The hall uses baked sprites and a separate portrait chaise painting. A seeded scheduler drives rest and movement. The optional offline package supports up to three companions with two in view at once. The skeleton, IK and gait in PortraitMotion are tested independently. The hall does not yet render live skinned meshes.
+- **World.** PortraitCore simulates three dogs, weather, the almanac and rare events. Its annual simulation checks world rules. Visual motion and contact with furniture require separate iPad tests.
+- **Privacy.** The public checkout omits personal photos, art packs, location settings and signing credentials. Camera and microphone sensing are optional. Live weather can send rounded coordinates to the weather provider. The offline almanac works without that service.
+
+## Building the iPad app
+
+The public checkout can build without the private art. To reproduce the furnished hall, stage the private room and dog folders with [the asset sync tool](tools/art/sync_private_assets.sh) before generating the project. Keep signing overrides in the ignored local configuration. On a Mac with Xcode and XcodeGen, run the following from the repository root.
+
+```bash
+bash tools/art/sync_private_assets.sh "$PRIVATE_ART_ROOT" thunder
+cd App
+xcodegen generate
+open LivingPortrait.xcodeproj
+```
+
+Select the LivingPortrait scheme and the physical iPad. The [hall decisions](docs/decisions/ADR-002-hall-behavior-and-recovery.md) describe what to verify before permanent installation.
 
 ## Repository Layout
 
 ```text
 .
+├── App/                               # iPad app and Metal shaders
 ├── docs/
 │   ├── PROJECT_SPEC.md                 # Sanitized technical specification
 │   ├── hardware-probe-0a.md            # Verified A12 / Xcode / SDK findings
 │   └── decisions/
-│       └── ADR-001-architecture-counsel.md
+│       ├── ADR-001-architecture-counsel.md
+│       └── ADR-002-hall-behavior-and-recovery.md
 ├── Packages/
 │   ├── PortraitCore/                   # Pure Swift 6 simulation, almanac, persistence, CLI
 │   └── PortraitMotion/                 # Pure Swift 6 ~40-bone skeleton, IK, gait & pose cards

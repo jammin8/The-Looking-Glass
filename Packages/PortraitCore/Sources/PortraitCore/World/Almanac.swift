@@ -9,30 +9,48 @@ public enum WeatherKind: String, Sendable, Codable, Equatable, CaseIterable {
     case windy
 }
 
-/// Optional real-world weather snapshot supplied by the app shell when Wi-Fi is active.
-/// Automatically expires back to the deterministic offline Almanac after `ttlSeconds`.
 public struct LiveWeatherSnapshot: Sendable, Codable, Equatable {
     public let condition: WeatherKind
-    public let intensity: Double // 0.0...1.0
+    public let intensity: Double
     public let fetchedAt: PortraitTimestamp
     public let ttlSeconds: Int64
     public let temperatureCelsius: Double?
+    public let cloudCover: Double?
+    public let windStrength: Double?
+    public let isManual: Bool?
 
     public init(
         condition: WeatherKind,
         intensity: Double,
         fetchedAt: PortraitTimestamp,
-        ttlSeconds: Int64 = 10_800, // 3 hours
-        temperatureCelsius: Double? = nil
+        ttlSeconds: Int64 = 10_800,
+        temperatureCelsius: Double? = nil,
+        cloudCover: Double? = nil,
+        windStrength: Double? = nil,
+        isManual: Bool = false
     ) {
         self.condition = condition
         self.intensity = max(0.0, min(1.0, intensity))
         self.fetchedAt = fetchedAt
         self.ttlSeconds = ttlSeconds
         self.temperatureCelsius = temperatureCelsius
+        self.cloudCover = cloudCover.map { min(1, max(0, $0)) }
+        self.windStrength = windStrength.map { min(1, max(0, $0)) }
+        self.isManual = isManual ? true : nil
+    }
+
+    public static func manual(_ kind: WeatherKind) -> Self {
+        let strength: Double = switch kind {
+        case .clear: 0.1
+        case .partlyCloudy, .drizzle: 0.45
+        case .mist: 0.65
+        case .overcast, .rain, .snow, .windy: 0.85
+        }
+        return Self(condition: kind, intensity: strength, fetchedAt: PortraitTimestamp(unixSeconds: 0), isManual: true)
     }
 
     public func isFresh(at now: PortraitTimestamp) -> Bool {
+        if isManual == true { return true }
         let age = now.unixSeconds - fetchedAt.unixSeconds
         return age >= 0 && age <= ttlSeconds
     }
@@ -40,9 +58,9 @@ public struct LiveWeatherSnapshot: Sendable, Codable, Equatable {
 
 public struct WeatherState: Sendable, Codable, Equatable {
     public let kind: WeatherKind
-    public let intensity: Double // 0.0...1.0
-    public let cloudCover: Double // 0.0...1.0
-    public let windStrength: Double // 0.0...1.0
+    public let intensity: Double
+    public let cloudCover: Double
+    public let windStrength: Double
     public let isLiveOverride: Bool
     public let temperatureCelsius: Double?
 
@@ -63,26 +81,20 @@ public struct WeatherState: Sendable, Codable, Equatable {
     }
 }
 
-/// Linear light basis weights consumed by the Metal room compositor and dog light-response pass.
-/// Stored as linear intensities; tonemapping happens once in the final shader.
 public struct LightingWeights: Sendable, Codable, Equatable {
     public let windowSun: Double
     public let exteriorSky: Double
     public let hearthFire: Double
     public let candlelight: Double
     public let moonlight: Double
-    /// Display target brightness [0.05...1.0], honoring the near-off overnight dim window.
     public let displayBrightness: Double
     public let isNightDimWindow: Bool
 }
 
 public struct NightDimSchedule: Sendable, Codable, Equatable {
     public let enabled: Bool
-    /// Minutes from midnight (e.g. 0 = 00:00).
     public let startMinute: Int
-    /// Minutes from midnight (e.g. 360 = 06:00).
     public let endMinute: Int
-    /// Faintly readable floor to preserve 24/7 LCD backlight longevity.
     public let nightBrightnessFloor: Double
     public let dayBrightnessTarget: Double
 
@@ -118,7 +130,6 @@ public struct NightDimSchedule: Sendable, Codable, Equatable {
     }
 }
 
-/// Stateless Almanac evaluating continuous-time weather fronts, astronomy, and linear lighting.
 public struct Almanac: Sendable {
     public let worldSeed: UInt64
     public let location: CoarseLocation
@@ -134,12 +145,10 @@ public struct Almanac: Sendable {
         self.nightDim = nightDim
     }
 
-    /// Smooth 1D counter-based value noise over continuous time.
-    /// Produces coherent multi-day weather fronts rather than daily coin flips.
     public func valueNoise1D(timestampSeconds: Int64, periodSeconds: Int64, domain: UInt64) -> Double {
         let cell = CivilDate.floorDiv(timestampSeconds, periodSeconds)
         let offset = Double(timestampSeconds - cell * periodSeconds) / Double(periodSeconds)
-        let u = offset * offset * (3.0 - 2.0 * offset) // smoothstep
+        let u = offset * offset * (3.0 - 2.0 * offset)
         let a = AlmanacHash.unitDouble(seed: worldSeed, domain: domain, counter: cell)
         let b = AlmanacHash.unitDouble(seed: worldSeed, domain: domain, counter: cell + 1)
         return a + (b - a) * u
@@ -162,9 +171,9 @@ public struct Almanac: Sendable {
             return WeatherState(
                 kind: live.condition,
                 intensity: live.intensity,
-                cloudCover: cloud,
-                windStrength: wind,
-                isLiveOverride: true,
+                cloudCover: live.cloudCover ?? cloud,
+                windStrength: live.windStrength ?? wind,
+                isLiveOverride: live.isManual != true,
                 temperatureCelsius: live.temperatureCelsius
             )
         }
@@ -172,7 +181,6 @@ public struct Almanac: Sendable {
         let date = CivilDate(timestamp: timestamp, utcOffsetSeconds: location.utcOffsetSeconds)
         let season = date.season(northernHemisphere: location.latitudeDegrees >= 0)
 
-        // Multi-octave continuous fronts: 3-day synoptic front + 12-hour system + 3-hour shower
         let front = valueNoise1D(timestampSeconds: timestamp.unixSeconds, periodSeconds: 259_200, domain: 101)
         let mid = valueNoise1D(timestampSeconds: timestamp.unixSeconds, periodSeconds: 43_200, domain: 102)
         let shower = valueNoise1D(timestampSeconds: timestamp.unixSeconds, periodSeconds: 10_800, domain: 103)
@@ -249,11 +257,8 @@ public struct Almanac: Sendable {
         let inNightDim = nightDim.isInNightWindow(minutesFromMidnight: mins)
         let season = date.season(northernHemisphere: location.latitudeDegrees >= 0)
 
-        // Warm cozy hearth & candlelight come alive during evening, dusk, dawn, or gloomy days.
-        // Per docs/art-bible.md §2.6: banked embers overnight (0.27) with candles out (0.04 lamp glow only),
-        // and a cold hearth on bright summer afternoons.
         let cozyFactor = max(0.15, min(1.0, 1.0 - windowSun * 0.85 + weather.cloudCover * 0.25))
-        let powerScale = isOnExternalPower ? 1.0 : 0.45 // Diegetic low-fire signal when unplugged
+        let powerScale = isOnExternalPower ? 1.0 : 0.45
         let isWarmSummerDay = (season == .summer && sky.solarElevationDegrees > 22.0 && weather.cloudCover < 0.5)
 
         let hearthFire: Double

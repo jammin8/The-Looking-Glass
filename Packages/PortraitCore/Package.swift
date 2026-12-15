@@ -18,8 +18,10 @@ let package = Package(
         )
     ],
     targets: [
+        .systemLibrary(name: "CPortraitZlib"),
         .target(
             name: "PortraitCore",
+            dependencies: ["CPortraitZlib"],
             swiftSettings: [
                 .enableUpcomingFeature("ExistentialAny")
             ]
@@ -33,7 +35,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PortraitCoreTests",
-            dependencies: ["PortraitCore"]
+            dependencies: ["PortraitCore", "CPortraitZlib"]
         )
     ]
 )

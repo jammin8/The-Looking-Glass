@@ -1,7 +1,5 @@
 import Foundation
 
-/// Declarative `.lppkg` content package manifest.
-/// Packages contain data and textures ONLY — never executable scripts or custom Metal shaders.
 public struct PortraitPackageManifest: Sendable, Codable, Equatable {
     public static let supportedSchemaVersion = 1
 
@@ -63,11 +61,9 @@ public enum PackageValidationError: Error, Sendable, Equatable {
     case malformedZipHeader
 }
 
-/// Validates declarative manifests and store-only (compression method 0) ZIP `.lppkg` archives.
-/// Store-only archives eliminate zip-bomb decompression risks and allow direct `mmap` into Metal textures.
 public enum PackageValidator {
     public static let maxEntries = 2048
-    public static let maxTotalBytes: UInt64 = 5 * 1024 * 1024 * 1024 // 5 GiB
+    public static let maxTotalBytes: UInt64 = 5 * 1024 * 1024 * 1024
     public static let maxCanvasDimension = 4096
 
     public static let forbiddenExtensions: Set<String> = [
@@ -75,7 +71,7 @@ public enum PackageValidator {
     ]
 
     public static func validatePath(_ path: String) throws {
-        if path.isEmpty || path.hasPrefix("/") || path.hasPrefix("\\") || path.contains("\0") {
+        if path.isEmpty || path.hasPrefix("/") || path.contains("\\") || path.contains("\0") {
             throw PackageValidationError.unsafeRelativePath(path)
         }
         let components = path.split(separator: "/", omittingEmptySubsequences: false)
@@ -124,17 +120,17 @@ public enum PackageValidator {
         public let byteLength: Int
     }
 
-    /// Parses and validates a store-only ZIP archive directly from memory (method 0 only).
     public static func inspectStoreOnlyZip(_ data: Data) throws -> [StoreZipEntry] {
         var entries: [StoreZipEntry] = []
         var cursor = 0
         var totalSize: UInt64 = 0
-        let bytes = [UInt8](data)
+        guard data.count <= maxTotalBytes else { throw PackageValidationError.archiveTooLarge(UInt64(data.count)) }
+        var paths = Set<String>()
+        let bytes = data.startIndex == 0 ? data : Data(data)
 
         while cursor + 4 <= bytes.count {
             let sig = readUInt32LE(bytes, at: cursor)
             if sig == 0x0201_4B50 || sig == 0x0605_4B50 {
-                // Reached Central Directory or End of Central Directory
                 break
             }
             guard sig == 0x0403_4B50 else {
@@ -144,6 +140,8 @@ public enum PackageValidator {
                 throw PackageValidationError.malformedZipHeader
             }
 
+            let flags = readUInt16LE(bytes, at: cursor + 6)
+            guard flags & ~UInt16(0x0800) == 0 else { throw PackageValidationError.malformedZipHeader }
             let method = readUInt16LE(bytes, at: cursor + 8)
             let compSize = readUInt32LE(bytes, at: cursor + 18)
             let uncompSize = readUInt32LE(bytes, at: cursor + 22)
@@ -155,7 +153,7 @@ public enum PackageValidator {
             let dataStart = nameEnd + extraLen
             let dataEnd = dataStart + Int(compSize)
 
-            guard nameEnd <= bytes.count, dataEnd <= bytes.count else {
+            guard (1...512).contains(nameLen), nameEnd <= bytes.count, dataEnd <= bytes.count else {
                 throw PackageValidationError.malformedZipHeader
             }
             guard let path = String(bytes: bytes[nameStart..<nameEnd], encoding: .utf8) else {
@@ -168,6 +166,7 @@ public enum PackageValidator {
 
             try validatePath(path)
 
+            guard paths.insert(path.lowercased()).inserted else { throw PackageValidationError.unsafeRelativePath(path) }
             entries.append(StoreZipEntry(path: path, dataOffset: dataStart, byteLength: Int(compSize)))
             if entries.count > maxEntries {
                 throw PackageValidationError.tooManyEntries(entries.count)
@@ -180,14 +179,17 @@ public enum PackageValidator {
             cursor = dataEnd
         }
 
+        guard !entries.isEmpty, cursor == bytes.count || cursor + 4 <= bytes.count else {
+            throw PackageValidationError.malformedZipHeader
+        }
         return entries
     }
 
-    private static func readUInt16LE(_ bytes: [UInt8], at offset: Int) -> UInt16 {
+    private static func readUInt16LE(_ bytes: Data, at offset: Int) -> UInt16 {
         UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
     }
 
-    private static func readUInt32LE(_ bytes: [UInt8], at offset: Int) -> UInt32 {
+    private static func readUInt32LE(_ bytes: Data, at offset: Int) -> UInt32 {
         UInt32(bytes[offset])
             | (UInt32(bytes[offset + 1]) << 8)
             | (UInt32(bytes[offset + 2]) << 16)

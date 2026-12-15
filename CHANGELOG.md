@@ -1,0 +1,34 @@
+# Changelog
+
+## Unreleased
+- Precompute the moving light curve once per frame and skip invisible cloud and star shading below the skyline. Extended the Hall color correction across the arch after the first device comparison.
+- Matched the passing light on foliage, the sill, visiting birds, fur and cast shadows. Added a faint nighttime reflection from lit interiors while keeping firelight independent of cloud cover.
+- Let slow clouds carry soft light across the scenery and into each painted room. Replaced the striped indoor motion, muted violet on the Hall arch and balanced blue Cottage shadows. Reduce Motion holds the new light pattern still.
+- Replaced bright oval bird feet with splayed toes resting on the sill, neutralized blue spill along the stone window trim and softened warm coat highlights under cottage storm clouds.
+
+- Raised the garden sill beneath the songbird, softened blue spill around the stone frames, broke up lake reflections with crossed ripples and matched Thunder’s cottage light to the storm wash.
+- Anchored evening lights to individual buildings, preserved perched birds in front of painted window bars and foliage, and softened the cottage’s baked shafts of sunlight under cloud cover.
+- Replaced repetitive window scenery with a wooded river hamlet, rose garden, wheat valley and alpine abbey. Painted terrain follows local light and weather, with rippling water, moving foreground plants and smaller visiting birds.
+- Kept ear, crown and nose pigment attached through head turns. Curved each lower leg through the joint and widened the fabric depression around weight-bearing paws.
+- Bounded shadow shading to the projected footprint, evaluated all four pressure marks together and specialized the solo painted render path after the iPad recorded late frames. Rounded the hocks and kept the nose dark through turns.
+- Matched the face paint to the angle of the head so the nose keeps its silhouette in profile. Added lower-leg brushwork, softer ear roots, pressure shadows under individual toes and a Debug capture option for both transitions.
+- Reworked folded knees, the chest ruff and painted markings after the first continuous rig stretched the paws and left a circular seam around the face. The same paint coordinates now meet across adjoining surfaces at rest.
+- Kept Thunder on one articulated body from rest through standing and back. Mapped blinks onto the moving face and made the painted cushion sink beneath his chest and each planted paw, then recover as he lifts off.
+- Kept each pupil visible from one pose at a time, tightened chest brushwork and softened the ear tips as Thunder stands.
+- Anchored the rig at the portrait’s eye line and kept facial brushwork on the skull through turns. The neck follows the corrected head position.
+- Aligned the resting face to each room camera through the overlap and rounded the leg joints as the paws unfold.
+- Carried Thunder’s painted facial markings and coat onto the rising mesh. Staggered his paw placement, chest lift, hind-leg push and turn so his weight shifts before he walks.
+- Scheduled idle painted frames against the display clock. Retained immediate presentation during movement after A12 tests showed delays when scheduling both states.
+- Kept painted flowers on the cottage casements from showing through the swallow in the open center.
+- Refined Thunder’s proportions during the cushion transition and preserved detail in sunlit fur. Moved birds clear of the window bars, broke up straight fir silhouettes, added brush texture to the view and gave fountain droplets continuous arcs.
+- Blended Thunder’s resting portrait into the moving dog as his chest rises and reversed that transition on settling. Kept the cushion anchor fixed while the two poses exchange coverage.
+
+- Added depth-tested 3D landscapes outside all four painted rooms. Wind moves foliage and mill sails. The light on the landscape, room and dog follows the selected sky. Tap a window for a visiting bird or watch for a different surprise in each room.
+- Adjusted the hearth cushion, conservatory floor route and return turn after physical captures showed paws crossing furniture edges. Added a Debug-only sweep through daylight, rain, snow and night for repeatable inspections.
+
+- Added an opt-in minimum display brightness with delayed readback for device inspections. The app keeps its usual lighting calculations and restores the prior brightness on backgrounding.
+
+- Added four private painted room scenes in both orientations. Thunder has matching resting, blinking and moving artwork. The three smaller rooms have their own chair, landing and walking routes.
+- Replaced the setup wizard and quick panel with portrait settings, weather selection, companion management and frame diagnostics.
+- Added city search, local weather, manual conditions and an offline almanac. City daylight follows longitude and time zone, including polar days and nights. The iPad keeps its own overnight dimming schedule.
+- Added local sunrise and sunset estimates, a two-finger settings shortcut, wind-driven rain and snow, and tree-free hall paintings outside the holiday season.

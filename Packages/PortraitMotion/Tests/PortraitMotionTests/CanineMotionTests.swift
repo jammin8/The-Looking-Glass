@@ -1,0 +1,201 @@
+import Foundation
+import PortraitMotion
+import Testing
+
+@Test(arguments: [12, 30, 60])
+func reversalRequiresFootwork(fps: Int) {
+    var dog = CanineMotion()
+    let dt = 1 / Float(fps)
+    for _ in 0..<fps { _ = dog.steer(toward: 0, moving: true, seconds: dt) }
+    #expect(dog.rise == 1)
+    for i in 0..<(fps * 2) {
+        let speed = dog.steer(toward: 3.13, moving: true, seconds: dt)
+        dog.advance(meters: 0, jumping: false, seconds: dt)
+        #expect(abs(dog.pivot) <= 3.91 * dt)
+        if i == 0 { #expect(speed == 0) }
+    }
+    #expect(abs((dog.heading ?? 0) - 3.13) < 0.001)
+    #expect(dog.distance > 0.4)
+    #expect(dog.steer(toward: -3.13, moving: true, seconds: dt) > 0.99)
+}
+
+@Test func continuousRiseFlightAndSettle() {
+    var dog = CanineMotion()
+    func pose(_ t: Float) -> CaninePose {
+        CaninePose(motion: dog, flight: t, compression: 0, seconds: 0)
+    }
+    let resting = pose(0)
+    for i in 0..<30 {
+        let speed = dog.steer(toward: 1, moving: true, seconds: 1 / 30)
+        if i == 10 {
+            #expect(speed == 0)
+            #expect(pose(0).shoulder - resting.shoulder > pose(0).hip - resting.hip)
+        }
+    }
+    #expect(pose(0.5).reach > 0.12)
+    #expect(pose(0.25).tuck > pose(0.75).tuck)
+    #expect(pose(0.75).hip > pose(0.75).shoulder)
+    #expect(abs(pose(1).hip - pose(0).hip) < 0.0001)
+    for _ in 0..<40 { _ = dog.steer(toward: 1, moving: false, seconds: 1 / 30) }
+    #expect(pose(0).hip == resting.hip)
+}
+
+@Test(arguments: [Float(-0.5), 0.5])
+func stepsStayOnCushion(rise: Float) {
+    let traversal = BedTraversal(rise: rise, distance: 2.21)
+    var previous: Float = 0
+    for i in 0...300 {
+        let p = traversal.sample(progress: Float(i) / 300)
+        #expect(p.travel >= previous)
+        if p.stepping {
+            #expect(p.height == max(0, rise))
+            #expect(p.load == 1)
+        }
+        if p.flight > 0 && p.flight < 1 { #expect(p.load == 0) }
+        previous = p.travel
+    }
+    #expect(abs(previous - 1) < 0.00001)
+}
+
+@Test func plantedToeStaysOnFloorThroughTurn() {
+    var foot = GroundPlant()
+    for i in 0..<12 {
+        let heading = Float(i) * 0.02
+        let origin = SIMD2<Float>(0.004 * Float(i), 0)
+        let p = foot.position(local: SIMD2(0.14, 0.07), origin: origin, heading: heading, contact: true, swing: 0, weight: 1)
+        let x = origin.x + cos(heading) * p.x + sin(heading) * p.y
+        let y = origin.y + sin(heading) * p.x - cos(heading) * p.y
+        #expect(abs(x - 0.14) < 0.00001)
+        #expect(abs(y + 0.07) < 0.00001)
+    }
+}
+
+@Test func forepawsAbsorbLandingFirst() {
+    let traversal = BedTraversal(rise: -0.5, distance: 2)
+    let contact = traversal.duration - traversal.jump.recovery
+    let sample = traversal.sample(progress: contact / traversal.duration)
+    let pose = CaninePose(motion: CanineMotion(), flight: sample.flight, compression: sample.compression, seconds: contact, landing: sample.landing)
+    #expect(pose.rearLift > 0.085)
+    #expect(abs(pose.tuck) < 0.001)
+    #expect(traversal.sample(progress: 1).landing == 0)
+}
+
+@Test(arguments: [Float(-0.5), 0.5], [Float(1.745), 1.875])
+func continuousBedVelocity(rise: Float, distance: Float) {
+    let route = BedTraversal(rise: rise, distance: distance)
+    let impact = rise < 0 ? route.duration - route.jump.recovery : route.jump.preparation + route.jump.flight
+    let launch = impact - route.jump.flight
+    func location(_ t: Float) -> Float { route.sample(progress: t / route.duration).travel * distance }
+    let dt: Float = 0.001
+    #expect(route.speed < 2)
+    for t in [launch, impact] {
+        let left = (location(t) - location(t - dt)) / dt
+        let right = (location(t + dt) - location(t)) / dt
+        #expect(abs(left - right) < 0.015)
+        #expect(abs(route.speed - right) < 0.015)
+    }
+    let contact = location(impact + route.jump.recovery)
+    for i in 0..<18 {
+        let t = impact + Float(i) * route.jump.recovery / 18
+        let sample = route.sample(progress: t / route.duration)
+        let toe = location(t) + (sample.action?.front ?? -1)
+        #expect(abs(toe - contact) < 0.0001)
+        #expect((sample.action?.foreLift ?? 1) < 0.0001)
+    }
+}
+
+@Test func rearPushAndRecovery() throws {
+    let route = BedTraversal(rise: -0.5, distance: 1.75)
+    let contact = route.duration - route.jump.recovery
+    let launch = contact - route.jump.flight
+    let toeAtLaunch = route.sample(progress: launch / route.duration)
+    let action = try #require(toeAtLaunch.action)
+    #expect(action.rear < -0.10)
+    #expect(action.foreLift > 0.07)
+    let earlier = route.sample(progress: (launch - 0.09) / route.duration)
+    let pushing = try #require(earlier.action)
+    #expect(abs((toeAtLaunch.travel - earlier.travel) * 1.75 + action.rear - pushing.rear) < 0.001)
+    let mid = route.sample(progress: (launch + 0.5 * route.jump.flight) / route.duration)
+    #expect((mid.action?.rear ?? 0) < -0.09)
+    let landing = try #require(route.sample(progress: contact / route.duration).action)
+    #expect(landing.rearLift > 0.085)
+    #expect(landing.pitch < -0.04)
+    #expect(landing.front > 0.12)
+    #expect(route.jump.flight < 0.44)
+}
+
+@Test func lookBeforeLeavingCushion() throws {
+    let route = BedTraversal(rise: -0.5, distance: 1.745)
+    let start = route.duration - route.jump.duration
+    let push = route.sample(progress: start / route.duration)
+    #expect(push.gaze < -0.35)
+    #expect(push.travel * 1.745 < 0.65)
+    let flight = route.sample(progress: (start + route.jump.preparation + 0.2) / route.duration)
+    let pose = try #require(flight.action)
+    #expect(pose.balance > 0.9)
+    #expect(abs(route.sample(progress: 1).gaze) < 0.001)
+    #expect(abs(route.sample(progress: 1).action?.balance ?? 0) < 0.001)
+}
+
+@Test(arguments: [12, 30, 60])
+func cushionFoldFollowsRise(fps: Int) {
+    var dog = CanineMotion()
+    let dt = 1 / Float(fps)
+    #expect(dog.foldedWeight == 1)
+    for moving in [true, false] {
+        var intermediate = 0
+        for _ in 0..<(fps * 2) {
+            let previous = dog.foldedWeight
+            let speed = dog.steer(toward: -0.62, moving: moving, seconds: dt)
+            let weight = dog.foldedWeight
+            #expect(moving ? weight <= previous : weight >= previous)
+            if weight > 0 && weight < 1 { intermediate += 1 }
+            if speed > 0 { #expect(weight == 0) }
+        }
+        #expect(intermediate >= fps / 5)
+        #expect(dog.foldedWeight == (moving ? 0 : 1))
+    }
+}
+
+@Test(arguments: [12, 30, 60])
+func cushionRiseSequencesContact(fps: Int) {
+    var dog = CanineMotion()
+    let dt = 1 / Float(fps)
+    var lastHeading: Float = -0.34
+    var starts = [Int](repeating: -1, count: 4)
+    for tick in 0..<fps {
+        let target = dog.cushionHeading(toward: -1.91)
+        let speed = dog.steer(toward: target, moving: true, seconds: dt)
+        let pose = CaninePose(motion: dog, flight: 0, compression: 0, seconds: Float(tick) * dt)
+        let heading = dog.heading ?? 0
+        #expect(abs(heading - lastHeading) <= 3.91 * dt)
+        lastHeading = heading
+        if dog.foldedWeight > 0 {
+            #expect(abs(heading + 0.34) < 0.001)
+            #expect(abs(pose.hip - 0.106) < 0.001)
+        }
+        for leg in 0..<4 {
+            let paw = pose.unfoldingPaw(hind: leg > 1, near: leg % 2 == 1)
+            if paw.y > 0 && starts[leg] < 0 { starts[leg] = tick }
+            if speed > 0 { #expect(paw == .zero) }
+            #expect(paw.y >= 0 && paw.y <= 0.033)
+        }
+    }
+    #expect(starts[0] >= 0 && starts[1] < starts[2])
+    #expect(starts[2] <= starts[3])
+    if fps >= 30 { #expect(starts[0] < starts[1] && starts[2] < starts[3]) }
+}
+
+@Test(arguments: [Float(-0.34), -0.86], [12, 30, 60])
+func cameraRegistrationHoldsUntilUnfolding(rest: Float, fps: Int) {
+    var dog = CanineMotion()
+    for moving in [true,false] {
+        for _ in 0..<(fps * 2) {
+            let target = dog.cushionHeading(toward: moving ? 1.89 : rest, rest: rest)
+            let speed = dog.steer(toward: target, moving: moving, seconds: 1 / Float(fps))
+            if dog.foldedWeight > 0.10 { #expect(dog.portraitRegistration == 1) }
+            if speed > 0 { #expect(dog.portraitRegistration == 0) }
+            if dog.rise < 0.3 { #expect(abs((dog.heading ?? 0) - rest) < 0.1) }
+        }
+    }
+}
