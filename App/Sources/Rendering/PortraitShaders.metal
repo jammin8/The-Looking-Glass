@@ -844,6 +844,7 @@ fragment float4 roomOilPaintingFragment(
                 float depth = .034 * r.bodyPressure * hollow * hollow;
                 float pressure = 0;
                 float roll = 0;
+                float contactShade = 0;
                 for (int i=0; i<4; ++i) {
                     float4 paw = r.paws[i];
                     if (paw.z < .001) continue;
@@ -852,9 +853,11 @@ fragment float4 roomOilPaintingFragment(
                     float force = paw.z*edge*edge;
                     pressure = max(pressure,force);
                     roll += force*d.y;
+                    float2 pad = d * float2(1.85,3.5);
+                    contactShade = max(contactShade,paw.z*saturate(1.0-dot(pad,pad)));
                 }
                 fabric.y -= span.y * (depth + .024 * pressure);
-                foldLight += .45 * clamp(roll,-.5,.5) - .19*pressure - 3.5*depth;
+                foldLight += .45 * clamp(roll,-.5,.5) - .13*pressure - .31*contactShade - 3.5*depth;
             }
         }
         float3 ground = plateDusk.sample(s, fabric).rgb * foldLight;
@@ -1362,9 +1365,19 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
         height = height*cos(bind.w) - depth*sin(bind.w);
         float muzzle = smoothstep(.112,.166,reach);
         float2 faceUV = float2(.731-side*(1.11+.46*muzzle),.502-height*1.22+.059*muzzle);
+        if (ring.center.w == 1 && reach > .15) faceUV.y += .017;
         if (ring.center.w == 2) faceUV = float2(.722-side*1.80,.511-height*1.51);
         float faceWeight = ring.center.w == 2 ? 1.0 : smoothstep(.005,.094,reach);
-        out.portrait = float3(faceUV,max(-paint-1.0,faceWeight));
+        float frontal = saturate(-paint-.001);
+        float coatWeight = mix(faceWeight,1.0,bind.y);
+        out.portrait = float3(faceUV,coatWeight*frontal);
+    } else if (paint >= 2.0) {
+        bool rear = ring.mapping.w < 0;
+        float along = abs(ring.mapping.w) - .01;
+        float2 origin = rear ? float2(.285,.591) : float2(.606,.698);
+        float2 fiber = float2(radius.x*1.17 - radius.z*.72, -radius.y*.78);
+        float2 brush = origin + float2(.047*along,along*(rear ? .275 : .169)) + fiber;
+        out.portrait = float3(brush,mix(.58, .93,paint-2.0));
     } else if (paint > 0.0) {
         float x = dot(localPoint.xz,float2(.943,-.333));
         float y = localPoint.y-ring.mapping.w-.118*localPoint.z;

@@ -7,6 +7,7 @@ struct WalkProjection {
     let pose: CaninePose
     let origin: SIMD2<Float>
     let onBed: Bool
+    let viewYaw: Float
     let seconds: Float
     let load: Float
     let transform: simd_float4x4
@@ -83,7 +84,9 @@ private struct CoatMesh {
             }
         }
         let ruff = sections.count
-        oval(Point(0.205, chest + 0.107 * resting, 0), Point(0.155, 0.189, 0.141) * resting, 0)
+        if resting > 0 {
+            oval(Point(0.205, chest + 0.107 * resting, 0), Point(0.155, 0.189, 0.141) * resting, 0)
+        }
         for i in ruff..<sections.count {
             sections[i].mapping.z = resting
             sections[i].mapping.w = chest - 0.127
@@ -93,6 +96,8 @@ private struct CoatMesh {
         let headStart = sections.count
         let gazeHold = walk.onBed ? 1 - CanineMotion.ease((pose.rise - 0.34) / 0.46) : 0
         let yaw = (-walk.motion.look + sway * 1.8) * (1 - gazeHold) + gazeHold * 1.23
+        let azimuth = walk.viewYaw - yaw
+        let frontal = CanineMotion.ease((cos(azimuth) - 0.30) / 0.56)
         let headLift = CanineMotion.ease((pose.rise - 0.14) / 0.24)
         let base = Point(0.235 - 0.021 * resting, pose.head + resting * (0.104 + 0.024 * headLift), -sway)
         func skull(_ x: Float, _ y: Float, _ z: Float = 0) -> Point {
@@ -111,15 +116,18 @@ private struct CoatMesh {
         oval(skull(0.198, 0.007), Point(0.019, 0.016, 0.028), 1)
         for sign: Float in [-1, 1] {
             let drift = sign * 0.012 * sin(pose.phase * 2 - 0.6) * pose.drive
-            slice(skull(0.027, 0.045, sign * 0.044), 0, 0, 0.79, 0.415, 1.57 + pose.gaze, 2, yaw: yaw)
+            slice(skull(0.025, 0.009, sign * 0.045), 0, 0, 0.79, 0.438, 1.57 + pose.gaze, 2, yaw: yaw)
+            slice(skull(0.031, 0.044, sign * 0.056), 0.029, 0.041, 0.79, 0.415, 1.57 + pose.gaze, 2, yaw: yaw)
             slice(skull(0.036, 0.077, sign * 0.055), 0.037, 0.046, 0.79, 0.401, 1.57 + pose.gaze, 2, yaw: yaw)
-            slice(skull(0.035, 0.121, sign * 0.074), 0.023, 0.035, 0.795, 0.362, 1.57 + pose.gaze, 2, yaw: yaw)
+            slice(skull(0.035, 0.121, sign * 0.074), 0.023, 0.038, 0.795, 0.362, 1.57 + pose.gaze, 2, yaw: yaw)
             let flick = earMotion * sign > 0 ? earMotion * folded * 0.021 : 0
             let tipLag = flick + sign * 0.008 * sin(.pi * CanineMotion.ease((pose.rise-0.26)/0.54))
             slice(skull(0.044 + drift * 0.7, 0.157, sign * 0.087 + tipLag), 0.014, 0.020, 0.802, 0.344, 1.57 + pose.gaze, 2, yaw: yaw)
             slice(skull(0.05 + drift, 0.175, sign * 0.091 + tipLag), 0, 0, 0.805, 0.336, 1.57 + pose.gaze, 2, yaw: yaw)
-            oval(skull(0.112, 0.035, sign * 0.056), Point(0.012, 0.011, 0.012), 1)
-            oval(skull(0.119, 0.039, sign * 0.063), Point(repeating: 0.003), 3)
+            let farSide = CanineMotion.ease((-sign * sin(azimuth) - 0.38) / 0.45)
+            let socket = 0.024 * farSide
+            oval(skull(0.112 - socket, 0.035, sign * (0.056 - socket)), Point(0.012, 0.011, 0.012), 1)
+            oval(skull(0.119 - socket, 0.039, sign * (0.063 - socket)), Point(repeating: 0.003), 3)
         }
         let skullScale = 1.16 + 0.26 * resting
         let pivot = SIMD4(skull(0.055,0.01), Float(0))
@@ -153,7 +161,7 @@ private struct CoatMesh {
             sections[i].center = pivot + (sections[i].center - pivot) * scale + correction
             sections[i].normal *= scale
             sections[i].lateral *= scale
-            sections[i].mapping.z = -1 - gazeHold
+            sections[i].mapping.z = -0.001 - frontal
             sections[i].mapping.w = 1 / skullScale
         }
         for i in 0...16 {
@@ -235,11 +243,11 @@ private struct CoatMesh {
         slice(paw - Point(0.007, 0, 0), 0.017, 0.018, u, 0.715, ankle, 4)
         slice(paw, 0, 0, u, 0.715, ankle, 4)
         oval(paw + Point(0.005, 0.002, 0), Point(0.037 + 0.008 * fold, 0.017 + 0.006 * fold, 0.026 + 0.006 * fold), 4)
-        if fold > 0 {
-            for i in start..<sections.count {
-                sections[i].mapping.z = fold
-                sections[i].mapping.w = 0
-            }
+        for i in start..<sections.count {
+            let ring = (i - start + 1) / 2
+            let along = min(1, Float(ring) / 11)
+            sections[i].mapping.z = 2 + fold
+            sections[i].mapping.w = (hind ? -1 : 1) * (0.01 + along)
         }
     }
 }
@@ -289,6 +297,7 @@ final class WalkingPass {
             closure == 0 && attention == 0 && earMotion == 0 && abs(walk.load - 1) < 0.001
         let identity = ObjectIdentifier(portrait ?? coat)
         if still, let (last, texture) = cachedRest, texture == identity,
+           mesh.prints.allSatisfy({ abs($0.pressure - 0.38) < 0.002 }),
            last.framing == walk.framing, simd_equal(last.transform, walk.transform) { return target }
         cachedRest = nil
         let pass = MTLRenderPassDescriptor()

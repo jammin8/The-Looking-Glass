@@ -11,6 +11,7 @@ final class FrameInspection {
     private let enabled = ProcessInfo.processInfo.environment["LG_INSPECT_FRAME"] == "1"
     private let series = ProcessInfo.processInfo.environment["LG_INSPECT_SERIES"] == "1"
     private let gait = ProcessInfo.processInfo.environment["LG_INSPECT_GAIT"] == "1"
+    private let transitions = ProcessInfo.processInfo.environment["LG_INSPECT_TRANSITIONS"] == "1"
     private let sparse = ProcessInfo.processInfo.environment["LG_INSPECT_SPARSE"] == "1"
     private let routeMoments = [
         2.2, 2.98, 3.05, 3.10, 3.15, 3.19, 3.23, 3.28, 3.34, 3.4, 3.5, 3.6,
@@ -61,7 +62,8 @@ final class FrameInspection {
         var source = texture
         let temporarySlot: DispatchSemaphore?
         if route {
-            if sparse && (index >= routeMoments.count || elapsed < routeMoments[index]) { return }
+            if transitions && !(2.85...4.25).contains(elapsed) && !(13.4...16.3).contains(elapsed) { return }
+            if sparse && !transitions && (index >= routeMoments.count || elapsed < routeMoments[index]) { return }
             guard elapsed >= 2, elapsed < (jumping ? 18 : 27), index < 760, pending.wait(timeout: .now()) == .success else { return }
             temporarySlot = pending
             width /= 2
