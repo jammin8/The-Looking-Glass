@@ -1329,6 +1329,7 @@ struct CanineVertex {
     float2 uv;
     float3 normal;
     float3 portrait;
+    float bindWeight;
     float material [[flat]];
 };
 
@@ -1336,7 +1337,8 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
                                   constant CanineSection *rings [[buffer(0)]],
                                   constant float4x4 &transform [[buffer(1)]],
                                   constant float4 &frame [[buffer(2)]],
-                                  constant float4 &face [[buffer(3)]]) {
+                                  constant float4 &face [[buffer(3)]],
+                                  constant float4 &bind [[buffer(4)]]) {
     CanineSection ring = rings[strip * 2 + (id & 1)];
     float a = float(id >> 1) * 0.3926990817;
     float3 radius = ring.axis.xyz * cos(a) + ring.lateral.xyz * sin(a);
@@ -1356,17 +1358,28 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
         float depth = (dot(d.xz,forward)-.055)*ring.mapping.w+.055;
         float side = dot(d.xz,float2(-forward.y,forward.x))*ring.mapping.w;
         float height = (d.y-.01)*ring.mapping.w+.01;
-        float muzzle = smoothstep(.112,.166,depth);
+        float reach = depth*cos(bind.w) + height*sin(bind.w);
+        height = height*cos(bind.w) - depth*sin(bind.w);
+        float muzzle = smoothstep(.112,.166,reach);
         float2 faceUV = float2(.731-side*(1.11+.46*muzzle),.502-height*1.22+.059*muzzle);
         if (ring.center.w == 2) faceUV = float2(.722-side*1.80,.511-height*1.51);
-        out.portrait = float3(faceUV,-paint);
+        float faceWeight = ring.center.w == 2 ? 1.0 : smoothstep(.005,.094,reach);
+        out.portrait = float3(faceUV,max(-paint-1.0,faceWeight));
     } else if (paint > 0.0) {
         float x = dot(localPoint.xz,float2(.943,-.333));
         float y = localPoint.y-ring.mapping.w-.118*localPoint.z;
-        float2 torso = float2(.5+x/.82,clamp(.919-y/.82,.482,.893));
+        float foot = invSmoothstep(.025,.104,y);
+        float2 torso = float2(.5+x/.82,clamp(.919-y/.82-.057*foot,.482,.91));
         float bib = .644 + .63 * (torso.y-.482);
         torso.y = mix(torso.y,bib,smoothstep(.536,.616,torso.x));
         out.portrait = float3(torso,paint);
+    }
+    out.bindWeight = bind.y;
+    if (bind.y > 0) {
+        float2 aligned = float2(.5,.9192) + local * float2(bind.x,-bind.x);
+        aligned.y += bind.z * invSmoothstep(.51,.72,aligned.y);
+        out.portrait.xy = mix(out.portrait.xy,aligned,bind.y);
+        out.portrait.z = mix(out.portrait.z,1.0,bind.y);
     }
     out.normal = radius;
     out.material = ring.center.w;
@@ -1392,6 +1405,7 @@ fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [
     color *= 0.84 + 0.28 * n.y + 0.09 * n.x;
     if (painted == 2 && in.portrait.z > .001) {
         float4 detail = portrait.sample(s,in.portrait.xy);
+        if (detail.a < .43 * in.bindWeight) discard_fragment();
         if (closure > .001 && in.portrait.y < .5) {
             float2 eye = in.portrait.x < .73 ? float2(.669,.459) : float2(.793,.453);
             float2 q = (in.portrait.xy-eye)/float2(.039,.032);

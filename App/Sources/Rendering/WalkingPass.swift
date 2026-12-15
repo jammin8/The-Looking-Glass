@@ -25,6 +25,7 @@ private struct Section {
 private struct CoatMesh {
     var sections = [Section]()
     var faceFrame = SIMD4<Float>.zero
+    var coatBind = SIMD4<Float>.zero
     var prints = [CushionPrint](repeating: CushionPrint(), count: 4)
     private var plants = [GroundPlant](repeating: GroundPlant(), count: 4)
     private var previous: Section?
@@ -73,13 +74,21 @@ private struct CoatMesh {
                 let lift = resting * fullness
                 let rump = 1 - CanineMotion.ease((sections[i].center.x + 0.32) / 0.21)
                 let bib = CanineMotion.ease((sections[i].center.x - 0.05) / 0.16)
-                sections[i].center.x += (0.041 * bib - 0.051 * rump) * resting
-                sections[i].center.y += 0.042 * lift + 0.018 * resting * rump
-                sections[i].normal.y *= 1 + 0.39 * lift + 0.15 * resting * bib
-                sections[i].lateral.z *= 1 + 0.28 * lift + 0.30 * resting * bib
+                sections[i].center.x += (0.060 * bib - 0.056 * rump) * resting
+                sections[i].center.y += 0.049 * lift + 0.030 * resting * rump
+                sections[i].normal.y *= 1 + 0.49 * lift + 0.24 * resting * bib
+                sections[i].lateral.z *= 1 + 0.34 * lift + 0.43 * resting * bib
                 sections[i].mapping.z = resting
                 sections[i].mapping.w = (hip - 0.106) + (chest - hip - 0.021) * CanineMotion.ease((sections[i].center.x + 0.21) / 0.36)
             }
+        }
+        let ruff = sections.count
+        oval(Point(0.205, chest + 0.107 * resting, 0), Point(0.155, 0.189, 0.141) * resting, 0)
+        for i in ruff..<sections.count {
+            sections[i].mapping.z = resting
+            sections[i].mapping.w = chest - 0.127
+            sections[i].normal.w = 0.673
+            sections[i].lateral.w = 0.6
         }
         let headStart = sections.count
         let gazeHold = walk.onBed ? 1 - CanineMotion.ease((pose.rise - 0.34) / 0.46) : 0
@@ -103,11 +112,11 @@ private struct CoatMesh {
         for sign: Float in [-1, 1] {
             let drift = sign * 0.012 * sin(pose.phase * 2 - 0.6) * pose.drive
             slice(skull(0.027, 0.045, sign * 0.044), 0, 0, 0.79, 0.415, 1.57 + pose.gaze, 2, yaw: yaw)
-            slice(skull(0.036, 0.077, sign * 0.055), 0.033, 0.041, 0.79, 0.401, 1.57 + pose.gaze, 2, yaw: yaw)
-            slice(skull(0.035, 0.121, sign * 0.074), 0.018, 0.026, 0.795, 0.362, 1.57 + pose.gaze, 2, yaw: yaw)
+            slice(skull(0.036, 0.077, sign * 0.055), 0.037, 0.046, 0.79, 0.401, 1.57 + pose.gaze, 2, yaw: yaw)
+            slice(skull(0.035, 0.121, sign * 0.074), 0.023, 0.035, 0.795, 0.362, 1.57 + pose.gaze, 2, yaw: yaw)
             let flick = earMotion * sign > 0 ? earMotion * folded * 0.021 : 0
             let tipLag = flick + sign * 0.008 * sin(.pi * CanineMotion.ease((pose.rise-0.26)/0.54))
-            slice(skull(0.044 + drift * 0.7, 0.157, sign * 0.087 + tipLag), 0.01, 0.013, 0.802, 0.344, 1.57 + pose.gaze, 2, yaw: yaw)
+            slice(skull(0.044 + drift * 0.7, 0.157, sign * 0.087 + tipLag), 0.014, 0.020, 0.802, 0.344, 1.57 + pose.gaze, 2, yaw: yaw)
             slice(skull(0.05 + drift, 0.175, sign * 0.091 + tipLag), 0, 0, 0.805, 0.336, 1.57 + pose.gaze, 2, yaw: yaw)
             oval(skull(0.112, 0.035, sign * 0.056), Point(0.012, 0.011, 0.012), 1)
             oval(skull(0.119, 0.039, sign * 0.063), Point(repeating: 0.003), 3)
@@ -130,18 +139,21 @@ private struct CoatMesh {
             }
         }
         if resting > 0 {
-            for i in 0..<headStart {
+            for i in 0..<ruff {
                 let neck = CanineMotion.ease((sections[i].center.x - 0.14) / 0.13)
                 sections[i].center += correction * neck
                 sections[i].center.y += neck * resting * 0.062
             }
         }
+        let registration = walk.onBed ? 1 - CanineMotion.ease((pose.rise - 0.20) / 0.30) : 0
+        let focus = 0.014 * attention * folded + 0.027 * headLift
+        coatBind = SIMD4(walk.framing.w / max(0.001,portraitHeight),registration,focus,pose.gaze)
         faceFrame = SIMD4(base, yaw) + correction
         for i in headStart..<sections.count {
             sections[i].center = pivot + (sections[i].center - pivot) * scale + correction
             sections[i].normal *= scale
             sections[i].lateral *= scale
-            sections[i].mapping.z = -gazeHold
+            sections[i].mapping.z = -1 - gazeHold
             sections[i].mapping.w = 1 / skullScale
         }
         for i in 0...16 {
@@ -199,7 +211,9 @@ private struct CoatMesh {
                                       lowerLen: hind ? 0.139 : 0.150, bendForward: hind).kneePosition
         let bend = Point(Float(k.z), max(0.036, Float(k.y)), Float(k.x))
         let extensionWeight = hind ? trailing * 0.24 : CanineMotion.ease(pose.reach / 0.145) * 0.32
-        let knee = bend + ((anchor + wrist) * 0.5 - bend) * extensionWeight
+        let articulated = bend + ((anchor + wrist) * 0.5 - bend) * extensionWeight
+        let tucked = Point(hind ? -0.192 : 0.072,0.049,side * 1.37)
+        let knee = articulated + (tucked - articulated) * fold
         let u: Float = hind ? 0.298 : 0.618
         let thigh = atan2(knee.y-anchor.y, knee.x-anchor.x)
         let shin = atan2(wrist.y-knee.y, wrist.x-knee.x)
@@ -295,6 +309,8 @@ final class WalkingPass {
         encoder.setFragmentTexture(blink ?? portrait ?? coat, index: 2)
         var lid = closure
         encoder.setFragmentBytes(&lid, length: MemoryLayout<Float>.size, index: 1)
+        var bind = mesh.coatBind
+        encoder.setVertexBytes(&bind, length: MemoryLayout<SIMD4<Float>>.stride, index: 4)
         var face = mesh.faceFrame
         encoder.setVertexBytes(&face, length: MemoryLayout<SIMD4<Float>>.stride, index: 3)
         var paintedCoat: Int32 = painted ? (portrait == nil ? 1 : 2) : 0

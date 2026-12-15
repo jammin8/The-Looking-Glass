@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reworked folded knees, the chest ruff and painted markings after the first continuous rig stretched the paws and left a circular seam around the face. The same paint coordinates now meet across adjoining surfaces at rest.
 - Kept Thunder on one articulated body from rest through standing and back. Mapped blinks onto the moving face and made the painted cushion sink beneath his chest and each planted paw, then recover as he lifts off.
 - Kept each pupil visible from one pose at a time, tightened chest brushwork and softened the ear tips as Thunder stands.
 - Anchored the rig at the portrait’s eye line and kept facial brushwork on the skull through turns. The neck follows the corrected head position.
