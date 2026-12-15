@@ -4,6 +4,7 @@ using namespace metal;
 struct WindowUniforms {
     float4 atmosphere;
     float4 illumination;
+    float4 windowDrift;
     float4 movement;
     float4 events;
     uint painted;
@@ -143,7 +144,7 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
     if (m < 0 || m == 7) {
         float2 a = m == 7 ? float2(p.x,2.0*(p.y-2.0))/p.z : float2(p.x*u.movement.y,p.y);
         float3 blue = mix(float3(.008,.012,.047),float3(.07,.34,.73),day);
-        float streak = windowNoise(a*float2(3,7)+float2(t*.023,0))*.7 + windowNoise(a*float2(9,17)+float2(t*.04,0))*.3;
+        float streak = windowNoise(a*float2(3,7)-float2(t*.011,0))*.7 + windowNoise(a*float2(9,17)-float2(t*.018,0))*.3;
         float mass = smoothstep(.50-cloud*.43,.83-cloud*.43,streak);
         c = mix(horizon,blue,saturate(a.y*1.34));
         float stars = step(.986,windowHash(floor(a*147.0)))*(1.0-smoothstep(.03,.19,length(fract(a*147.0)-.5)));
@@ -183,8 +184,11 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
             float3 moon = float3(.048,.075,.16) + solar.w * float3(.063,.095,.19);
             float3 sun = mix(evening,float3(1.03,1.01,.99),smoothstep(.0,.48,solar.y));
             float3 light = mix(moon,mix(float3(.67,.76,.87),sun,solar.z),day);
-            float pool = .5+.5*sin(uv.x*6.0+solar.x*3.7+uv.y*3.0+t*(.037+.08*wind));
-            light *= 1.0+solar.z*(pool-.5)*.29;
+            float sweep = saturate(uv.x + (uv.y-.5)*.32 + .08*u.windowDrift.w);
+            float2 banks = mix(u.windowDrift.xy,u.windowDrift.yz,sweep);
+            float passage = mix(banks.x,banks.y,sweep);
+            float strength = day*(.049+.105*solar.z)+.063*solar.w;
+            light *= 1.0 + passage*strength;
             float snow = u.atmosphere.w * (1.0-water) * smoothstep(.07,.39,value);
             paint = mix(paint,float3(.77,.81,.89)*(.50+value*.75),.85*snow);
             paint = mix(paint,float3(value),.31*cloud+.15*(1.0-day));

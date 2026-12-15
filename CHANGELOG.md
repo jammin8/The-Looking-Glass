@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Let slow clouds carry soft light across the scenery and into each painted room. Replaced the striped indoor motion, muted violet on the Hall arch and balanced blue Cottage shadows. Reduce Motion holds the new light pattern still.
 - Replaced bright oval bird feet with splayed toes resting on the sill, neutralized blue spill along the stone window trim and softened warm coat highlights under cottage storm clouds.
 
 - Raised the garden sill beneath the songbird, softened blue spill around the stone frames, broke up lake reflections with crossed ripples and matched Thunder’s cottage light to the storm wash.

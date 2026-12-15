@@ -45,3 +45,18 @@ public struct PaintedLight: Sendable {
         return (key + amber - right, right, cast, min(1, energy * 1.45))
     }
 }
+
+public struct WindowLightDrift: Sendable {
+    private var phase = 0.0
+
+    public init() {}
+
+    public mutating func advance(seconds: Double, wind: Float, reduced: Bool) -> SIMD4<Float> {
+        guard !reduced else { return .zero }
+        phase += min(0.25, max(0, seconds)) * (0.085 + 0.078 * Double(min(1, max(0, wind))))
+        func sample(_ offset: Double) -> Float {
+            Float(0.70 * sin(phase + offset) + 0.30 * sin(phase * 1.73 + offset * 0.61))
+        }
+        return SIMD4(sample(1.6), sample(0), sample(-1.6), Float(sin(phase * 0.47)))
+    }
+}

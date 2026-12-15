@@ -132,6 +132,7 @@ struct MetalSiderealGalaxyUniforms {
     var displayWhitePoint: SIMD4<Float>
     var solarPath: SIMD4<Float>
     var interiorSource: SIMD4<Float>
+    var windowDrift: SIMD4<Float>
 }
 
 struct MetalStarGPU {
@@ -337,6 +338,7 @@ final class MetalPortraitRenderer {
     private var birdStart: Double?
     private var windowEpoch: Double?
     private var flyingBird = false
+    private var daylightDrift = WindowLightDrift()
     private var millAngle: Float = 0
     private var usesLoafBlink = false
     private var paintedThunder = false
@@ -1399,6 +1401,8 @@ final class MetalPortraitRenderer {
             if roomStyle == .enchantedStoneHearth {
                 livingFX.hearthPulse = flicker * 2 - 1
             }
+            let reduced = UIAccessibility.isReduceMotionEnabled
+            let drift = daylightDrift.advance(seconds: frameDt, wind: uniforms.cloudAndWind.y, reduced: reduced)
             let light = PaintedLight(room: roomStyle, portrait: isPortrait, windowX: oilWindowRect.x,
                                      sundial: sundial, weather: snapshot.weather, candle: uniforms.candlelight,
                                      fire: uniforms.hearthFire * (1 + 0.09 * livingFX.hearthPulse))
@@ -1448,12 +1452,12 @@ final class MetalPortraitRenderer {
                 ),
                 displayWhitePoint: SIMD4<Float>(displayWhitePoint, oilGroundTex == nil ? 0 : 1),
                 solarPath: light.sky,
-                interiorSource: light.lamp
+                interiorSource: light.lamp,
+                windowDrift: drift
             )
 
             var exterior: (any MTLTexture)?
             if oilGroundTex != nil, let windowPass {
-                let reduced = UIAccessibility.isReduceMotionEnabled
                 #if DEBUG
                 if inspection.previewBird && birdStart == nil { birdStart = 2 }
                 #endif
@@ -1481,6 +1485,7 @@ final class MetalPortraitRenderer {
                 let params = WindowUniforms(
                     atmosphere: SIMD4(exposure, uniforms.cloudAndWind.x, uniforms.cloudAndWind.y, wKindInt == 3 ? uniforms.weatherIntensity : 0),
                     illumination: light.sky,
+                    windowDrift: drift,
                     movement: SIMD4(reduced ? 0 : wrappedTime, halfWidth, millAngle, perch * halfWidth * 1.6),
                     events: SIMD4(visit.elapsed, visit.secret, Float(styleIndex), wKindInt == 4 ? uniforms.weatherIntensity : 0))
                 exterior = windowPass.encode(room: Int(styleIndex), atlas: windowLandscapes ?? clearTex, uniforms: params, elapsed: elapsedSeconds,

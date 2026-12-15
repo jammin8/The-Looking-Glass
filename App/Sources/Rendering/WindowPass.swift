@@ -6,6 +6,7 @@ import PortraitMotion
 struct WindowUniforms {
     var atmosphere: SIMD4<Float>
     var illumination: SIMD4<Float>
+    var windowDrift: SIMD4<Float>
     var movement: SIMD4<Float>
     var events: SIMD4<Float>
     var painted: UInt32 = 0

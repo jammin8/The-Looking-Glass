@@ -46,3 +46,29 @@ func roomSourcesOnlyIlluminateTheirOwnFurniture() {
     let fire = hearth.incident(at: 0.6, width: 0.3, height: 0.4, cushion: false)
     #expect(fire.left.x > fire.right.x && fire.cast.x > 0)
 }
+
+@Test
+func windowLightTravelsSlowlyAndPausesWithoutJumping() {
+    var drift = WindowLightDrift()
+    var last = drift.advance(seconds: 0, wind: 0, reduced: false)
+    var peak: Float = -1
+    var trough: Float = 1
+    for _ in 0..<960 {
+        let next = drift.advance(seconds: 1.0 / 12, wind: 1, reduced: false)
+        peak = max(peak, next.y)
+        trough = min(trough, next.y)
+        for i in 0..<4 {
+            #expect(abs(next[i]) <= 1)
+            #expect(abs(next[i] - last[i]) < 0.018)
+        }
+        last = next
+    }
+    #expect(peak > 0.7 && trough < -0.7)
+    #expect(drift.advance(seconds: 10, wind: 1, reduced: true) == .zero)
+    #expect(drift.advance(seconds: 0, wind: 0, reduced: false) == last)
+    var slow = WindowLightDrift()
+    var fast = slow
+    for _ in 0..<12 { _ = slow.advance(seconds: 1.0 / 12, wind: 0.4, reduced: false) }
+    for _ in 0..<30 { _ = fast.advance(seconds: 1.0 / 30, wind: 0.4, reduced: false) }
+    #expect(slow.advance(seconds: 0, wind: 0, reduced: false) == fast.advance(seconds: 0, wind: 0, reduced: false))
+}

@@ -115,6 +115,7 @@ struct SiderealGalaxyUniforms {
     float4 displayWhitePoint;
     float4 solarPath;
     float4 interiorSource;
+    float4 windowDrift;
 };
 
 struct StarGPU {
@@ -772,6 +773,8 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                     litDog += (bounce + reflection * highlight) * openness * patchTodTint * (r.paintedCoat != 0 ? 0.24 : 1.0);
                 }
                 if (stormCover > 0.0) {
+                    float cool = max(0.0,litDog.b-max(litDog.r,litDog.g)*1.06);
+                    litDog += float3(.15,.04,-.7)*cool*stormCover;
                     float value = dot(litDog,float3(.26,.64,.10));
                     float sunlit = smoothstep(.025,.19,litDog.r-litDog.b)*smoothstep(.035,.21,value);
                     float3 diffuse = mix(litDog,float3(value),.56)*float3(.87,.93,1.02);
@@ -878,7 +881,12 @@ fragment float4 roomOilPaintingFragment(
         float distanceFromPane = abs(run) + 0.18*abs(fromWindow.y);
         float sunPool = invSmoothstep(.04,.54,distanceFromPane) * path.z;
         float3 warmth = mix(float3(1.0,.57,.31),float3(1,.95,.87),path.y);
+        float sweep = saturate(.5 + run / max(.14,2.0*u.windowRect.z) + .08*sg.windowDrift.w);
+        float2 banks = mix(sg.windowDrift.xy,sg.windowDrift.yz,sweep);
+        float passage = mix(banks.x,banks.y,sweep);
         float3 windowLight = sunPool * warmth * .37 + path.w * float3(.062,.10,.18);
+        windowLight *= 1.0 + .17*passage;
+        patchTodTint *= 1.0 + passage*invSmoothstep(.06,.61,distanceFromPane)*(.043*daylight+.024*path.w);
         float2 lampDelta = (uv-source.xy) * float2(u.resolution.x/u.resolution.y,1.0) / max(.01,source.w);
         float lamp = source.z * exp(-dot(lampDelta,lampDelta)*1.7);
         patchTodTint += windowLight + float3(1,.52,.23)*lamp*.62;
@@ -888,11 +896,11 @@ fragment float4 roomOilPaintingFragment(
             if (u.roomStyle == 2 && cloud > .25) {
                 float cover = smoothstep(.25,.91,cloud)*(1.0-path.z);
                 float brightness = dot(ground,float3(.28,.62,.10));
-                float3 diffuse = mix(ground,float3(brightness),.32)*float3(.79,.94,1.12);
+                float3 diffuse = mix(ground,float3(brightness),.32)*float3(.92,.96,1.01);
                 diffuse = (diffuse+.022)/(1.0+2.8*brightness);
                 ground = mix(ground,diffuse,cover);
                 stormCover = cover * daylight;
-                patchTodTint *= mix(float3(1.0),float3(.46,.54,.65),cover);
+                patchTodTint *= mix(float3(1.0),float3(.49,.54,.59),cover);
             }
             float reflected = saturate(1.0 - path.z - lamp);
             wash *= 1.0 - warmStroke * reflected * .59;
@@ -909,14 +917,13 @@ fragment float4 roomOilPaintingFragment(
             float3 amber = lgHearthTex.sample(s, texUV).rgb * sg.lightGroupGains0.z
                          + lgCandlesTex.sample(s, texUV).rgb * sg.lightGroupGains0.w;
             wash += 0.36 * saturate(key + amber);
-        } else if (u.roomStyle == 1 || u.roomStyle == 2) {
-            float wind = 0.18 + u.cloudAndWind.y * 1.14;
-            float drift = sin(u.timeSeconds * wind + uv.y * 7.0);
-            float stripes = dot(uv, u.roomStyle == 1 ? float2(43, -21) : float2(19, 32));
-            float dappling = sin(stripes + drift) * sin(uv.y * 37.0 - drift * 0.73);
-            wash *= 1.0 + (u.roomStyle == 1 ? 0.11 : 0.065) * dappling * sunPool;
         }
         col = ground * wash;
+        if (u.roomStyle == 2) {
+            float shade = invSmoothstep(.045,.30,dot(col,float3(.26,.64,.10)));
+            float excess = max(0.0,col.b-max(col.r,col.g)*1.06);
+            col += float3(.14,.045,-.72)*excess*shade;
+        }
     } else if (sg.fireFlagsAndToe.x > 0.5 && lgSkyTex.get_width() > 4) {
         float3 linSky = lgSkyTex.sample(s, texUV).rgb * sg.lightGroupExposures0.x * sg.lightGroupGains0.x;
         float3 linKey = lgKeyTex.sample(s, texUV).rgb * sg.lightGroupExposures0.y * sg.lightGroupGains0.y * sg.keyTintAndYuleGain.xyz;
@@ -950,6 +957,11 @@ fragment float4 roomOilPaintingFragment(
         float edge = max(abs(pane.x), max(-pane.y, pane.y + 1.0 - crown));
         glassMask = invSmoothstep(0.92, 1.0, edge);
         if (edge < 1.26 && (u.roomStyle == 0 || u.roomStyle == 3)) {
+            if (u.roomStyle == 3) {
+                float arch = smoothstep(.42,.75,pane.y+.43*pane.x*pane.x)*invSmoothstep(1.10,1.26,edge);
+                float violet = max(0.0,min(col.r,col.b)-col.g);
+                col += float3(-.42,.38,-.66)*violet*arch;
+            }
             float blue = max(0.0,col.b-mix(col.r,col.g,.74));
             float rim = invSmoothstep(1.07,1.26,edge)*smoothstep(.003,.037,blue);
             col += float3(.139,.026,-.90)*(rim*blue);
