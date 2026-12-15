@@ -700,6 +700,10 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
                 float2 maskUV = (restUV-float2(.73,.42))/float2(.24,.25);
                 float identity = invSmoothstep(.72,1.0,length(maskUV));
                 float weight = mix(r.poseCrossfade,smoothstep(.42,.58,r.poseCrossfade),identity);
+                float2 eyeCenter = restUV.x < .73 ? float2(.669,.541) : float2(.793,.547);
+                float2 eyeOffset = (restUV-eyeCenter)/float2(.061,.053);
+                float eyeMask = invSmoothstep(.58,1.0,length(eyeOffset));
+                weight = mix(weight,step(.5,r.poseCrossfade),eyeMask);
                 float2 coverage = float2(dogA.a,portrait.a) * float2(1.0-weight,weight);
                 float opacity = coverage.x + coverage.y;
                 dogSample.rgb = (dogA.rgb * coverage.x + portrait.rgb * coverage.y) / max(0.001,opacity);
@@ -1347,7 +1351,8 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
         float x = dot(localPoint.xz,float2(.943,-.333));
         float y = localPoint.y-ring.mapping.w-.118*localPoint.z;
         float2 torso = float2(.5+x/.82,clamp(.919-y/.82,.482,.893));
-        torso.y = mix(torso.y,.68+.19*(torso.y-.48),smoothstep(.54,.62,torso.x));
+        float bib = .644 + .63 * (torso.y-.482);
+        torso.y = mix(torso.y,bib,smoothstep(.536,.616,torso.x));
         out.portrait = float3(torso,paint);
     }
     out.normal = radius;

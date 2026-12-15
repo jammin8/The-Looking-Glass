@@ -97,7 +97,9 @@ private struct CoatMesh {
             slice(skull(0.027, 0.045, sign * 0.044), 0, 0, 0.79, 0.415, 1.57 + pose.gaze, 2, yaw: yaw)
             slice(skull(0.036, 0.077, sign * 0.055), 0.033, 0.041, 0.79, 0.401, 1.57 + pose.gaze, 2, yaw: yaw)
             slice(skull(0.035, 0.121, sign * 0.074), 0.018, 0.026, 0.795, 0.362, 1.57 + pose.gaze, 2, yaw: yaw)
-            slice(skull(0.05 + drift, 0.177, sign * 0.095), 0, 0, 0.805, 0.336, 1.57 + pose.gaze, 2, yaw: yaw)
+            let tipLag = sign * 0.008 * sin(.pi * CanineMotion.ease((pose.rise-0.26)/0.54))
+            slice(skull(0.044 + drift * 0.7, 0.157, sign * 0.087 + tipLag), 0.01, 0.013, 0.802, 0.344, 1.57 + pose.gaze, 2, yaw: yaw)
+            slice(skull(0.05 + drift, 0.175, sign * 0.091 + tipLag), 0, 0, 0.805, 0.336, 1.57 + pose.gaze, 2, yaw: yaw)
             oval(skull(0.112, 0.035, sign * 0.056), Point(0.012, 0.011, 0.012), 1)
             oval(skull(0.119, 0.039, sign * 0.063), Point(repeating: 0.003), 3)
         }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Kept each pupil visible from one pose at a time, tightened chest brushwork and softened the ear tips as Thunder stands.
 - Anchored the rig at the portrait’s eye line and kept facial brushwork on the skull through turns. The neck follows the corrected head position.
 - Aligned the resting face to each room camera through the overlap and rounded the leg joints as the paws unfold.
 - Carried Thunder’s painted facial markings and coat onto the rising mesh. Staggered his paw placement, chest lift, hind-leg push and turn so his weight shifts before he walks.
