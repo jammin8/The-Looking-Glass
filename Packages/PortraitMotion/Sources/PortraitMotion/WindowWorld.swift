@@ -3,8 +3,13 @@ import Foundation
 public struct WindowWorld: Sendable {
     public let vertices: [SIMD4<Float>]
 
-    public init(room: Int) {
+    public init(room: Int, painted: Bool = false) {
         let landscape = Landscape()
+        if painted {
+            landscape.paintedVista(room: room)
+            vertices = landscape.mesh
+            return
+        }
         switch room {
         case 0: landscape.alpineValley()
         case 1: landscape.garden()
@@ -235,6 +240,10 @@ private final class Landscape {
                 blossoms(near: p + V(0, 0.9, 0), count: 16, span: 0.42)
             }
         }
+        fountain()
+    }
+
+    private func fountain() {
         let f = V(0, 0.04, 9)
         ring(f, 1.37, 1.4, 0.36, granite, count: 20)
         ring(f + V(0, 0.36, 0), 1.27, 1.27, 0.026, 0x63a7af, 2, count: 20)
@@ -292,6 +301,10 @@ private final class Landscape {
             grove(V(side * 4.1, 0.68, 18.1), 5.4, 0x698747)
         }
         cottage(V(2.36, 0.69, 17.6), 2.68, 0xffdfa3, 0xb6492d)
+        mill()
+    }
+
+    private func mill() {
         let p = V(-0.9, 0.75, 15.35)
         ring(p, 1.23, 0.76, 3.67, 0xf2cf96, count: 12)
         ring(p + V(0, 3.66, 0), 1.1, 0, 1.04, 0x994337, count: 12)
@@ -331,6 +344,78 @@ private final class Landscape {
             for side in sides {
                 let window = p + V(side * radius * 0.36, h - 1.45, -radius * 0.95)
                 block(window, 0.17, 0.72, 0.08, cream, 3)
+            }
+        }
+    }
+}
+
+private extension Landscape {
+    func paintedVista(room: Int) {
+        let shore: Float = room == 0 ? 0.566 : 0.578
+        let lake = room == 0 || room == 3
+        let palette = [0x827047,0x73904a,0xc29645,0x365144]
+        let far: Float = lake ? 2 / (shore - 0.5) : (room == 1 ? 22 : 38)
+        let rim: Float = lake ? shore : (room == 1 ? 0.58 : 0.37)
+        func vertex(_ x: Float, _ y: Float) -> V {
+            let ridge = 0.28 + 0.084 * sin(x * 5) + 0.026 * sin(x * 16)
+            let slope = CanineMotion.ease((y - ridge) / (rim - ridge))
+            let relief = (5 * sin(11*x) + 3 * sin(22*x + y*7)) * slope * (1 - slope)
+            let z: Float
+            if y < rim {
+                z = 69 + (far - 69) * slope + relief
+            } else if lake {
+                z = 2 / (y - 0.5)
+            } else {
+                let t = (y - rim) / (1 - rim)
+                z = 1 / ((1-t) / far + t / 3.8) + t * (1-t) * sin(9*x + 4*y)
+            }
+            return V((x - 0.5) * z * 0.5, 2 + (0.5 - y) * z, z)
+        }
+        var previous = [V]()
+        for j in 0...48 {
+            let y = j <= 24 ? rim * Float(j) / 24 : rim + (1 - rim) * Float(j-24) / 24
+            let row = (0...28).map { vertex(Float($0) / 28, y) }
+            if j > 0 {
+                for i in 0..<28 {
+                    quad(previous[i],previous[i+1],row[i+1],row[i],0xffffff,7)
+                }
+            }
+            previous = row
+        }
+        if room == 1 { fountain() }
+        if room == 2 { mill() }
+        for side in sides {
+            for cluster in 0..<15 {
+                let t = Float(cluster) / 15
+                let v = 0.97 - 0.26*t
+                var edge: Float = 0.46 - (1 - t) * 0.16
+                if room == 0 { edge += 0.13 * side - 0.035 }
+                if room == 3 { edge -= side * 0.046 }
+                let root = vertex(0.5 + side * edge,v)
+                let p = V(root.x,root.y-0.024,root.z-0.065)
+                if lake {
+                    crown(p,random(0.085,0.22),random(0.09,0.17),room == 0 ? 0x786346 : 0x535054,0)
+                }
+                for _ in 0..<14 {
+                    let base = p + V(random(-0.095,0.095),0,random(-0.042,0.042))
+                    let h = random(0.14,0.52) * (1 - 0.52*t)
+                    let axis = V(random(-0.22,0.22),h,random(-0.10,0.09))
+                    let curve = base + V(axis.x*0.28,h*0.62,axis.z*0.47)
+                    let r = V(random(0.006,0.022),0,0)
+                    let tint = random(0,1) > 0.6 ? palette[room] : 0x586035
+                    triangle(base,curve+r,curve-r,tint,8)
+                    triangle(curve-r,curve+r,base+axis,tint,8)
+                    if random(0,1) > 0.62 {
+                        let flower = [0xb38092,0xe7ada3,0xbc4124,0x967d9d][room]
+                        let tip = base + axis
+                        for j in 0..<5 {
+                            let angle = Float(j) * 1.256637
+                            let petal = V(cos(angle),sin(angle),random(-0.36,0.36)) * random(0.012,0.032)
+                            let wing = V(-petal.y,petal.x,0) * 0.61
+                            triangle(tip,tip+petal+wing,tip+petal-wing,j == 0 ? 0xffd48a : flower,8)
+                        }
+                    }
+                }
             }
         }
     }

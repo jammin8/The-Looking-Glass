@@ -6,6 +6,7 @@ struct WindowUniforms {
     float4 illumination;
     float4 movement;
     float4 events;
+    uint painted;
 };
 
 struct ExteriorPoint {
@@ -14,6 +15,8 @@ struct ExteriorPoint {
     float3 pigment;
     float material [[flat]];
 };
+
+inline float windowFalloff(float a,float b,float x) { return 1.0-smoothstep(a,b,x); }
 
 inline float2 spinWindow(float2 p, float a) {
     float c = cos(a), s = sin(a);
@@ -79,14 +82,28 @@ vertex ExteriorPoint exteriorVertex(uint i [[vertex_id]], device const float4 *p
         float load = exp(-powr(abs(age-2.4)*8.0,2.0)) + exp(-powr(abs(age-10.8)*8.0,2.0));
         p.y *= 1.0 - .13*load;
         p.xz = spinWindow(p.xz, .22+exit*2.5);
+        p *= u.events.z == 3 ? float3(.78,.84,.82) : float3(.64,.67,.72);
         p += float3(u.movement.w - entry*3.4 + exit*3.5, 1.30 + 1.8*flight + .12*sin(flight*6.28), 1.60 + 5.2*flight);
     }
+    float2 field = float2(u.movement.y,.5);
+    if (u.painted != 0 && (m <= 5 || m == 7 || m == 8)) {
+        field = float2(clamp(field.x,.194,.25),clamp(.136/field.x,.375,.5));
+        if (m == 8) {
+            float breeze = sin(t*1.7+p.z*1.4+p.x*1.6)+.38*sin(t*3.2+p.z*4.3);
+            p.x += (.002+.017*wind)*breeze;
+        } else if (m <= 5 && u.events.z == 1) {
+            p = (p-float3(0,0,9))*.49 + float3(-.22,.14,7.78);
+        } else if (m <= 5 && u.events.z == 2) {
+            p = (p-float3(-.9,.75,15.35))*.58 + float3(-2.88,5.48,30.0);
+        }
+    }
     out.p = p;
-    out.clip = float4(p.x/u.movement.y,(p.y-2.0)*2.0,p.z*1.001-.4,p.z);
+    out.clip = float4(float2(p.x,p.y-2.0)/field,p.z*1.001-.4,p.z);
     return out;
 }
 
-fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowUniforms &u [[buffer(1)]]) {
+fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowUniforms &u [[buffer(1)]],
+                                 texture2d<float> landscape [[texture(0)]]) {
     float day = u.atmosphere.x, cloud = u.atmosphere.y, wind = u.atmosphere.z;
     float4 solar = u.illumination;
     float t = u.movement.x, m = in.material, surprise = u.events.y;
@@ -99,9 +116,8 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
     horizon += dusk*float3(.47,.14,.035);
     float3 haze = mix(horizon, float3(.66,.73,.84)*(.1+.85*day), cloud);
     float3 c;
-    if (m < 0) {
-
-        float2 a = float2(p.x*u.movement.y,p.y);
+    if (m < 0 || m == 7) {
+        float2 a = m == 7 ? float2(p.x,2.0*(p.y-2.0))/p.z : float2(p.x*u.movement.y,p.y);
         float3 blue = mix(float3(.008,.012,.047),float3(.07,.34,.73),day);
         float streak = windowNoise(a*float2(3,7)+float2(t*.023,0))*.7 + windowNoise(a*float2(9,17)+float2(t*.04,0))*.3;
         float mass = smoothstep(.50-cloud*.43,.83-cloud*.43,streak);
@@ -109,6 +125,55 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
         float stars = step(.986,windowHash(floor(a*147.0)))*(1.0-smoothstep(.03,.19,length(fract(a*147.0)-.5)));
         c += stars * (1.0-day)*.72;
         c = mix(c,mix(blue,haze,.69+streak*.28),saturate(mass+cloud*.4));
+        if (m == 7) {
+            constexpr sampler atlas(filter::linear,address::clamp_to_edge);
+            float room = u.events.z;
+            float2 uv = float2(.5+2.0*a.x,.5-.5*a.y);
+            float water = 0;
+            float wave = 0;
+            if (room == 0 || room == 3) {
+                float shore = room == 0 ? .566 : .578;
+                float channel = room == 0 ? .52 + .24*smoothstep(.57,.81,uv.y) : .49;
+                float width = room == 0 ? .18+.27*(uv.y-.55) : .57-1.4*max(0.0,uv.y-.68);
+                water = smoothstep(shore,shore+.028,uv.y)*windowFalloff(width-.05,width,abs(uv.x-channel))*windowFalloff(.81,.90,uv.y);
+                if (water > 0) {
+                    float speed = t*(.43+.68*wind);
+                    wave = windowNoise(float2(uv.x*14+speed,uv.y*142-speed*2.1))-.5;
+                    uv.y += water*wave*(.004+.013*wind);
+                }
+            }
+            float2 tile = clamp(uv,float2(.009,.003),float2(.991,.997));
+            float3 paint = landscape.sample(atlas,float2((room+tile.x)*.25,tile.y)).rgb;
+            float value = dot(paint,float3(.26,.63,.11));
+            float skyLimit = room == 2 ? .31 : (room == 1 ? .41 : .205);
+            float sky = windowFalloff(skyLimit-.09,skyLimit+.04,uv.y)*smoothstep(.28,.52,paint.b)*smoothstep(-.06,.04,paint.b-paint.r);
+            float3 evening = float3(1.24,.71,.41);
+            float3 moon = float3(.048,.075,.16) + solar.w * float3(.063,.095,.19);
+            float3 sun = mix(evening,float3(1.03,1.01,.99),smoothstep(.0,.48,solar.y));
+            float3 light = mix(moon,mix(float3(.67,.76,.87),sun,solar.z),day);
+            float pool = .5+.5*sin(uv.x*6.0+solar.x*3.7+uv.y*3.0+t*(.037+.08*wind));
+            light *= 1.0+solar.z*(pool-.5)*.29;
+            float snow = u.atmosphere.w * (1.0-water) * smoothstep(.07,.39,value);
+            paint = mix(paint,float3(.77,.81,.89)*(.50+value*.75),.85*snow);
+            paint = mix(paint,float3(value),.31*cloud+.15*(1.0-day));
+            float3 ground = paint*light + float3(.012,.021,.052)*(1.0-day);
+            float veil = saturate((cloud*.15+.68*u.events.w)*smoothstep(4.0,42.0,p.z));
+            ground = mix(ground,haze,veil);
+            ground += water*(.12*wave*light+smoothstep(.29,.46,wave)*float3(.22,.16,.079)*solar.z);
+            float3 skyPaint = mix(paint*light,c,.13+.68*cloud+.62*(1.0-day)-.51*cloud*(1.0-day));
+            skyPaint += dusk*float3(.23,.075,.024);
+            c = mix(ground,skyPaint,sky);
+            if (day < .9 && room != 1) {
+                float2 house = room == 0 ? float2(.53,.444) : (room == 2 ? float2(.76,.373) : float2(.35,.399));
+                float2 b = (uv-house)*float2(1,2);
+                float zone = windowFalloff(.032,room == 0 ? .205 : .092,length(b));
+                float2 pane = b*float2(27,23);
+                float id = windowHash(floor(pane));
+                float2 cell = fract(pane)-.5;
+                float lamp = exp(-dot(cell,cell)*31.0)+.18*exp(-dot(cell,cell)*7.0);
+                c += float3(.98,.46,.11)*zone*lamp*step(.47,id)*windowFalloff(.07,.85,day);
+            }
+        }
         if (surprise >= 0 && u.events.z == 2) {
             float arc = length(float2(a.x+.18,a.y+.14));
             float band = 1.0-smoothstep(.004,.045,abs(arc-.72));
@@ -163,7 +228,7 @@ fragment float4 exteriorFragment(ExteriorPoint in [[stage_in]], constant WindowU
         float grain = windowNoise(float2(p.x*9.0,p.z*115.0));
         c *= .62+.60*grain+.23*smoothstep(1.68,1.79,p.z);
     }
-    float weight = m < 0 ? .42 : (m >= 10 ? .68 : 1.0);
+    float weight = m == 7 ? .14 : m < 0 ? .42 : (m >= 10 ? .68 : 1.0);
     float variation = (.31*(tooth-.5)+.61*bristle+.47*dab)*weight;
     c *= 1.0 + variation;
     c += max(0.0,variation)*day*float3(.091,.057,.024);

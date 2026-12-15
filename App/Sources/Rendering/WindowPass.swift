@@ -8,6 +8,7 @@ struct WindowUniforms {
     var illumination: SIMD4<Float>
     var movement: SIMD4<Float>
     var events: SIMD4<Float>
+    var painted: UInt32 = 0
 }
 
 @MainActor
@@ -18,6 +19,7 @@ final class WindowPass {
     private let depth: any MTLTexture
     private var mesh: (any MTLBuffer)?
     private var room = -1
+    private var painted = false
     private var worldCount = 0
     private var birdCount = 0
     private var lastTime = -1.0
@@ -48,11 +50,12 @@ final class WindowPass {
         self.depth = depth
     }
 
-    func encode(room id: Int, uniforms: WindowUniforms, elapsed: Double, timestamp: Int64,
+    func encode(room id: Int, atlas: any MTLTexture, uniforms: WindowUniforms, elapsed: Double, timestamp: Int64,
                 visit: WindowVisit, command: any MTLCommandBuffer) -> (any MTLTexture)? {
-        if room != id {
+        let available = atlas.width >= 512 && atlas.width == atlas.height * 2
+        if room != id || painted != available || mesh == nil {
             var points: [SIMD4<Float>] = [SIMD4<Float>(-1,-1,0,-1), .zero, SIMD4(3,-1,0,-1), .zero, SIMD4(-1,3,0,-1), .zero]
-            points += WindowWorld(room: id).vertices
+            points += WindowWorld(room: id, painted: available).vertices
             let sill = SIMD4<Float>(0.42,0.31,0.24,1)
             let a = SIMD4<Float>(-1,1.30,1.25,6), b = SIMD4<Float>(1,1.30,1.25,6)
             let c = SIMD4<Float>(1,1.30,1.79,6), d = SIMD4<Float>(-1,1.30,1.79,6)
@@ -65,6 +68,7 @@ final class WindowPass {
             }
             guard mesh != nil else { return nil }
             room = id
+            painted = available
             lastTime = -1
         }
         guard let mesh else { return nil }
@@ -79,6 +83,8 @@ final class WindowPass {
         pass.depthAttachment.storeAction = .dontCare
         guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return nil }
         var params = uniforms
+        params.painted = painted ? 1 : 0
+        encoder.setFragmentTexture(atlas, index: 0)
         encoder.setRenderPipelineState(pipeline)
         encoder.setDepthStencilState(depthState)
         encoder.setVertexBuffer(mesh, offset: 0, index: 0)

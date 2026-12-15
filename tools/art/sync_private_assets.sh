@@ -32,7 +32,7 @@ mkdir "$stage/Rooms" "$stage/Dog"
 rsync -a "$ROOMS/" "$stage/Rooms/"
 rsync -a "$SPRITES/" "$stage/Dog/"
 if [[ "${SKIP_ASTC:-0}" != 1 ]]; then
-  packdirs=("$stage/Dog")
+  packdirs=("$stage/Dog" "$stage/Rooms")
   for room in "$stage"/Rooms/*/; do
     for o in portrait landscape; do if [[ -d "$room$o" ]]; then packdirs+=("$room$o"); fi; done
   done

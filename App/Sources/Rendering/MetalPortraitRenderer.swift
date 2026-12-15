@@ -332,6 +332,7 @@ final class MetalPortraitRenderer {
     private var manualMove = false
     private var walkingPass: WalkingPass?
     private var windowPass: WindowPass?
+    private var windowLandscapes: (any MTLTexture)?
     private var inviteBird = false
     private var birdStart: Double?
     private var windowEpoch: Double?
@@ -582,6 +583,10 @@ final class MetalPortraitRenderer {
             }
 
             oilGroundTex = heroDogLoafTex != nil && roamingWalk1Tex != nil ? loadOilRGB("oil_ground") : nil
+            if oilGroundTex != nil && windowLandscapes == nil {
+                windowLandscapes = loadRoomImage("window_landscapes", from: "Rooms")
+                print("[LookingGlass] Painted window terrain loaded=\(windowLandscapes != nil)")
+            }
             ordinaryHallTex = style == .candlelitWinterHall && oilGroundTex != nil ? loadOilRGB("oil_hall") : nil
             lgSkyTex = loadOilRGB("lg_sky")
             lgKeyTex = loadOilRGB("lg_key")
@@ -1478,7 +1483,7 @@ final class MetalPortraitRenderer {
                     illumination: light.sky,
                     movement: SIMD4(reduced ? 0 : wrappedTime, halfWidth, millAngle, perch * halfWidth * 1.6),
                     events: SIMD4(visit.elapsed, visit.secret, Float(styleIndex), wKindInt == 4 ? uniforms.weatherIntensity : 0))
-                exterior = windowPass.encode(room: Int(styleIndex), uniforms: params, elapsed: elapsedSeconds,
+                exterior = windowPass.encode(room: Int(styleIndex), atlas: windowLandscapes ?? clearTex, uniforms: params, elapsed: elapsedSeconds,
                                              timestamp: snapshot.timestamp.unixSeconds, visit: visit, command: cmdBuf)
             }
             let finalPass = MTLRenderPassDescriptor()
