@@ -1467,7 +1467,9 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
         bool rear = ring.mapping.w < 0;
         float along = abs(ring.mapping.w) - .01;
         float2 origin = rear ? float2(.285,.591) : float2(.606,.698);
-        float2 fiber = float2(radius.x*1.17 - radius.z*.72, -radius.y*.78);
+        float2 fiber = float2(.72*radius.x-.85*radius.z,-.61*radius.y+.38*radius.x);
+        float stride = smoothstep(.30,.91,along);
+        fiber.x += stride*(rear ? -.029 : .018);
         float2 brush = origin + float2(.047*along,along*(rear ? .275 : .169)) + fiber;
         out.portrait = float3(brush,mix(.58, .93,paint-2.0));
     } else if (paint > 0.0) {
@@ -1485,7 +1487,16 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
         float back = mix(spine.x,spine.y,smoothstep(-.21,.13,localPoint.x));
         float2 coatUV = float2(.5+localPoint.x*.91-.23*localPoint.z,.618+back-localPoint.y);
         out.uv = mix(out.uv,coatUV,join);
-        if (upperLeg) out.portrait.z *= 1.0-join;
+        float flank = smoothstep(-.35,-.27,localPoint.x)*invSmoothstep(.13,.21,localPoint.x);
+        float2 spots = float2(.382+.88*localPoint.x-.24*localPoint.z,.628+.98*(back-localPoint.y));
+        spots.y += .09*smoothstep(.46,.57,spots.x);
+        float coverage = .86*flank*join;
+        float3 movingCoat = float3(spots,coverage);
+        if (upperLeg) {
+            out.portrait = mix(out.portrait,movingCoat,join);
+        } else {
+            out.portrait = mix(movingCoat,out.portrait,saturate(paint));
+        }
         radius = mix(radius,float3(localPoint.x*.067,localPoint.y-back,localPoint.z),join);
     }
     out.tip = ring.center.w == 5 ? ring.mapping.w : 0;
@@ -1513,8 +1524,9 @@ fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [
     float3 pale = coat.sample(s, ivory + fract(in.uv * 5.0) * 0.029).rgb;
     float3 color = mix(pale, fur.rgb, fur.a);
     if (in.material > 4.5) {
-        float3 dark = mix(float3(.039,.021,.063),color,.36);
-        color = mix(dark,mix(pale,color,.23),smoothstep(.54,.82,in.tip));
+        float3 dark = mix(float3(.039,.021,.063),color,.51);
+        float edge = dot(color,float3(.25,.64,.11))-.32;
+        color = mix(dark,mix(pale,color,.48),smoothstep(.42,.84,in.tip+.14*edge));
     } else if (in.material > 3.5) color = mix(pale, color, 0.23);
     else if (in.material > 2.5) color = float3(0.78, 0.63, 0.43);
     else if (in.material > 1.5) color = painted != 0 ? mix(float3(0.039, 0.021, 0.063), color, 0.36) : mix(float3(0.035, 0.032, 0.031), color, 0.22);

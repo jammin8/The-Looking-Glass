@@ -29,6 +29,7 @@ private struct CoatMesh {
     var coatBind = SIMD4<Float>.zero
     var prints = [CushionPrint](repeating: CushionPrint(), count: 4)
     private var plants = [GroundPlant](repeating: GroundPlant(), count: 4)
+    private var tail = TailSpine()
     private var previous: Section?
     var rounded = [Section]()
 
@@ -205,25 +206,26 @@ private struct CoatMesh {
             sections[i].mapping.z = -0.001 - frontal
             sections[i].mapping.w = 1 / skullScale
         }
-        let tailStart = sections.count
-        for i in 0...24 {
-            let t = Float(i) / 24
-            let a = -1.26 - (4.9 - pose.balance * 1.18) * t
-            let radius = 0.11 - 0.049 * t
-            let wag = 0.065 * sin(pose.phase - t * 1.3) * pose.drive
-            let curl = 0.24 + 0.76 * CanineMotion.ease((pose.rise - 0.35) / 0.58)
-            let tilt = pose.balance * (0.48 + 0.23 * t)
-            let dx = (cos(a) * radius - 0.034) * curl
-            let dy = (0.105 + sin(a) * radius) * curl
-            let tx = -0.269 + dx * cos(tilt) - dy * sin(tilt)
-            let ty = hip + 0.045 * curl + dx * sin(tilt) + dy * cos(tilt)
-            let p = Point(tx, ty - t * pose.pitch * 0.85, sway + t * wag)
-            let tip = CanineMotion.ease((t - 0.57) / 0.43)
-            let r: Float = i == 0 || i == 24 ? 0 : (0.036 + 0.006 * sin(t * .pi)) * sqrt(1 - tip)
-            slice(p, r, r, 0.211 + cos(a) * radius, 0.515 - sin(a) * radius, a + tilt - .pi / 2 - 0.115, 5)
-        }
-        for i in tailStart..<sections.count {
-            sections[i].mapping.w = Float((i-tailStart+1)/2) / 24
+        tail.advance(pose: pose, turn: walk.motion.pivot, seconds: walk.seconds)
+        let visibility = 1 - 0.76 * resting
+        let root = Point(-0.269, hip + 0.045 * visibility, sway)
+        for i in 0...TailSpine.count {
+            let t = Float(i) / Float(TailSpine.count)
+            let before = tail.points[max(0,i-1)]
+            let after = tail.points[min(TailSpine.count,i+1)]
+            let tangent = simd_normalize(after - before)
+            let up = simd_normalize(Point(-tangent.y,tangent.x,0))
+            let across = simd_cross(tangent, up)
+            let tip = CanineMotion.ease((t - 0.55) / 0.45)
+            let radius: Float = i == 0 || i == TailSpine.count ? 0 : (0.033 + 0.009 * sin(t * .pi)) * sqrt(1 - tip)
+            let point = root + tail.points[i] * visibility
+            let atlasAngle = -1.26 - 4.9 * t
+            let uv = SIMD2<Float>(0.211,0.515) + SIMD2(cos(atlasAngle),-sin(atlasAngle)) * (0.11 - 0.049 * t)
+            let mapping = SIMD4<Float>(cos(atlasAngle)*radius,-sin(atlasAngle)*radius,0,t)
+            let ring = Section(center: SIMD4(point,5), normal: SIMD4(up*radius,uv.x),
+                               lateral: SIMD4(across*radius,uv.y), mapping: mapping)
+            if let previous { sections.append(previous); sections.append(ring) }
+            previous = i == TailSpine.count ? nil : ring
         }
         for (index, id) in [LimbID.rearLeft, .frontLeft, .rearRight, .frontRight].enumerated() {
             leg(id, walk, sway, index)
