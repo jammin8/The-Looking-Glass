@@ -1490,7 +1490,10 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
         float flank = smoothstep(-.35,-.27,localPoint.x)*invSmoothstep(.13,.21,localPoint.x);
         float2 spots = float2(.382+.88*localPoint.x-.24*localPoint.z,.628+.98*(back-localPoint.y));
         spots.y += .09*smoothstep(.46,.57,spots.x);
-        float coverage = .86*flank*join;
+        float rump = invSmoothstep(-.32,-.20,localPoint.x);
+        float2 hindUV = float2(.272-.94*localPoint.z,.639+.89*(spine.x-localPoint.y));
+        spots = mix(spots,hindUV,rump);
+        float coverage = .86*max(flank,rump)*join;
         float3 movingCoat = float3(spots,coverage);
         if (upperLeg) {
             out.portrait = mix(out.portrait,movingCoat,join);

@@ -206,7 +206,7 @@ private struct CoatMesh {
             sections[i].mapping.z = -0.001 - frontal
             sections[i].mapping.w = 1 / skullScale
         }
-        tail.advance(pose: pose, turn: walk.motion.pivot, seconds: walk.seconds)
+        tail.advance(pose: pose, turn: walk.motion.pivot, seconds: walk.seconds, onBed: walk.onBed)
         let visibility = 1 - 0.76 * resting
         let root = Point(-0.269, hip + 0.045 * visibility, sway)
         for i in 0...TailSpine.count {
@@ -214,13 +214,13 @@ private struct CoatMesh {
             let before = tail.points[max(0,i-1)]
             let after = tail.points[min(TailSpine.count,i+1)]
             let tangent = simd_normalize(after - before)
-            let up = simd_normalize(Point(-tangent.y,tangent.x,0))
+            let up = simd_normalize(simd_cross(tail.planeNormal,tangent))
             let across = simd_cross(tangent, up)
             let tip = CanineMotion.ease((t - 0.55) / 0.45)
             let radius: Float = i == 0 || i == TailSpine.count ? 0 : (0.033 + 0.009 * sin(t * .pi)) * sqrt(1 - tip)
             let point = root + tail.points[i] * visibility
-            let atlasAngle = -1.26 - 4.9 * t
-            let uv = SIMD2<Float>(0.211,0.515) + SIMD2(cos(atlasAngle),-sin(atlasAngle)) * (0.11 - 0.049 * t)
+            let atlasAngle = -1.23 - 4.49 * t
+            let uv = SIMD2<Float>(0.218,0.478) + SIMD2(cos(atlasAngle),-sin(atlasAngle)) * (0.102 - 0.035 * t)
             let mapping = SIMD4<Float>(cos(atlasAngle)*radius,-sin(atlasAngle)*radius,0,t)
             let ring = Section(center: SIMD4(point,5), normal: SIMD4(up*radius,uv.x),
                                lateral: SIMD4(across*radius,uv.y), mapping: mapping)

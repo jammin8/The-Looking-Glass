@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Fold the tail beside the haunch at the rug and window seat, and wrap the portrait brushwork around the rump when viewed from behind.
 - Let Thunder’s tail flex through turns and jumps, with the tip following the base and settling after movement. Carry the painted flank spots into the walk and soften the transition to the pale tail tip.
 - Carry the body brushwork across the upper legs, soften the curled tail and skip extra geometry on tiny details. Keep cold breath off the glass while Thunder watches from the rug.
 - End the Cottage upright at its sloped lintel and taper the foreleg into the shoulder blade to soften the straight join during a stride.

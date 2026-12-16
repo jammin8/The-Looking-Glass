@@ -8,6 +8,7 @@ func tailTracksTheStrideWithoutStretchingAndSettles(_ fps: Int) {
     var tail = TailSpine()
     let dt = 1 / Float(fps)
     var travel: Float = 0
+    var settledTip = SIMD3<Float>.zero
     var lowest: Float = 0
     var error: Float = 0
     for frame in 0..<(fps * 6) {
@@ -16,7 +17,8 @@ func tailTracksTheStrideWithoutStretchingAndSettles(_ fps: Int) {
         dog.advance(meters: walking ? 0.68 * dt : 0, jumping: false, seconds: dt)
         let pose = CaninePose(motion: dog, flight: 0, compression: 0, seconds: Float(frame) * dt)
         tail.advance(pose: pose, turn: dog.pivot, seconds: dt)
-        travel = max(travel, abs(tail.points[TailSpine.count].z))
+        if walking { travel = max(travel, abs(tail.points[TailSpine.count].z)) }
+        if frame == fps * 5 { settledTip = tail.points[TailSpine.count] }
         for i in 1...TailSpine.count {
             let d = tail.points[i] - tail.points[i-1]
             let length = sqrt(d.x*d.x + d.y*d.y + d.z*d.z)
@@ -28,7 +30,7 @@ func tailTracksTheStrideWithoutStretchingAndSettles(_ fps: Int) {
     #expect(error < 0.000001)
     #expect(lowest >= 0)
     #expect(travel > 0.025 && travel < 0.23)
-    #expect(abs(tail.points[TailSpine.count].z) < 0.001)
+    #expect(tail.points[TailSpine.count] == settledTip)
 }
 
 @Test(arguments: [Float(-0.5),Float(0.5)])
@@ -56,4 +58,15 @@ func jumpOpensTheCurlAndReturnsWithoutSnapping(_ rise: Float) {
     #expect(excursion > 0.05)
     #expect(largestStep < 0.06)
     #expect(length(previous-first) < 0.001)
+}
+
+@Test(arguments: [true,false])
+func tailLiesBesideTheHaunchOnTheRug(_ sitting: Bool) {
+    var tail = TailSpine()
+    let pose = CaninePose(motion: CanineMotion(), flight: 0, compression: 0, seconds: 0, sitting: sitting)
+    tail.advance(pose: pose, turn: 0, seconds: 0)
+    let tip = tail.points[TailSpine.count]
+    #expect(tip.z > 0.18)
+    #expect(tip.y < -0.07)
+    #expect(tail.points.allSatisfy { $0.y <= 0 && $0.y + pose.hip + 0.045 >= 0.042 })
 }

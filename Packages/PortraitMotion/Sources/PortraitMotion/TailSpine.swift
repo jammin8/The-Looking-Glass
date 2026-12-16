@@ -4,15 +4,20 @@ public struct TailSpine: Sendable {
     public static let count = 24
     public static let length: Float = 0.398
     public private(set) var points = [SIMD3<Float>](repeating: .zero, count: count + 1)
+    public private(set) var planeNormal = SIMD3<Float>(0,0,1)
     private var bend = [SIMD2<Float>](repeating: .zero, count: count)
     private var velocity = [SIMD2<Float>](repeating: .zero, count: count)
 
     public init() {}
 
-    public mutating func advance(pose: CaninePose, turn: Float, seconds: Float) {
+    public mutating func advance(pose: CaninePose, turn: Float, seconds: Float, onBed: Bool = false) {
         let dt = min(0.1, max(0, seconds))
         let steering = max(-1, min(1, turn / max(0.001, 3.9 * dt)))
         let extensionAmount = min(1, max(0, pose.balance))
+        let fold = onBed ? Float(0) : 1 - CanineMotion.ease((pose.rise - 0.19) / 0.64)
+        let rotation = fold * Float.pi * 0.5
+        let vertical = SIMD3<Float>(0,cos(rotation),sin(rotation))
+        planeNormal = SIMD3(0,-vertical.z,vertical.y)
         for i in 0..<Self.count {
             let t = (Float(i) + 0.5) / Float(Self.count)
             let phase = pose.phase - 1.45 * t
@@ -26,10 +31,14 @@ public struct TailSpine: Sendable {
             let speed = velocity[i] + error * rate
             bend[i] = target + (error + speed * dt) * decay
             velocity[i] = (velocity[i] - speed * (rate * dt)) * decay
-            let angle = 3.035 - 3.55 * t - 1.49 * t * t + bend[i].x
-            let side = bend[i].y
+            let active = 3.035 - 3.55 * t - 1.49 * t * t + bend[i].x
+            let settled = 3.18 - 3.32 * t
+            let angle = active + (settled - active) * fold
+            let side = bend[i].y * (1 - fold) + fold * 0.68 * max(0, 1 - t * 1.45)
             let projected = cos(side) * (Self.length / Float(Self.count))
-            points[i+1] = points[i] + SIMD3(cos(angle) * projected, sin(angle) * projected, sin(side) * (Self.length / Float(Self.count)))
+            let forward = SIMD3<Float>(cos(angle) * projected,0,0)
+            let lateral = planeNormal * (sin(side) * (Self.length / Float(Self.count)))
+            points[i+1] = points[i] + forward + vertical * (sin(angle) * projected) + lateral
         }
     }
 }
