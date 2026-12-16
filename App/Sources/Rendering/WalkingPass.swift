@@ -79,35 +79,41 @@ private struct CoatMesh {
         let side = Point(-s, 0, c)
         let ring = Section(center: SIMD4(p, material), normal: SIMD4(axis * height, u),
                            lateral: SIMD4(side * width, v), mapping: SIMD4(-sin(angle) * height, -cos(angle) * height, 0, 0))
-        if let previous { sections.append(previous); sections.append(ring) }
-        previous = height == 0 ? nil : ring
+        if let previous {
+            sections.append(previous)
+            sections.append(ring)
+            self.previous = height == 0 ? nil : ring
+        } else {
+            previous = ring
+        }
     }
 
-    mutating func oval(_ p: Point, _ radius: Point, _ material: Float) {
+    mutating func oval(_ p: Point, _ radius: Point, _ material: Float, pitch: Float = 0) {
         for i in 0...6 {
             let a = Float(i) * .pi / 6
             let r = i == 0 || i == 6 ? 0 : sin(a)
-            slice(p - Point(radius.x * cos(a), 0, 0), r * radius.y, r * radius.z, 0, 0, 0, material)
+            let axis = Point(cos(pitch), sin(pitch), 0)
+            slice(p - axis * (radius.x * cos(a)), r * radius.y, r * radius.z, 0, 0, pitch, material)
         }
     }
 
     mutating func build(_ walk: WalkProjection, portraitHeight: Float, attention: Float, earMotion: Float) {
         sections.removeAll(keepingCapacity: true)
         let pose = walk.pose
-        let sway = sin(pose.phase) * pose.drive * 0.014
+        let sway = pose.pelvisShift
         let hip = pose.hip, chest = pose.shoulder
         let back = (hip + chest) * 0.5
         slice(Point(-0.328, hip, sway), 0, 0, 0.218, 0.627)
         slice(Point(-0.298, hip, sway), 0.077, 0.069, 0.243, 0.625)
         slice(Point(-0.233, hip, sway), 0.111, 0.101, 0.284, 0.623)
         slice(Point(-0.161, hip, sway), 0.103, 0.093, 0.34, 0.625)
-        slice(Point(-0.073, back + 0.012, 0), 0.091, 0.083, 0.427, 0.614)
-        slice(Point(0.03, back - 0.004, -sway), 0.119, 0.101, 0.53, 0.622)
-        slice(Point(0.121, chest, -sway), 0.128, 0.106, 0.621, 0.617)
-        slice(Point(0.18, chest + 0.015, -sway), 0.112, 0.091, 0.673, 0.6, 0.42)
-        slice(Point(0.215, chest + 0.057, -sway), 0.092, 0.078, 0.701, 0.551, 0.86)
-        slice(Point(0.255, pose.head - 0.022, -sway), 0.076, 0.068, 0.746, 0.514, 0.65)
-        slice(Point(0.306, pose.head, -sway), 0, 0, 0.796, 0.484)
+        slice(Point(-0.073, back + 0.012, (sway + pose.ribShift) * 0.5), 0.091, 0.083, 0.427, 0.614)
+        slice(Point(0.03, back - 0.004, pose.ribShift), 0.119, 0.101, 0.53, 0.622)
+        slice(Point(0.121, chest, pose.ribShift), 0.128, 0.106, 0.621, 0.617)
+        slice(Point(0.18, chest + 0.015, pose.ribShift), 0.112, 0.091, 0.673, 0.6, 0.42)
+        slice(Point(0.215, chest + 0.057, pose.ribShift), 0.092, 0.078, 0.701, 0.551, 0.86)
+        slice(Point(0.255, pose.head - 0.022, (pose.ribShift + pose.neckShift) * 0.5), 0.076, 0.068, 0.746, 0.514, 0.65)
+        slice(Point(0.306, pose.head, pose.neckShift), 0, 0, 0.796, 0.484)
         let resting = walk.onBed ? 1 - CanineMotion.ease((pose.rise - 0.33) / 0.53) : 0
         let folded = walk.onBed ? walk.motion.foldedWeight : 0
         if resting > 0 {
@@ -136,11 +142,11 @@ private struct CoatMesh {
         }
         let headStart = sections.count
         let gazeHold = walk.onBed ? 1 - CanineMotion.ease((pose.rise - 0.34) / 0.46) : 0
-        let yaw = (-walk.motion.look + sway * 1.8) * (1 - gazeHold) + gazeHold * 1.23
+        let yaw = (-walk.motion.look + pose.ribShift * 1.2) * (1 - gazeHold) + gazeHold * 1.23
         let azimuth = walk.viewYaw - yaw
         let frontal = CanineMotion.ease((cos(azimuth) + 0.32) / 1.17)
         let headLift = CanineMotion.ease((pose.rise - 0.14) / 0.24)
-        let base = Point(0.235 - 0.021 * resting, pose.head + resting * (0.104 + 0.024 * headLift), -sway)
+        let base = Point(0.235 - 0.021 * resting, pose.head + resting * (0.104 + 0.024 * headLift), pose.neckShift)
         func skull(_ x: Float, _ y: Float, _ z: Float = 0) -> Point {
             let snout = max(0, x - 0.112) * gazeHold
             let length = x - 0.33 * snout
@@ -239,7 +245,7 @@ private struct CoatMesh {
         let side = Float(limb.paw.x)
         let x: Float = hind ? -0.214 : 0.135
         let anchor = Point(x + (Float(limb.root.z) - 0.5 - x) * pose.drive,
-                           hind ? pose.hip : pose.shoulder, side + (hind ? sway : -sway))
+                           hind ? pose.hip : pose.shoulder, side + (hind ? sway : pose.ribShift))
         let step = (Float(limb.paw.z) - 0.5 - x) * pose.drive
         let unfold = walk.onBed ? pose.unfoldingPaw(hind: hind, near: side > 0)
             : SIMD2<Float>((1 - pose.rise) * (hind ? 0.068 : 0.155 - 0.133 * pose.sit), 0)
@@ -278,8 +284,9 @@ private struct CoatMesh {
             a + 0.5 * atan2(sin(b-a),cos(b-a))
         }
         let start = sections.count
-        let scapula = Point(-0.039, 0.096, -side * 0.68)
-        let shoulder = anchor + Point(0.009, 0.008, -side * 0.31)
+        let protraction = step * 0.16
+        let scapula = Point(-0.039 - protraction, 0.096 + flex * 0.014, -side * 0.68)
+        let shoulder = anchor + Point(0.009 + protraction * 0.38, 0.008 + flex * 0.011, -side * 0.31)
         slice(anchor + (hind ? Point(0,0.081,0) : scapula), 0, 0, u, 0.56)
         slice(hind ? anchor : shoulder, hind ? 0.071 : 0.069, hind ? 0.046 : 0.054, u, 0.62, between(-.pi/2,thigh))
         let upper = (anchor + knee) * 0.5
@@ -301,7 +308,7 @@ private struct CoatMesh {
         }
         slice(paw - Point(0.007, 0, 0), 0.017, 0.018, u, 0.715, ankle, 4)
         slice(paw, 0, 0, u, 0.715, ankle, 4)
-        oval(paw + Point(0.005, 0.002, 0), Point(0.037 + 0.008 * fold, 0.017 + 0.006 * fold, 0.026 + 0.006 * fold), 4)
+        oval(paw + Point(0.005, 0.002, 0), Point(0.037 + 0.008 * fold, 0.017 + 0.006 * fold, 0.026 + 0.006 * fold), 4, pitch: limb.toePitch * pose.drive * CanineMotion.ease(clearance / 0.019))
         for i in start..<sections.count {
             let ring = (i - start + 1) / 2
             let along = min(1, Float(ring) / 13)

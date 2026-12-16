@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Close the open ends on Thunder’s body and paws. Shift his weight over each supporting leg, let his shoulders glide, and curl his toes in swing while keeping planted paws flat.
+- Skip a redundant joint solve for each rendered leg. Save once when leaving the foreground and check weather refresh deadlines independently of disk saves.
 - Blend separate paint samples at the rump and shoulder so marks keep their shape, and wrap the tail brushwork around its curved surface.
 - Fold the tail beside the haunch at the rug and window seat, and wrap the portrait brushwork around the rump when viewed from behind.
 - Let Thunder’s tail flex through turns and jumps, with the tip following the base and settling after movement. Carry the painted flank spots into the walk and soften the transition to the pale tail tip.

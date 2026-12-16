@@ -237,6 +237,7 @@ final class PortraitSessionController {
     }
 
     func handleWillResignOrBackground() {
+        guard isActive else { return }
         isActive = false
         soak.finish()
         saveCheckpoint()
@@ -310,7 +311,7 @@ final class PortraitSessionController {
             let offset = Int64(TimeZone.current.secondsFromGMT(for: now))
             let date = CivilDate(timestamp: realWallClock(), utcOffsetSeconds: offset)
             deviceNightWindow = NightDimSchedule.defaultOvernight.isInNightWindow(minutesFromMidnight: date.secondsOfDay / 60)
-            weatherService.refreshTimeZoneOffset()
+            weatherService.refreshIfDue()
         }
         if uptime - lastTickUptime >= 0.5 {
             lastTickUptime = uptime
@@ -334,7 +335,6 @@ final class PortraitSessionController {
 
         if uptime - lastSaveUptime >= 120.0 {
             saveCheckpoint()
-            weatherService.refreshIfDue()
         }
 
         let thermal = currentThermalLevel()

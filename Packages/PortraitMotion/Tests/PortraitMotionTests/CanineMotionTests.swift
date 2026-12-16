@@ -199,3 +199,29 @@ func cameraRegistrationHoldsUntilUnfolding(rest: Float, fps: Int) {
         }
     }
 }
+
+@Test func weightFollowsSupportingFeet() {
+    for (cycle, side) in [(Float(0.29), Float(-1)), (0.79, 1)] {
+        var motion = CanineMotion()
+        motion.advance(meters: GroundStride.length * cycle, jumping: false, seconds: 0.3)
+        let rear = CaninePose(motion: motion, flight: 0, compression: 0, seconds: 0)
+        #expect(rear.pelvisShift * side > 0.012)
+        #expect(abs(rear.ribShift) < 0.003)
+        motion.advance(meters: GroundStride.length * 0.27, jumping: false, seconds: 0.3)
+        let front = CaninePose(motion: motion, flight: 0, compression: 0, seconds: 0)
+        #expect(front.ribShift * side > 0.009)
+        #expect(abs(front.neckShift) < abs(front.ribShift))
+        let flight = CaninePose(motion: motion, flight: 0.5, compression: 0, seconds: 0)
+        #expect(abs(flight.pelvisShift) + abs(flight.ribShift) < 0.00001)
+    }
+}
+
+@Test func toesRollOnlyDuringRecovery() {
+    for id in LimbID.allCases {
+        let steps = (0...200).map { WalkingLimb(id, distance: Double(GroundStride.length) * Double($0) / 200) }
+        #expect(steps.filter(\.planted).allSatisfy { $0.toePitch == 0 })
+        #expect(steps.contains { $0.toePitch < -0.2 })
+        #expect(steps.contains { $0.toePitch > 0.03 })
+        #expect(steps.allSatisfy { abs($0.toePitch) < 0.45 })
+    }
+}
