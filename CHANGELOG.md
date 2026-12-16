@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Carry the body brushwork across the upper legs, soften the curled tail and skip extra geometry on tiny details. Keep cold breath off the glass while Thunder watches from the rug.
 - End the Cottage upright at its sloped lintel and taper the foreleg into the shoulder blade to soften the straight join during a stride.
 - Set Thunder on the open rug facing the Hall window, keeping his articulated coat and raised chest through the sit. Reserve the shared rug space for one dog at a time.
 - Preserve painted window uprights, crossbars and arches in both orientations. Route Thunder along the open aisle beside the dining set and round his body, muzzle and limb contours.

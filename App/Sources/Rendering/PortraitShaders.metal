@@ -1421,6 +1421,7 @@ struct CanineVertex {
     float3 portrait;
     float bindWeight;
     float material [[flat]];
+    float tip;
 };
 
 vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id]],
@@ -1428,7 +1429,8 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
                                   constant float4x4 &transform [[buffer(1)]],
                                   constant float4 &frame [[buffer(2)]],
                                   constant float4 &face [[buffer(3)]],
-                                  constant float4 &bind [[buffer(4)]]) {
+                                  constant float4 &bind [[buffer(4)]],
+                                  constant float2 &spine [[buffer(5)]]) {
     CanineSection ring = rings[strip * 2 + (id & 1)];
     float a = float(id >> 1) * 0.2617993878;
     float3 radius = ring.axis.xyz * cos(a) + ring.lateral.xyz * sin(a);
@@ -1477,6 +1479,16 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
         torso.y = mix(torso.y,bib,smoothstep(.536,.616,torso.x));
         out.portrait = float3(torso,paint);
     }
+    bool upperLeg = paint >= 2.0;
+    float join = upperLeg ? invSmoothstep(.085,.285,abs(ring.mapping.w)) : 1.0-saturate(paint);
+    if ((upperLeg || (paint >= 0 && ring.center.w == 0)) && join > 0) {
+        float back = mix(spine.x,spine.y,smoothstep(-.21,.13,localPoint.x));
+        float2 coatUV = float2(.5+localPoint.x*.91-.23*localPoint.z,.618+back-localPoint.y);
+        out.uv = mix(out.uv,coatUV,join);
+        if (upperLeg) out.portrait.z *= 1.0-join;
+        radius = mix(radius,float3(localPoint.x*.067,localPoint.y-back,localPoint.z),join);
+    }
+    out.tip = ring.center.w == 5 ? ring.mapping.w : 0;
     out.bindWeight = bind.y;
     if (bind.y > 0) {
         float2 aligned = float2(.5,.9192) + local * float2(bind.x,-bind.x);
@@ -1500,7 +1512,10 @@ fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [
     float2 ivory = painted != 0 ? float2(0.32, 0.528) : float2(0.35, 0.645);
     float3 pale = coat.sample(s, ivory + fract(in.uv * 5.0) * 0.029).rgb;
     float3 color = mix(pale, fur.rgb, fur.a);
-    if (in.material > 3.5) color = mix(pale, color, 0.23);
+    if (in.material > 4.5) {
+        float3 dark = mix(float3(.039,.021,.063),color,.36);
+        color = mix(dark,mix(pale,color,.23),smoothstep(.54,.82,in.tip));
+    } else if (in.material > 3.5) color = mix(pale, color, 0.23);
     else if (in.material > 2.5) color = float3(0.78, 0.63, 0.43);
     else if (in.material > 1.5) color = painted != 0 ? mix(float3(0.039, 0.021, 0.063), color, 0.36) : mix(float3(0.035, 0.032, 0.031), color, 0.22);
     else if (in.material > 0.5) color = float3(0.008, 0.006, 0.005);

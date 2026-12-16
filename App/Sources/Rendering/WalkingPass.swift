@@ -37,6 +37,12 @@ private struct CoatMesh {
         rounded.reserveCapacity(sections.count * 2)
         for i in stride(from: 0, to: sections.count, by: 2) {
             let a = sections[i], b = sections[i+1]
+            let span = SIMD3<Float>(a.center.x-b.center.x,a.center.y-b.center.y,a.center.z-b.center.z)
+            if simd_length_squared(span) < 0.00032 || a.center.w == 1 || a.center.w == 3 {
+                rounded.append(a)
+                rounded.append(b)
+                continue
+            }
             let start = a.normal.x == 0 && a.normal.y == 0 && a.normal.z == 0
             let end = b.normal.x == 0 && b.normal.y == 0 && b.normal.z == 0
             let before = start || i == 0 ? a : sections[i-2]
@@ -199,8 +205,9 @@ private struct CoatMesh {
             sections[i].mapping.z = -0.001 - frontal
             sections[i].mapping.w = 1 / skullScale
         }
-        for i in 0...16 {
-            let t = Float(i) / 16
+        let tailStart = sections.count
+        for i in 0...24 {
+            let t = Float(i) / 24
             let a = -1.26 - (4.9 - pose.balance * 1.18) * t
             let radius = 0.11 - 0.049 * t
             let wag = 0.065 * sin(pose.phase - t * 1.3) * pose.drive
@@ -211,8 +218,12 @@ private struct CoatMesh {
             let tx = -0.269 + dx * cos(tilt) - dy * sin(tilt)
             let ty = hip + 0.045 * curl + dx * sin(tilt) + dy * cos(tilt)
             let p = Point(tx, ty - t * pose.pitch * 0.85, sway + t * wag)
-            let r: Float = i == 0 || i == 16 ? 0 : 0.039 * min(1, (1 - t) * 3.8)
-            slice(p, r, r, 0.211 + cos(a) * radius, 0.515 - sin(a) * radius, a + tilt - .pi / 2, t > 0.65 ? 4 : 2)
+            let tip = CanineMotion.ease((t - 0.57) / 0.43)
+            let r: Float = i == 0 || i == 24 ? 0 : (0.036 + 0.006 * sin(t * .pi)) * sqrt(1 - tip)
+            slice(p, r, r, 0.211 + cos(a) * radius, 0.515 - sin(a) * radius, a + tilt - .pi / 2 - 0.115, 5)
+        }
+        for i in tailStart..<sections.count {
+            sections[i].mapping.w = Float((i-tailStart+1)/2) / 24
         }
         for (index, id) in [LimbID.rearLeft, .frontLeft, .rearRight, .frontRight].enumerated() {
             leg(id, walk, sway, index)
@@ -374,6 +385,8 @@ final class WalkingPass {
         var framing = walk.framing
         encoder.setVertexBytes(&transform, length: MemoryLayout<simd_float4x4>.stride, index: 1)
         encoder.setVertexBytes(&framing, length: MemoryLayout<SIMD4<Float>>.stride, index: 2)
+        var spine = SIMD2<Float>(walk.pose.hip,walk.pose.shoulder)
+        encoder.setVertexBytes(&spine, length: MemoryLayout<SIMD2<Float>>.stride, index: 5)
         mesh.roundContours()
         mesh.rounded.withUnsafeBufferPointer { rings in
             guard let start = rings.baseAddress else { return }

@@ -1290,7 +1290,7 @@ final class MetalPortraitRenderer {
                 resolvedSeason: resolvedSeason,
                 isYuleTreeVisible: showYuleTree,
                 isPortrait: isPortrait,
-                roamingZone: guestWindowPhase != nil ? "window_seat" : (roamUniforms.padRoam0 > 0.9 ? telemetry.roamingZone : "moving"),
+                withinBreathReach: oilGroundTex == nil && (guestWindowPhase != nil || (roamUniforms.padRoam0 > 0.9 && telemetry.roamingZone == "window_seat")),
                 breathPhase: guestWindowPhase ?? dog.breathPhase,
                 hasYuleLightGroup: hasLightGroups && lgYuleTex != nil,
                 projectedBreathPaneUV: projectedBreathUV,
