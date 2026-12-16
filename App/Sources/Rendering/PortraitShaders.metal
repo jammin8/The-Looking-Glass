@@ -1422,6 +1422,7 @@ struct CanineVertex {
     float bindWeight;
     float material [[flat]];
     float tip;
+    float3 secondBrush;
 };
 
 vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id]],
@@ -1481,9 +1482,10 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
         torso.y = mix(torso.y,bib,smoothstep(.536,.616,torso.x));
         out.portrait = float3(torso,paint);
     }
+    out.secondBrush = float3(0);
     bool upperLeg = paint >= 2.0;
     float join = upperLeg ? invSmoothstep(.085,.285,abs(ring.mapping.w)) : 1.0-saturate(paint);
-    if ((upperLeg || (paint >= 0 && ring.center.w == 0)) && join > 0) {
+    if (upperLeg || (paint >= 0 && ring.center.w == 0)) {
         float back = mix(spine.x,spine.y,smoothstep(-.21,.13,localPoint.x));
         float2 coatUV = float2(.5+localPoint.x*.91-.23*localPoint.z,.618+back-localPoint.y);
         out.uv = mix(out.uv,coatUV,join);
@@ -1492,17 +1494,27 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
         spots.y += .09*smoothstep(.46,.57,spots.x);
         float rump = invSmoothstep(-.32,-.20,localPoint.x);
         float2 hindUV = float2(.272-.94*localPoint.z,.639+.89*(spine.x-localPoint.y));
-        spots = mix(spots,hindUV,rump);
+        float split = rump * (1.0-saturate(paint)) * (1.0-bind.y);
+        if (upperLeg) {
+            split = join * (1.0-bind.y);
+            out.secondBrush = float3(mix(spots,hindUV,rump),split);
+        } else {
+            out.secondBrush = float3(hindUV,split);
+        }
         float coverage = .86*max(flank,rump)*join;
         float3 movingCoat = float3(spots,coverage);
         if (upperLeg) {
-            out.portrait = mix(out.portrait,movingCoat,join);
+            out.portrait.z = mix(out.portrait.z,coverage,join);
         } else {
             out.portrait = mix(movingCoat,out.portrait,saturate(paint));
         }
         radius = mix(radius,float3(localPoint.x*.067,localPoint.y-back,localPoint.z),join);
     }
     out.tip = ring.center.w == 5 ? ring.mapping.w : 0;
+    if (ring.center.w == 5) {
+        float2 tangentUV = float2(-ring.mapping.y,ring.mapping.x);
+        out.uv += tangentUV * (.47*sin(a) + .15*sin(2.0*a));
+    }
     out.bindWeight = bind.y;
     if (bind.y > 0) {
         float2 aligned = float2(.5,.9192) + local * float2(bind.x,-bind.x);
@@ -1524,7 +1536,8 @@ fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [
     float2 mapped = painted != 0 ? in.uv * float2(1.017, 1.03) - float2(0.009, 0.052) : in.uv;
     float4 fur = coat.sample(s, mapped);
     float2 ivory = painted != 0 ? float2(0.32, 0.528) : float2(0.35, 0.645);
-    float3 pale = coat.sample(s, ivory + fract(in.uv * 5.0) * 0.029).rgb;
+    float2 grain = 1.0-abs(fract(in.uv * 2.5)*2.0-1.0);
+    float3 pale = coat.sample(s, ivory + grain * 0.029).rgb;
     float3 color = mix(pale, fur.rgb, fur.a);
     if (in.material > 4.5) {
         float3 dark = mix(float3(.039,.021,.063),color,.51);
@@ -1538,6 +1551,10 @@ fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [
     color *= 0.84 + 0.28 * n.y + 0.09 * n.x;
     if (painted == 2 && in.portrait.z > .001) {
         float4 detail = portrait.sample(s,in.portrait.xy);
+        if (in.secondBrush.z > .001) {
+            float4 other = portrait.sample(s,in.secondBrush.xy);
+            detail = mix(detail,other,in.secondBrush.z);
+        }
         if (detail.a < .43 * in.bindWeight) discard_fragment();
         if (closure > .001 && in.portrait.y < .5) {
             float2 eye = in.portrait.x < .73 ? float2(.669,.459) : float2(.793,.453);
