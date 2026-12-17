@@ -14,7 +14,7 @@ public struct TailSpine: Sendable {
         let dt = min(0.1, max(0, seconds))
         let steering = max(-1, min(1, turn / max(0.001, 3.9 * dt)))
         let extensionAmount = min(1, max(0, pose.balance))
-        let fold = onBed ? Float(0) : 1 - CanineMotion.ease((pose.rise - 0.19) / 0.64)
+        let fold = 1 - CanineMotion.ease((pose.rise - 0.19) / 0.64)
         let rotation = fold * Float.pi * 0.5
         let vertical = SIMD3<Float>(0,cos(rotation),sin(rotation))
         planeNormal = SIMD3(0,-vertical.z,vertical.y)
@@ -34,9 +34,11 @@ public struct TailSpine: Sendable {
             bend[i] = target + (error + speed * dt) * decay
             velocity[i] = (velocity[i] - speed * (rate * dt)) * decay
             let active = 3.035 - 3.55 * t - 1.49 * t * t + bend[i].x
-            let settled = 3.18 - 3.32 * t
+            let settled = 3.18 - (onBed ? 2.52 : 3.32) * t
             let angle = active + (settled - active) * fold
-            let side = bend[i].y * (1 - fold) + fold * 0.68 * max(0, 1 - t * 1.45)
+            let drop = 0.68 * max(0, 1 - t * 1.45)
+            let tap = pose.tailLift * (0.08 + 0.27 * t)
+            let side = bend[i].y * (1 - fold) + fold * (drop - tap)
             let projected = cos(side) * (Self.length / Float(Self.count))
             let forward = SIMD3<Float>(cos(angle) * projected,0,0)
             let lateral = planeNormal * (sin(side) * (Self.length / Float(Self.count)))

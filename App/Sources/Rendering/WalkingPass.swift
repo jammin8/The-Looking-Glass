@@ -312,7 +312,12 @@ private struct CoatMesh {
         let articulated = bend + ((anchor + wrist) * 0.5 - bend) * extensionWeight
         let tucked = Point(hind ? -0.192 + 0.032 * support : 0.072,0.049 + 0.009 * support,side * (1.37 + 0.13 * support))
         let kneeFold = hind && skin != nil ? fold * fold : fold
-        let knee = articulated + (tucked - articulated) * kneeFold
+        var knee = articulated + (tucked - articulated) * kneeFold
+        if hind && brace {
+            let clearance = CanineMotion.ease((pose.rise - 0.29) / 0.15) * fold
+            knee.y += 0.027 * clearance
+            knee.z -= side * 0.30 * clearance
+        }
         let toePitch = limb.toePitch * pose.footDrive * CanineMotion.ease(clearance / 0.019)
         if let skin {
             skin.leg(index, anchor: anchor, knee: knee, wrist: wrist, paw: paw, pitch: toePitch + limb.pushOff * pose.footDrive)

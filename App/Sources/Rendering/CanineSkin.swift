@@ -121,12 +121,11 @@ final class CanineSkin {
             transforms[i+2] = transforms[8]
         }
         let root = pelvis + V(-0.032,0.02 - folded * 0.049,0)
-        let scale = 0.83 - 0.56 * folded + 0.10 * p.sit
-        let flick = simd_quatf(angle: -0.38 * p.tailLift, axis: V(0,0,1))
+        let scale = 0.83 - 0.11 * folded + 0.10 * p.sit
         for i in 0..<4 {
-            let a = root + flick.act(tail.points[6*i]) * scale
-            let b = root + flick.act(tail.points[6*i+6]) * scale
-            span(26+i,a,b,0.97 - folded * 0.31)
+            let a = root + tail.points[6*i] * scale
+            let b = root + tail.points[6*i+6] * scale
+            span(26+i,a,b,0.97 - folded * 0.09)
         }
     }
 

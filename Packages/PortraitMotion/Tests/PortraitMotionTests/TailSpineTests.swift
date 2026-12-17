@@ -70,3 +70,24 @@ func tailLiesBesideTheHaunchOnTheRug(_ sitting: Bool) {
     #expect(tip.y < -0.07)
     #expect(tail.points.allSatisfy { $0.y <= 0 && $0.y + pose.hip + 0.045 >= 0.042 })
 }
+
+@Test(arguments: [true,false])
+func restingTailTapLiftsTheTipWithoutStretching(onBed: Bool) {
+    var tail = TailSpine()
+    var start = SIMD3<Float>.zero
+    for amount in [Float(0), 0.5, 1, 0.5, 0] {
+        let pose = CaninePose(motion: CanineMotion(), flight: 0, compression: 0, seconds: 0, thump: amount)
+        tail.advance(pose: pose, turn: 0, seconds: 1 / 30, onBed: onBed)
+        let tip = tail.points[TailSpine.count]
+        if start == .zero { start = tip }
+        if amount == 0 { #expect(tip == start) }
+        if amount == 1 { #expect(tip.y - start.y > 0.065) }
+        #expect(tip.z > 0.18)
+        for i in 1...TailSpine.count {
+            let d = tail.points[i] - tail.points[i-1]
+            let length = sqrt(d.x*d.x + d.y*d.y + d.z*d.z)
+            #expect(abs(length - TailSpine.length / Float(TailSpine.count)) < 0.000001)
+            if onBed { #expect(0.106 + 0.72 * tail.points[i].y > 0.035) }
+        }
+    }
+}
