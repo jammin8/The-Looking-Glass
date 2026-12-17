@@ -72,19 +72,20 @@ final class CanineSkin {
     func pose(_ walk: WalkProjection, tail: TailSpine, attention: Float, ear: Float) {
         let p = walk.pose
         let folded = walk.onBed ? 1 - CanineMotion.ease((p.rise - 0.33) / 0.53) : 0
-        reclining = (1 - p.sit) * (1 - CanineMotion.ease((p.rise - 0.27) / 0.53))
-        let pelvis = V(-0.214 + 0.045 * reclining,p.hip + 0.027 - reclining * 0.009,p.pelvisShift)
-        let chest = V(0.087,p.shoulder + 0.034 - reclining * 0.008,p.ribShift)
+        reclining = (1 - CanineMotion.ease((p.shoulder - 0.155) / 0.145)) * (1 - CanineMotion.ease((p.rise - 0.27) / 0.53))
+        let seated = CanineMotion.ease((p.shoulder - p.hip - 0.055) / 0.155) * (1 - CanineMotion.ease((p.rise - 0.5) / 0.46))
+        let pelvis = V(-0.214 + 0.045 * reclining + 0.075 * seated,p.hip + 0.027 + reclining * 0.002,p.pelvisShift)
+        let chest = V(0.087,p.shoulder + 0.034 + reclining * 0.001,p.ribShift)
         let waist = (pelvis + chest) * 0.5 + V(0, p.stride.lumbar - (p.stride.pelvis+p.stride.chest)*0.42, p.stride.spinalBend)
-        let back = pelvis + (waist - pelvis) * 0.66 + V(0,0.012 + p.sit * 0.032,0)
-        let ribs = chest + (waist - chest) * 0.66 + V(0,0.004 + p.sit * 0.037,0)
+        let back = pelvis + (waist - pelvis) * 0.66 + V(0,0.012 + seated * 0.032,0)
+        let ribs = chest + (waist - chest) * 0.66 + V(0,0.004 + seated * 0.037,0)
         let neck = chest + V(0.082,0.032 + 0.034 * folded,0)
         let skull = V(0.260 + p.stride.extensionForward - 0.039 * folded,
                       p.head + 0.036 + folded * (0.065 + attention * 0.016),p.neckShift)
         let throat = (neck + skull) * 0.5 + V(0.009,0,0)
-        span(1,pelvis,back,0.99 + 0.29 * reclining)
-        span(2,back,ribs,0.95 + 0.33 * reclining)
-        span(3,ribs,chest,0.98 + 0.23 * reclining)
+        span(1,pelvis,back,0.99 + 0.21 * reclining + 0.14 * seated)
+        span(2,back,ribs,0.95 + 0.21 * reclining)
+        span(3,ribs,chest,0.98 + 0.16 * reclining)
         span(4,chest,neck,0.98)
         place(5,chest + V(0.052,-0.027,0),simd_quatf(angle: 0, axis: V(0,1,0)),0.94 + reclining * 0.18)
         span(6,neck,throat,0.96)

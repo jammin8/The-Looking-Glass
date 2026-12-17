@@ -259,7 +259,9 @@ private struct CoatMesh {
         let x: Float = hind ? -0.214 : 0.135
         let socket = pose.stride.socket(id)
         let glide = (Float(limb.root.z) - 0.5 - x) * pose.drive
-        let shoulderFit: Float = skin == nil ? 0 : (hind ? 0.008 : 0.034) * pose.rise
+        let haunch = CanineMotion.ease((pose.shoulder - pose.hip - 0.055) / 0.155)
+        let seat = haunch * (1 - CanineMotion.ease((pose.rise - 0.5) / 0.46))
+        let shoulderFit: Float = skin == nil ? 0 : (hind ? 0.008 * pose.rise + 0.057 * seat : 0.034 * pose.rise)
         let anchor = Point(x + glide + socket.x + shoulderFit, (hind ? pose.hip : pose.shoulder) + socket.y,
                            side + (hind ? sway : pose.ribShift))
         let step = (Float(limb.paw.z) - 0.5 - x) * pose.drive
@@ -270,7 +272,10 @@ private struct CoatMesh {
         let swing = Float(limb.swing)
         let recovery = sin(.pi * swing)
         let outside = (side > 0 ? Float(0.012) : -0.012) * recovery * recovery * pose.stride.weight
-        let local = SIMD2(x + step + unfold.x - lead + (hind ? pose.rearReach : pose.reach), side + outside)
+        let support = skin == nil ? Float(0) : (1 - seat) * (1 - CanineMotion.ease((pose.rise - (hind ? 0.39 : 0.22)) / 0.30))
+        let padReach: Float = hind ? 0.063 : (walk.onBed ? 0.069 : 0)
+        let extensionX = x + step + unfold.x - lead + (hind ? pose.rearReach : pose.reach)
+        let local = SIMD2(extensionX + support * padReach, side * (1 + support * 0.46) + outside)
         let toe = plants[index].position(local: local, origin: walk.origin, heading: walk.motion.heading ?? 0,
                                          contact: limb.planted, swing: Float(limb.swing), weight: pose.drive)
         let clearance = max(0, lift + unfold.y)
@@ -279,22 +284,22 @@ private struct CoatMesh {
         let weight = walk.load * (1 - walk.motion.foldedWeight * 0.62)
         prints[index].advance(at: uv, clearance: clearance, load: weight, seconds: walk.seconds)
         let sink = prints[index].pressure * 0.016 * (1 - CanineMotion.ease(clearance / 0.018)) * min(1,walk.load)
-        let paw = Point(toe.x, 0.015 + clearance - sink, toe.y)
+        let paw = Point(toe.x, 0.015 + clearance - sink + support * 0.006, toe.y)
         let flex = Float(limb.roll) * pose.drive
         let offset: Float = hind ? (skin == nil ? -0.048 : -0.024) : -0.025
         let trailing = CanineMotion.ease(-pose.rearReach / 0.14)
         let sweep = hind ? 0.063 * trailing : flex * 0.065
         let wristHeight: Float = hind ? (skin == nil ? 0.072 : 0.081) - 0.014 * trailing : 0.047
-        let restWeight: Float = walk.onBed ? 1 : (skin == nil ? 0 : 1 - pose.sit)
+        let restWeight: Float = walk.onBed ? 1 : (skin == nil ? 0 : 1 - seat)
         let fold = restWeight * (1 - CanineMotion.ease((pose.rise - (hind ? 0.39 : 0.22)) / 0.30))
-        let wrist = paw + Point(offset - step * 0.14 + sweep - 0.034 * fold, wristHeight * (1 - 0.72 * fold) + flex * 0.026, 0)
+        let wrist = paw + Point(offset - step * 0.14 + sweep - 0.034 * fold, wristHeight * (1 - 0.72 * fold - 0.12 * support) + flex * 0.026, 0)
         func v(_ p: Point) -> Vec3 { Vec3(Double(p.z), Double(p.y), Double(p.x)) }
         let k = TwoBoneIKSolver.solve(hip: v(anchor), targetPaw: v(wrist), upperLen: hind ? 0.152 : 0.163,
                                       lowerLen: hind ? 0.139 : 0.150, bendForward: hind).kneePosition
         let bend = Point(Float(k.z), max(0.036, Float(k.y)), Float(k.x))
         let extensionWeight = hind ? 0.13 + trailing * 0.11 : CanineMotion.ease(pose.reach / 0.145) * 0.32
         let articulated = bend + ((anchor + wrist) * 0.5 - bend) * extensionWeight
-        let tucked = Point(hind ? -0.192 : 0.072,0.049,side * 1.37)
+        let tucked = Point(hind ? -0.192 + 0.032 * support : 0.072,0.049 + 0.009 * support,side * (1.37 + 0.13 * support))
         let knee = articulated + (tucked - articulated) * fold
         let toePitch = limb.toePitch * pose.drive * CanineMotion.ease(clearance / 0.019)
         if let skin {

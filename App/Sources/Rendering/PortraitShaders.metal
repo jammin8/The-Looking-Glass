@@ -1606,7 +1606,7 @@ vertex SkinVarying skinVertex(uint id [[vertex_id]], device const SkinPoint *poi
     float body = invSmoothstep(.49,.575,p.y);
     float underside = invSmoothstep(.34,.45,p.y)*smoothstep(.14,.26,p.y);
     float tuck = expression.y*body;
-    posed.y -= tuck*(.013+.035*underside);
+    posed.y -= tuck*(.002+.024*underside);
     posed.z *= 1.0+tuck*.105;
     posed.y = max(-.002,posed.y);
     float4 clip = transform * posed;
@@ -1634,14 +1634,15 @@ fragment float4 skinPigment(SkinVarying in [[stage_in]], constant float &blink [
     float light = .79+.21*n.y+.085*n.x+.085*wash+.115*stroke;
     if (in.material == 1) {
         float2 eye = float2((side-.045)*.72,p.y-.639);
-        float iris = smoothstep(.002,.0049,length(eye));
-        float3 amber = mix(float3(.006,.004,.004),float3(.37,.143,.033),iris);
-        float glint = furSpot(eye-float2(.0017,.0021),.0024);
-        return float4(amber*(1.0-.9*blink)+glint*(1.0-blink)*.89,1);
+        float iris = smoothstep(.0033,.0052,length(eye))*invSmoothstep(.006,.009,length(eye));
+        iris *= invSmoothstep(-.003,.005,eye.y);
+        float3 amber = mix(float3(.006,.004,.004),float3(.179,.063,.016),iris);
+        float glint = furSpot(eye-float2(.0019,.0021),.0015);
+        return float4(amber*(1.0-.9*blink)+glint*(1.0-blink)*.57,1);
     }
     if (in.material > 1.5) {
         float shine = in.material == 2 ? .048*pow(saturate(n.y*.84+n.x*.53),6.0) : 0.0;
-        return float4((in.material == 3 ? float3(.048,.027,.036) : float3(.012,.009,.014))*light+shine,1);
+        return float4((in.material == 3 ? float3(.066,.044,.046) : float3(.012,.009,.014))*light+shine,1);
     }
     float saddle = .098-abs(p.x-.081+(p.y-.41)*.21)+edge;
     float ink = smoothstep(-.008,.008,saddle)*smoothstep(.303,.352,p.y+edge);
@@ -1665,12 +1666,15 @@ fragment float4 skinPigment(SkinVarying in [[stage_in]], constant float &blink [
     ink = max(ink,ticking*.91);
     float3 ivory = float3(.86,.794,.684);
     float3 charcoal = float3(.032,.029,.044)+float3(.024,.026,.04)*saturate(n.y);
-    float2 swatch = .5-.5*cos(brush*float2(15.3,18.4)+float2(1.4,.85));
-    float2 paleUV = float2(.19,.53)+swatch*float2(.19,.21);
-    float2 darkUV = float2(.43,.53)+swatch*float2(.103,.217);
+    float2 swatch = float2(p.x+.31*p.y-.58*p.z, p.y-.32*p.x+.36*p.z);
+    swatch += float2(edge*.52, .006*stroke);
+    float2 paleUV = float2(.286,.75) + swatch*float2(.239,-.298);
+    float2 darkUV = float2(.465,.79) + swatch*float2(.19,-.385);
+    paleUV = clamp(paleUV,float2(.157,.515),float2(.39,.806));
+    darkUV = clamp(darkUV,float2(.431,.511),float2(.537,.782));
     float3 whitePaint = portrait.sample(paint,paleUV).rgb;
     float3 blackPaint = portrait.sample(paint,darkUV).rgb;
-    float3 pigment = mix(mix(ivory,whitePaint,.78),mix(charcoal,blackPaint,.82),ink);
+    float3 pigment = mix(mix(ivory,whitePaint,.66),mix(charcoal,blackPaint,.64),ink);
     float2 cheekUV = float2(.731-1.38*p.z,.458-1.50*(p.y-.64)+.71*max(0.0,p.x-.42));
     float cheek = smoothstep(.32,.40,p.x)*smoothstep(.51,.557,p.y);
     float2 orbit = (cheekUV-float2(p.z>0 ? .669 : .793,.457))/float2(.034,.024);

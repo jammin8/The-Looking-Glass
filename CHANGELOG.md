@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Preserve individual paw silhouettes on the cushion and bring the pelvis forward when sitting. Replace mirrored coat samples with directional brushwork and soften the eyes.
 - Shorten the ear tips, broaden the forelegs and lower the belly into support at rest. Restore painted mottling and facial brushwork to the skinned model after the first device comparison.
 - Replace the segmented painted dog with a connected skin driven by 40 bones. Keep the markings attached to the skin, model the eyes, nose and lip line, and raise the dog render target from 640 to 896 pixels per side.
 - Drive Thunder’s back, head and four limb sockets from a recorded canine walk. Round the chest and waist, give swinging paws lateral clearance and let the tail open into a loose hook after he stands.
