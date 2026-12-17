@@ -1583,7 +1583,8 @@ struct SkinVarying {
 
 vertex SkinVarying skinVertex(uint id [[vertex_id]], device const SkinPoint *points [[buffer(0)]],
         constant float4x4 &transform [[buffer(1)]], constant float4 &frame [[buffer(2)]],
-        constant float4x4 *bones [[buffer(3)]], constant float &blink [[buffer(4)]]) {
+        constant float4x4 *bones [[buffer(3)]], constant float2 &expression [[buffer(4)]]) {
+    float blink = expression.x;
     SkinPoint point = points[id];
     float3 p = float3(float2(point.xy),float(point.zMaterial.x)) / 32768.0;
     float material = float(point.zMaterial.y);
@@ -1594,12 +1595,21 @@ vertex SkinVarying skinVertex(uint id [[vertex_id]], device const SkinPoint *poi
     out.rest = p;
     out.material = material;
     if (material == 1 || (material == 3 && p.y > .61)) {
-        p.y = mix(p.y,.6385,blink*.97);
+        p.y = mix(.639+(p.y-.639)*1.31,.6385,blink*.97);
+        p.z *= 1.028;
+        p.x += .0014;
         p.x -= blink*.0025;
     }
     float3 n = float3(point.normal.xyz) / 127.0;
     out.normal = (skin * float4(n,0)).xyz;
-    float4 clip = transform * (skin * float4(p,1));
+    float4 posed = skin * float4(p,1);
+    float body = invSmoothstep(.49,.575,p.y);
+    float underside = invSmoothstep(.34,.45,p.y)*smoothstep(.14,.26,p.y);
+    float tuck = expression.y*body;
+    posed.y -= tuck*(.013+.035*underside);
+    posed.z *= 1.0+tuck*.105;
+    posed.y = max(-.002,posed.y);
+    float4 clip = transform * posed;
     float2 local = (clip.xy / clip.w * .5 + .5 - frame.xy) / frame.zw;
     bool ortho = transform[0].w == 0 && transform[1].w == 0 && transform[2].w == 0;
     float depth = ortho ? clip.z : (clip.w - transform[3].w) * .44 + .5 * clip.w;
@@ -1611,7 +1621,9 @@ inline float furSpot(float2 local, float radius) {
     return 1.0-smoothstep(radius*.72,radius*1.19,length(local));
 }
 
-fragment float4 skinPigment(SkinVarying in [[stage_in]], constant float &blink [[buffer(1)]]) {
+fragment float4 skinPigment(SkinVarying in [[stage_in]], constant float &blink [[buffer(1)]],
+                            texture2d<float> portrait [[texture(1)]]) {
+    constexpr sampler paint(filter::linear, address::clamp_to_edge);
     float3 p = in.rest;
     float3 n = in.normal * rsqrt(max(.000001,dot(in.normal,in.normal)));
     float side = abs(p.z);
@@ -1623,13 +1635,13 @@ fragment float4 skinPigment(SkinVarying in [[stage_in]], constant float &blink [
     if (in.material == 1) {
         float2 eye = float2((side-.045)*.72,p.y-.639);
         float iris = smoothstep(.002,.0049,length(eye));
-        float3 amber = mix(float3(.006,.004,.004),float3(.23,.099,.031),iris);
-        float glint = furSpot(eye-float2(.0017,.0021),.0019);
+        float3 amber = mix(float3(.006,.004,.004),float3(.37,.143,.033),iris);
+        float glint = furSpot(eye-float2(.0017,.0021),.0024);
         return float4(amber*(1.0-.9*blink)+glint*(1.0-blink)*.89,1);
     }
     if (in.material > 1.5) {
         float shine = in.material == 2 ? .048*pow(saturate(n.y*.84+n.x*.53),6.0) : 0.0;
-        return float4(float3(.012,.009,.014)*light+shine,1);
+        return float4((in.material == 3 ? float3(.048,.027,.036) : float3(.012,.009,.014))*light+shine,1);
     }
     float saddle = .098-abs(p.x-.081+(p.y-.41)*.21)+edge;
     float ink = smoothstep(-.008,.008,saddle)*smoothstep(.303,.352,p.y+edge);
@@ -1638,7 +1650,7 @@ fragment float4 skinPigment(SkinVarying in [[stage_in]], constant float &blink [
     ink = max(ink,patch*smoothstep(-.02,.055,p.z));
     float rump = smoothstep(.199,.24,-p.x+edge)*smoothstep(.32,.39,p.y+edge);
     ink = max(ink,rump);
-    if (p.x < -.31) ink = 1.0-smoothstep(.523,.552,p.y+edge);
+    if (p.x < -.31) ink = 1.0-smoothstep(.496,.542,p.y+edge);
     float hood = smoothstep(.529,.552,p.y+edge+(p.x-.31)*.25);
     float front = smoothstep(.325,.391,p.x);
     float blaze = .020+.014*smoothstep(.642,.691,p.y)+.040*(1.0-smoothstep(.592,.633,p.y));
@@ -1653,7 +1665,22 @@ fragment float4 skinPigment(SkinVarying in [[stage_in]], constant float &blink [
     ink = max(ink,ticking*.91);
     float3 ivory = float3(.86,.794,.684);
     float3 charcoal = float3(.032,.029,.044)+float3(.024,.026,.04)*saturate(n.y);
-    float3 pigment = mix(ivory,charcoal,ink);
+    float2 swatch = .5-.5*cos(brush*float2(15.3,18.4)+float2(1.4,.85));
+    float2 paleUV = float2(.19,.53)+swatch*float2(.19,.21);
+    float2 darkUV = float2(.43,.53)+swatch*float2(.103,.217);
+    float3 whitePaint = portrait.sample(paint,paleUV).rgb;
+    float3 blackPaint = portrait.sample(paint,darkUV).rgb;
+    float3 pigment = mix(mix(ivory,whitePaint,.78),mix(charcoal,blackPaint,.82),ink);
+    float2 cheekUV = float2(.731-1.38*p.z,.458-1.50*(p.y-.64)+.71*max(0.0,p.x-.42));
+    float cheek = smoothstep(.32,.40,p.x)*smoothstep(.51,.557,p.y);
+    float2 orbit = (cheekUV-float2(p.z>0 ? .669 : .793,.457))/float2(.034,.024);
+    cheek *= smoothstep(.95,1.5,length(orbit));
+    cheek *= invSmoothstep(.453,.48,p.x);
+    float4 facePaint = portrait.sample(paint,cheekUV);
+    pigment = mix(pigment,facePaint.rgb,cheek*facePaint.a*.81);
+    float2 earUV = float2(.722-1.55*p.z,.412-1.28*(p.y-.67));
+    float4 earPaint = portrait.sample(paint,earUV);
+    pigment = mix(pigment,earPaint.rgb,earPaint.a*smoothstep(.663,.714,p.y)*.87);
     float rim = smoothstep(.66,.75,p.y) * smoothstep(.3,.33,p.x);
     pigment += float3(.051,.018,.015)*rim;
     return float4(pigment*light,1);

@@ -259,7 +259,8 @@ private struct CoatMesh {
         let x: Float = hind ? -0.214 : 0.135
         let socket = pose.stride.socket(id)
         let glide = (Float(limb.root.z) - 0.5 - x) * pose.drive
-        let anchor = Point(x + glide + socket.x, (hind ? pose.hip : pose.shoulder) + socket.y,
+        let shoulderFit: Float = skin == nil ? 0 : (hind ? 0.008 : 0.034) * pose.rise
+        let anchor = Point(x + glide + socket.x + shoulderFit, (hind ? pose.hip : pose.shoulder) + socket.y,
                            side + (hind ? sway : pose.ribShift))
         let step = (Float(limb.paw.z) - 0.5 - x) * pose.drive
         let unfold = walk.onBed ? pose.unfoldingPaw(hind: hind, near: side > 0)
@@ -280,11 +281,12 @@ private struct CoatMesh {
         let sink = prints[index].pressure * 0.016 * (1 - CanineMotion.ease(clearance / 0.018)) * min(1,walk.load)
         let paw = Point(toe.x, 0.015 + clearance - sink, toe.y)
         let flex = Float(limb.roll) * pose.drive
-        let offset: Float = hind ? -0.048 : -0.025
+        let offset: Float = hind ? (skin == nil ? -0.048 : -0.024) : -0.025
         let trailing = CanineMotion.ease(-pose.rearReach / 0.14)
         let sweep = hind ? 0.063 * trailing : flex * 0.065
-        let wristHeight: Float = hind ? 0.072 - 0.014 * trailing : 0.047
-        let fold = walk.onBed ? 1 - CanineMotion.ease((pose.rise - (hind ? 0.39 : 0.22)) / 0.30) : 0
+        let wristHeight: Float = hind ? (skin == nil ? 0.072 : 0.081) - 0.014 * trailing : 0.047
+        let restWeight: Float = walk.onBed ? 1 : (skin == nil ? 0 : 1 - pose.sit)
+        let fold = restWeight * (1 - CanineMotion.ease((pose.rise - (hind ? 0.39 : 0.22)) / 0.30))
         let wrist = paw + Point(offset - step * 0.14 + sweep - 0.034 * fold, wristHeight * (1 - 0.72 * fold) + flex * 0.026, 0)
         func v(_ p: Point) -> Vec3 { Vec3(Double(p.z), Double(p.y), Double(p.x)) }
         let k = TwoBoneIKSolver.solve(hip: v(anchor), targetPaw: v(wrist), upperLen: hind ? 0.152 : 0.163,

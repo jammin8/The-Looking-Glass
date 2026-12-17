@@ -11,6 +11,7 @@ final class CanineSkin {
     private let pipeline: any MTLRenderPipelineState
     private let origins: [V]
     private let ends: [V]
+    private var reclining: Float = 0
     private var transforms = Array(repeating: matrix_identity_float4x4, count: 40)
 
     init?(device: any MTLDevice, library: any MTLLibrary) {
@@ -71,43 +72,45 @@ final class CanineSkin {
     func pose(_ walk: WalkProjection, tail: TailSpine, attention: Float, ear: Float) {
         let p = walk.pose
         let folded = walk.onBed ? 1 - CanineMotion.ease((p.rise - 0.33) / 0.53) : 0
-        let pelvis = V(-0.214,p.hip + 0.027 + folded * 0.013,p.pelvisShift)
-        let chest = V(0.087,p.shoulder + 0.034 + folded * 0.02,p.ribShift)
+        reclining = (1 - p.sit) * (1 - CanineMotion.ease((p.rise - 0.27) / 0.53))
+        let pelvis = V(-0.214 + 0.045 * reclining,p.hip + 0.027 - reclining * 0.009,p.pelvisShift)
+        let chest = V(0.087,p.shoulder + 0.034 - reclining * 0.008,p.ribShift)
         let waist = (pelvis + chest) * 0.5 + V(0, p.stride.lumbar - (p.stride.pelvis+p.stride.chest)*0.42, p.stride.spinalBend)
-        let back = (pelvis + waist) * 0.5
-        let ribs = (waist + chest) * 0.5
+        let back = pelvis + (waist - pelvis) * 0.66 + V(0,0.012 + p.sit * 0.032,0)
+        let ribs = chest + (waist - chest) * 0.66 + V(0,0.004 + p.sit * 0.037,0)
         let neck = chest + V(0.082,0.032 + 0.034 * folded,0)
-        let skull = V(0.256 + p.stride.extensionForward - 0.034 * folded,
-                      p.head + 0.05 + folded * (0.077 + attention * 0.016),p.neckShift)
+        let skull = V(0.260 + p.stride.extensionForward - 0.039 * folded,
+                      p.head + 0.036 + folded * (0.065 + attention * 0.016),p.neckShift)
         let throat = (neck + skull) * 0.5 + V(0.009,0,0)
-        span(1,pelvis,back,0.96)
-        span(2,back,ribs,0.95)
-        span(3,ribs,chest,0.98)
+        span(1,pelvis,back,0.99 + 0.29 * reclining)
+        span(2,back,ribs,0.95 + 0.33 * reclining)
+        span(3,ribs,chest,0.98 + 0.23 * reclining)
         span(4,chest,neck,0.98)
-        transforms[5] = transforms[4]
+        place(5,chest + V(0.052,-0.027,0),simd_quatf(angle: 0, axis: V(0,1,0)),0.94 + reclining * 0.18)
         span(6,neck,throat,0.96)
         span(7,throat,skull,0.95)
         let yaw = (-walk.motion.look + p.stride.headTurn) * (1-folded) + folded * 1.23
         let turn = simd_quatf(angle: -yaw, axis: V(0,1,0))
         let pitch = simd_quatf(angle: p.gaze - folded * 0.095, axis: V(0,0,1))
         let face = turn * pitch
-        let size = 1.04 + 0.075 * folded
+        let size = 1.16 + 0.13 * folded
         place(8, skull, face, size)
         transforms[9] = transforms[8]
         for i in [10,13] {
             let side: Float = i == 10 ? -1 : 1
             let listen = max(0,side * yaw) * 0.09
             let tip = 0.04 * p.drive * sin(2*p.phase - 0.9 + 0.2 * side)
-            let angle = side * (0.045 + listen + folded * max(0,ear * side) * 0.28)
+            let angle = side * (-0.068 + listen + folded * max(0,ear * side) * 0.28)
             let pivot = skull + face.act((origins[i] - origins[8]) * size)
             let base = face * simd_quatf(angle: angle, axis: V(1,0,0))
-            place(i,pivot,base,size)
-            let hinge = pivot + base.act((origins[i+1] - origins[i]) * size)
-            place(i+1, hinge, base * simd_quatf(angle: tip, axis: V(0,0,1)), size)
+            let length = size * 0.76
+            place(i,pivot,base,length)
+            let hinge = pivot + base.act((origins[i+1] - origins[i]) * length)
+            place(i+1, hinge, base * simd_quatf(angle: tip, axis: V(0,0,1)), length)
             transforms[i+2] = transforms[8]
         }
-        let root = pelvis + V(-0.032,0.02,0)
-        let scale = 0.83 - 0.56 * folded
+        let root = pelvis + V(-0.032,0.02 - folded * 0.049,0)
+        let scale = 0.83 - 0.56 * folded + 0.10 * p.sit
         for i in 0..<4 {
             let a = root + tail.points[6*i] * scale
             let b = root + tail.points[6*i+6] * scale
@@ -120,13 +123,13 @@ final class CanineSkin {
         let hind = index == 0 || index == 2
         let i = (hind ? 30 : 16) + (index >= 2 ? 5 : 0)
         let top = anchor + (hind ? V(0,0.045,-anchor.z*0.24) : V(-0.064,0.09,-anchor.z*0.18))
-        let elbow = hind ? knee : knee + (anchor - knee) * 0.19
+        let elbow = hind ? knee : knee + (anchor - knee) * 0.35
         let pad = paw + V(0,0.008,0)
         span(i,top,anchor,0.95)
         span(i+1,anchor,elbow,0.94)
-        span(i+2,elbow,wrist,0.91)
-        span(i+3,wrist,pad,0.9)
-        place(i+4,pad,simd_quatf(angle: pitch, axis: V(0,0,1)),0.92)
+        span(i+2,elbow,wrist,1.08)
+        span(i+3,wrist,pad,1.06)
+        place(i+4,pad,simd_quatf(angle: pitch, axis: V(0,0,1)),1.06)
     }
 
     func draw(_ encoder: any MTLRenderCommandEncoder, closure: Float) {
@@ -137,8 +140,8 @@ final class CanineSkin {
                 encoder.setVertexBytes(base, length: bytes.count, index: 3)
             }
         }
-        var lid = closure
-        encoder.setVertexBytes(&lid, length: MemoryLayout<Float>.size, index: 4)
+        var lid = SIMD2(closure,reclining)
+        encoder.setVertexBytes(&lid, length: MemoryLayout<SIMD2<Float>>.stride, index: 4)
         encoder.drawIndexedPrimitives(type: .triangle, indexCount: indexCount, indexType: .uint16,
                                       indexBuffer: indices, indexBufferOffset: 0)
     }
