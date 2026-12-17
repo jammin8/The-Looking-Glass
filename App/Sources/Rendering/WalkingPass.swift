@@ -317,6 +317,7 @@ private struct CoatMesh {
             let clearance = CanineMotion.ease((pose.rise - 0.29) / 0.15) * fold
             knee.y += 0.027 * clearance
             knee.z -= side * 0.30 * clearance
+            knee = pose.guidedRearKnee(knee, hipZ: anchor.z, near: side > 0)
         }
         let toePitch = limb.toePitch * pose.footDrive * CanineMotion.ease(clearance / 0.019)
         if let skin {

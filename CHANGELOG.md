@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Guide the first rear knee along the hip as Thunder gets up and lies down, keeping the thigh clear of the folded paw without moving its contact point.
 - Lay Thunder’s tail beside the haunch on the cushion and lift it along its length for a tap. Draw the rear knee up and inward as the paw passes underneath.
 - Show scheduled tail taps, resting weight shifts and directional listening on Thunder’s 3D rig. Keep the head steady across rest cache refreshes and shade the fur where paws tuck against the body.
 - Finish unfolding Thunder’s paws before pivoting, let him face the cushion before lying down, and separate walking from jumping and window sitting. Give the hind knee clearance ahead of the paw.

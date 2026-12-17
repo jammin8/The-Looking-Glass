@@ -94,6 +94,16 @@ public struct CaninePose: Sendable {
         return SIMD2(reach * folded, clearance * 4 * folded * (1 - folded))
     }
 
+    public func guidedRearKnee(_ knee: SIMD3<Float>, hipZ: Float, near: Bool) -> SIMD3<Float> {
+        guard !near, !windowSit, rise > 0.385, rise < 0.695 else { return knee }
+        let engage = CanineMotion.ease((rise - 0.385) / 0.085)
+        let release = CanineMotion.ease((rise - 0.57) / 0.125)
+        let lift = CanineMotion.ease((rise - 0.40) / 0.10)
+        let lower = CanineMotion.ease((rise - 0.50) / 0.14)
+        let target = SIMD3<Float>(-0.119, 0.095 + 0.016 * lift - 0.026 * lower, hipZ - 0.003)
+        return knee + (target - knee) * (engage * (1 - release))
+    }
+
     public var footDrive: Float {
         stride.weight * CanineMotion.ease((rise - 0.716) / 0.164)
     }

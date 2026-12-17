@@ -339,3 +339,30 @@ func cushionPivotWaitsForSupport(fps: Int) {
         }
     }
 }
+
+@Test
+func firstRearKneeTracksHipDuringDeepFlexion() {
+    let solved = SIMD3<Float>(-0.138, 0.05, -0.14)
+    var dog = CanineMotion()
+    var guidedSamples = 0
+    var previous = solved
+    for _ in 0..<1000 {
+        _ = dog.steer(toward: 0, moving: true, seconds: 0.001)
+        let pose = CaninePose(motion: dog, flight: 0, compression: 0, seconds: 0)
+        let hipZ = -0.07 + pose.supportShift(hind: true)
+        let knee = pose.guidedRearKnee(solved, hipZ: hipZ, near: false)
+        #expect(pose.guidedRearKnee(solved, hipZ: hipZ, near: true) == solved)
+        if pose.rise <= 0.385 || pose.rise >= 0.695 {
+            #expect(knee == solved)
+        }
+        if (0.47...0.57).contains(pose.rise) {
+            #expect(abs(knee.z - hipZ) < 0.004)
+            #expect(knee.y > 0.097)
+            guidedSamples += 1
+        }
+        let delta = knee - previous
+        #expect(max(abs(delta.x), abs(delta.y), abs(delta.z)) < 0.002)
+        previous = knee
+    }
+    #expect(guidedSamples > 80)
+}
