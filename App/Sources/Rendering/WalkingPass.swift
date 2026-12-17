@@ -368,7 +368,7 @@ final class WalkingPass {
         descriptor.fragmentFunction = library.makeFunction(name: "canineCoat")
         descriptor.colorAttachments[0].pixelFormat = .rgba8Unorm_srgb
         descriptor.depthAttachmentPixelFormat = .depth16Unorm
-        let spec = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: 896, height: 896, mipmapped: false)
+        let spec = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: 704, height: 704, mipmapped: false)
         spec.usage = [.renderTarget, .shaderRead]
         spec.storageMode = .private
         guard let pipeline = try? device.makeRenderPipelineState(descriptor: descriptor),

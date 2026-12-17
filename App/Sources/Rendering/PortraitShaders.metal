@@ -1590,7 +1590,8 @@ vertex SkinVarying skinVertex(uint id [[vertex_id]], device const SkinPoint *poi
     float material = float(point.zMaterial.y);
     float4 w = float4(point.weights) / 255.0;
     uchar4 j = point.joints;
-    float4x4 skin = bones[j.x]*w.x + bones[j.y]*w.y + bones[j.z]*w.z + bones[j.w]*w.w;
+    float4x4 skin = bones[j.x]*w.x + bones[j.y]*w.y;
+    if (point.weights.z != 0) skin += bones[j.z]*w.z + bones[j.w]*w.w;
     SkinVarying out;
     out.rest = p;
     out.material = material;
@@ -1680,11 +1681,15 @@ fragment float4 skinPigment(SkinVarying in [[stage_in]], constant float &blink [
     float2 orbit = (cheekUV-float2(p.z>0 ? .669 : .793,.457))/float2(.034,.024);
     cheek *= smoothstep(.95,1.5,length(orbit));
     cheek *= invSmoothstep(.453,.48,p.x);
-    float4 facePaint = portrait.sample(paint,cheekUV);
-    pigment = mix(pigment,facePaint.rgb,cheek*facePaint.a*.81);
-    float2 earUV = float2(.722-1.55*p.z,.412-1.28*(p.y-.67));
-    float4 earPaint = portrait.sample(paint,earUV);
-    pigment = mix(pigment,earPaint.rgb,earPaint.a*smoothstep(.663,.714,p.y)*.87);
+    if (cheek > .001) {
+        float4 facePaint = portrait.sample(paint,cheekUV);
+        pigment = mix(pigment,facePaint.rgb,cheek*facePaint.a*.81);
+    }
+    if (p.y > .663) {
+        float2 earUV = float2(.722-1.55*p.z,.412-1.28*(p.y-.67));
+        float4 earPaint = portrait.sample(paint,earUV);
+        pigment = mix(pigment,earPaint.rgb,earPaint.a*smoothstep(.663,.714,p.y)*.87);
+    }
     float rim = smoothstep(.66,.75,p.y) * smoothstep(.3,.33,p.x);
     pigment += float3(.051,.018,.015)*rim;
     return float4(pigment*light,1);
