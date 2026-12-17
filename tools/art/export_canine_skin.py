@@ -3,6 +3,50 @@ import struct
 import sys
 from pathlib import Path
 
+def cluster_skin(vertices, indices):
+    count = len(vertices) // 20
+    triangles = list(zip(indices[::3], indices[1::3], indices[2::3]))
+    incident = [set() for _ in range(count)]
+    for face, corners in enumerate(triangles):
+        for v in corners:
+            incident[v].add(face)
+    pending = set(range(len(triangles)))
+    packed = bytearray()
+    order = {}
+    result = []
+    active = {}
+    first = 0
+    while pending:
+        if active:
+            def priority(f):
+                a, b, c = triangles[f]
+                hits = (a in active) + (b in active) + (c in active)
+                degree = len(incident[a])+len(incident[b])+len(incident[c])
+                return 7 * hits - degree, f
+            candidates = set().union(*(incident[v] for v in active))
+        else:
+            candidates = set()
+        if candidates:
+            face = max(candidates, key=priority)
+        else:
+            while first not in pending:
+                first += 1
+            face = first
+        pending.remove(face)
+        for v in triangles[face]:
+            incident[v].discard(face)
+            if v not in order:
+                order[v] = len(order)
+                packed.extend(vertices[v*20:v*20+20])
+            result.append(order[v])
+            active.pop(v, None)
+            active[v] = None
+        while len(active) > 16:
+            del active[next(iter(active))]
+    assert len(packed) == len(vertices)
+    return packed, result
+
+
 rig = next(o for o in bpy.context.scene.objects if o.type == "ARMATURE")
 rig.data.pose_position = 'REST'
 bpy.context.view_layer.update()
@@ -51,6 +95,7 @@ for o in sorted(bpy.context.scene.objects, key=lambda obj: obj.name == 'Canine i
         indices.extend(offset + i for i in tri.vertices)
     print(o.name, len(mesh.vertices), [tuple(round(x, 4) for x in axes(transform @ __import__('mathutils').Vector(p))) for p in [ev.bound_box[0], ev.bound_box[6]]])
     ev.to_mesh_clear()
+vertices, indices = cluster_skin(vertices, indices)
 count = len(vertices) // 20
 assert max(indices) < count < 65536
 Path(sys.argv[-1]).write_bytes(struct.pack('<4sIII', b'SKN1', len(bones), count, len(indices)) + skeleton + vertices + struct.pack('<%dH' % len(indices), *indices))

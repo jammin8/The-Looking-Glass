@@ -27,6 +27,18 @@ class CanineSkinTests(unittest.TestCase):
             self.assertLess(max(point[8:12]), self.bones)
             self.assertEqual(sum(point[12:]), 255)
 
+    def test_triangle_locality(self):
+        cache = {}
+        misses = 0
+        for (index,) in struct.iter_unpack('<H', self.data[self.end:]):
+            if index not in cache:
+                misses += 1
+            cache.pop(index, None)
+            cache[index] = None
+            if len(cache) > 32:
+                del cache[next(iter(cache))]
+        self.assertLess(misses, self.count * 1.4)
+
     def test_connected_body(self):
         materials = list(self.data[982:self.end:20])
         parent = list(range(self.count))

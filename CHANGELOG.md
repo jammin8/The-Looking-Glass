@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Interpolate broad painted-room lighting on a grid and use hardware sRGB conversion. Reorder skin triangles to reuse nearby vertices while retaining the complete dog mesh. Reapply minimum test brightness when the screen changes.
 - Reuse soft indirect Hall lighting at half width and height. Skip unused sky and tree texture uploads, fetch fallback poses only when needed and confine small light effects to their visible bounds. Put the savings toward finer speckling and fuller wrists on Thunder.
 - Preserve individual paw silhouettes on the cushion and bring the pelvis forward when sitting. Replace mirrored coat samples with directional brushwork and soften the eyes.
 - Shorten the ear tips, broaden the forelegs and lower the belly into support at rest. Restore painted mottling and facial brushwork to the skinned model after the first device comparison.

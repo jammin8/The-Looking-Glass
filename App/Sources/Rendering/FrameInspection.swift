@@ -78,7 +78,11 @@ final class FrameInspection {
                 scaler = MPSImageBilinearScale(device: texture.device)
             }
             guard let reduced, let scaler else { pending.signal(); return }
-            scaler.encode(commandBuffer: command, sourceTexture: texture, destinationTexture: reduced)
+            guard let encoded = texture.makeTextureView(pixelFormat: .bgra8Unorm) else {
+                pending.signal()
+                return
+            }
+            scaler.encode(commandBuffer: command, sourceTexture: encoded, destinationTexture: reduced)
             source = reduced
             filename = String(format: "route-%08d.jpg", Int(elapsed * 1000))
         } else if gait {

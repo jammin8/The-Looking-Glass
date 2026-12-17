@@ -453,11 +453,11 @@ final class MetalPortraitRenderer {
             let compDesc = MTLRenderPipelineDescriptor()
             compDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
             compDesc.fragmentFunction = library.makeFunction(name: "roomFinalCompositeFragment")
-            compDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            compDesc.colorAttachments[0].pixelFormat = .bgra8Unorm_srgb
             self.compositePipeline = try device.makeRenderPipelineState(descriptor: compDesc)
 
             let oilDesc = MTLRenderPipelineDescriptor()
-            oilDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
+            oilDesc.vertexFunction = library.makeFunction(name: "paintedRoomVertex")
             func hallFunction(supportsGuest: Bool) throws -> any MTLFunction {
                 let constants = MTLFunctionConstantValues()
                 var value = supportsGuest
@@ -465,7 +465,7 @@ final class MetalPortraitRenderer {
                 return try library.makeFunction(name: "roomOilPaintingFragment", constantValues: constants)
             }
             oilDesc.fragmentFunction = try hallFunction(supportsGuest: true)
-            oilDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            oilDesc.colorAttachments[0].pixelFormat = .bgra8Unorm_srgb
             self.oilPaintingPipeline = try device.makeRenderPipelineState(descriptor: oilDesc)
             if let solo = try? hallFunction(supportsGuest: false) {
                 oilDesc.fragmentFunction = solo
@@ -524,7 +524,7 @@ final class MetalPortraitRenderer {
 
     func configureLayer(_ layer: CAMetalLayer) {
         layer.device = device
-        layer.pixelFormat = .bgra8Unorm
+        layer.pixelFormat = .bgra8Unorm_srgb
         #if DEBUG
         inspection.configure(layer)
         #else
@@ -1584,7 +1584,11 @@ final class MetalPortraitRenderer {
                     var noStars = MetalStarGPU(eqDirAndFlux: .zero, rgbAndStarCount: .zero)
                     enc.setFragmentBytes(&noStars, length: MemoryLayout<MetalStarGPU>.stride, index: 5)
                 }
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                var cells: UInt32 = oilGroundTex == nil ? 1 : 96
+                enc.setVertexBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
+                enc.setVertexBytes(&siderealUniforms, length: MemoryLayout<MetalSiderealGalaxyUniforms>.stride, index: 1)
+                enc.setVertexBytes(&cells, length: MemoryLayout<UInt32>.size, index: 2)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 2 * (Int(cells) + 1), instanceCount: Int(cells))
                 enc.endEncoding()
             }
             if !hasLoggedFirstFrame {

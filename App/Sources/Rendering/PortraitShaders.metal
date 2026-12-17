@@ -185,10 +185,11 @@ inline float3 spectralLight(float2 uv, constant RoomUniforms& u) {
     return float3(0.0);
 }
 
-inline float3 linearToSRGB(float3 c) {
-    float3 lo = c * 12.92;
-    float3 hi = 1.055 * pow(max(c, float3(0.0)), float3(1.0 / 2.4)) - 0.055;
-    return select(hi, lo, c <= float3(0.0031308));
+inline float4 displayColor(float3 color, float2 pixel) {
+    float3 linearColor = saturate(color);
+    float dither = (hash21(pixel)-.5) / 255.0;
+    float3 step = max(float3(.0774),2.20*sqrt(linearColor));
+    return float4(saturate(linearColor+step*dither),1);
 }
 
 inline float windowArchMask(float2 uv) {
@@ -552,9 +553,7 @@ fragment float4 roomFinalCompositeFragment(
     float paperHeight = canvas.r;
     col *= mix(1.0 - u.grainStrength, 1.0 + u.grainStrength * 0.75, paperHeight);
 
-    float3 encoded = linearToSRGB(clamp(col, 0.0, 1.0));
-    float dither = (hash21(uv * u.resolution) - 0.5) * (1.0 / 255.0);
-    return float4(clamp(encoded + dither, 0.0, 1.0), 1.0);
+    return displayColor(col,in.position.xy);
 }
 
 inline float4 sampleDogPose(texture2d<float> pose, sampler filtering, float2 coord, float height) {
@@ -845,8 +844,53 @@ fragment float4 indirectLight(FullscreenVertexOut in [[stage_in]],
     return float4(saturate(radiance + candles.sample(s,uv).rgb * candle),1);
 }
 
+struct PaintedVertex {
+    float4 position [[position]];
+    float2 uv;
+    float4 illumination;
+};
+
+vertex PaintedVertex paintedRoomVertex(uint id [[vertex_id]], uint row [[instance_id]],
+        constant RoomUniforms& u [[buffer(0)]], constant SiderealGalaxyUniforms& sg [[buffer(1)]],
+        constant uint &cells [[buffer(2)]]) {
+    float2 uv = float2(float(id >> 1),float(row + (id & 1u))) / float(cells);
+    PaintedVertex out;
+    out.position = float4(uv * 2.0 - 1.0,0,1);
+    out.uv = uv;
+    float daylight = clamp(u.windowSun * 0.65 + u.exteriorSky * 0.55, 0.0, 1.0);
+    float nightness = clamp(1.0 - daylight * 1.45, 0.0, 1.0);
+    float duskPeak = clamp(1.0 - abs(daylight - 0.42) * 2.2, 0.0, 1.0);
+
+    float wDay = smoothstep(0.35, 0.88, daylight);
+    float wNight = smoothstep(0.45, 0.95, nightness);
+    float wDusk = max(0.08, duskPeak * (1.0 - 0.45 * wDay) * (1.0 - 0.45 * wNight));
+    float wSum = max(0.001, wDay + wDusk + wNight);
+
+    float cloud = saturate(u.cloudAndWind.x);
+    float3 skyWash = mix(float3(1.0), float3(0.64, 0.78, 0.98), cloud);
+    float3 night = u.roomStyle == 1 || u.roomStyle == 2 ? float3(0.125, 0.17, 0.34) : float3(0.49, 0.46, 0.63);
+    float3 patchTodTint = (wDay * float3(1.12, 1.14, 1.18) + wDusk + wNight * night) * skyWash / wSum;
+    float4 path = sg.solarPath;
+    float4 source = sg.interiorSource;
+    float2 fromWindow = uv - u.windowRect.xy;
+    float run = fromWindow.x + (0.5-u.windowRect.x + path.x*.35) * fromWindow.y;
+    float distanceFromPane = abs(run) + 0.18*abs(fromWindow.y);
+    float sunPool = invSmoothstep(.04,.54,distanceFromPane) * path.z;
+    float3 warmth = mix(float3(1.0,.57,.31),float3(1,.95,.87),path.y);
+    float sweep = saturate(.5 + run / max(.14,2.0*u.windowRect.z) + .08*sg.windowDrift.w);
+    float passage = (sg.windowDrift.z*sweep+sg.windowDrift.y)*sweep+sg.windowDrift.x;
+    float3 windowLight = sunPool * warmth * .37 + path.w * float3(.062,.10,.18);
+    windowLight *= 1.0 + mix(.063,.17,daylight)*passage;
+    patchTodTint *= 1.0 + passage*saturate(1.12-1.83*distanceFromPane)*(.043*daylight+.024*path.w);
+    float2 lampDelta = (uv-source.xy) * float2(u.resolution.x/u.resolution.y,1.0) / max(.01,source.w);
+    float lamp = source.z * exp(-dot(lampDelta,lampDelta)*1.7);
+    patchTodTint += windowLight + float3(1,.52,.23)*lamp*.62;
+    out.illumination = float4(patchTodTint,lamp);
+    return out;
+}
+
 fragment float4 roomOilPaintingFragment(
-    FullscreenVertexOut in [[stage_in]],
+    PaintedVertex in [[stage_in]],
     texture2d<float> plateDay [[texture(0)]],
     texture2d<float> plateDusk [[texture(1)]],
     texture2d<float> plateNight [[texture(2)]],
@@ -926,24 +970,10 @@ fragment float4 roomOilPaintingFragment(
         }
         float3 ground = plateDusk.sample(s, fabric).rgb * foldLight;
         float cloud = saturate(u.cloudAndWind.x);
-        float3 skyWash = mix(float3(1.0), float3(0.64, 0.78, 0.98), cloud);
-        float3 night = u.roomStyle == 1 || u.roomStyle == 2 ? float3(0.125, 0.17, 0.34) : float3(0.49, 0.46, 0.63);
-        patchTodTint = (wDay * float3(1.12, 1.14, 1.18) + wDusk + wNight * night) * skyWash / wSum;
         float4 path = sg.solarPath;
         float4 source = sg.interiorSource;
-        float2 fromWindow = uv - u.windowRect.xy;
-        float run = fromWindow.x + (0.5-u.windowRect.x + path.x*.35) * fromWindow.y;
-        float distanceFromPane = abs(run) + 0.18*abs(fromWindow.y);
-        float sunPool = invSmoothstep(.04,.54,distanceFromPane) * path.z;
-        float3 warmth = mix(float3(1.0,.57,.31),float3(1,.95,.87),path.y);
-        float sweep = saturate(.5 + run / max(.14,2.0*u.windowRect.z) + .08*sg.windowDrift.w);
-        float passage = (sg.windowDrift.z*sweep+sg.windowDrift.y)*sweep+sg.windowDrift.x;
-        float3 windowLight = sunPool * warmth * .37 + path.w * float3(.062,.10,.18);
-        windowLight *= 1.0 + mix(.063,.17,daylight)*passage;
-        patchTodTint *= 1.0 + passage*saturate(1.12-1.83*distanceFromPane)*(.043*daylight+.024*path.w);
-        float2 lampDelta = (uv-source.xy) * float2(u.resolution.x/u.resolution.y,1.0) / max(.01,source.w);
-        float lamp = source.z * exp(-dot(lampDelta,lampDelta)*1.7);
-        patchTodTint += windowLight + float3(1,.52,.23)*lamp*.62;
+        patchTodTint = in.illumination.xyz;
+        float lamp = in.illumination.w;
         float3 wash = patchTodTint;
         float warmStroke = saturate(ground.r-ground.b);
         if (u.roomStyle == 1 || u.roomStyle == 2) {
@@ -1416,9 +1446,7 @@ fragment float4 roomOilPaintingFragment(
     float paperHeight = canvas.r;
     col *= mix(1.0 - u.grainStrength * 0.65, 1.0 + u.grainStrength * 0.50, paperHeight);
 
-    float3 encoded = linearToSRGB(clamp(col, 0.0, 1.0));
-    float dither = (hash21(uv * u.resolution) - 0.5) * (1.0 / 255.0);
-    return float4(clamp(encoded + dither, 0.0, 1.0), 1.0);
+    return displayColor(col,in.position.xy);
 }
 
 struct CanineSection {
