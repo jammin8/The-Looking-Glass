@@ -54,6 +54,7 @@ public struct CanineMotion: Sendable {
 
 public struct CaninePose: Sendable {
     public let sit: Float
+    public let stride: WalkCapture
     public let pelvisShift: Float
     public let ribShift: Float
     public let neckShift: Float
@@ -95,20 +96,21 @@ public struct CaninePose: Sendable {
         foreLift = action?.foreLift ?? tuck * 0.085
         rearLift = action?.rearLift ?? reach * 0.74 + landing * 0.091
         pitch = action?.pitch ?? arc * (0.065 - 0.17 * flight)
-        self.gaze = gaze
         balance = action?.balance ?? 0
         let walking = action == nil ? drive * (1 - arc) : 0
+        stride = WalkCapture(cycle: motion.distance / GroundStride.length, weight: walking)
+        self.gaze = gaze + stride.nod
         let rearSupport = phase - 0.58 * .pi
         let frontSupport = phase - 1.12 * .pi
         pelvisShift = -0.013 * cos(rearSupport) * walking
         ribShift = -0.010 * cos(frontSupport) * walking
         neckShift = -0.005 * cos(frontSupport - 0.38) * walking
-        let rearRise = 0.009 * cos(2 * rearSupport) * walking
-        let frontRise = 0.007 * cos(2 * frontSupport) * walking
+        let rearRise = 0.004 * cos(2 * rearSupport) * walking + stride.pelvis * 0.82
+        let frontRise = 0.003 * cos(2 * frontSupport) * walking + stride.chest
         hip = 0.106 + 0.216 * lift + rearRise - compression - pitch + (action == nil ? 0.038 * landing : 0)
         sit = sitting ? 1 - press : 0
         shoulder = 0.127 + 0.204 * press + frontRise - compression + pitch + 0.197 * sit
-        head = shoulder + 0.119 + pitch * 0.58 + gaze * 0.072 + 0.005 * sin(frontSupport * 2 - 0.62) * walking + 0.004 * sin(seconds * 2.3)
+        head = shoulder + 0.119 + pitch * 0.58 + gaze * 0.072 - frontRise * 0.8 + stride.head * 0.78 + 0.004 * sin(seconds * 2.3)
     }
 }
 

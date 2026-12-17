@@ -102,18 +102,22 @@ private struct CoatMesh {
         let pose = walk.pose
         let sway = pose.pelvisShift
         let hip = pose.hip, chest = pose.shoulder
-        let back = (hip + chest) * 0.5
+        let stride = pose.stride
+        let bridge = stride.lumbar - (stride.pelvis * 0.82 + stride.chest) * 0.5
+        let back = (hip + chest) * 0.5 + bridge
+        let waist = (sway + pose.ribShift) * 0.5 + stride.spinalBend
+        let reach = stride.extensionForward
         slice(Point(-0.328, hip, sway), 0, 0, 0.218, 0.627)
         slice(Point(-0.298, hip, sway), 0.077, 0.069, 0.243, 0.625)
         slice(Point(-0.233, hip, sway), 0.111, 0.101, 0.284, 0.623)
-        slice(Point(-0.161, hip, sway), 0.103, 0.093, 0.34, 0.625)
-        slice(Point(-0.073, back + 0.012, (sway + pose.ribShift) * 0.5), 0.091, 0.083, 0.427, 0.614)
-        slice(Point(0.03, back - 0.004, pose.ribShift), 0.119, 0.101, 0.53, 0.622)
-        slice(Point(0.121, chest, pose.ribShift), 0.128, 0.106, 0.621, 0.617)
+        slice(Point(-0.161, hip + bridge * 0.4, (sway + waist) * 0.5), 0.104, 0.094, 0.34, 0.625)
+        slice(Point(-0.073, back + 0.008, waist), 0.097, 0.084, 0.427, 0.614)
+        slice(Point(0.03, back - 0.007, (waist + pose.ribShift) * 0.5), 0.122, 0.101, 0.53, 0.622)
+        slice(Point(0.121, chest, pose.ribShift), 0.132, 0.106, 0.621, 0.617)
         slice(Point(0.18, chest + 0.015, pose.ribShift), 0.112, 0.091, 0.673, 0.6, 0.42)
-        slice(Point(0.215, chest + 0.057, pose.ribShift), 0.092, 0.078, 0.701, 0.551, 0.86)
-        slice(Point(0.255, pose.head - 0.022, (pose.ribShift + pose.neckShift) * 0.5), 0.076, 0.068, 0.746, 0.514, 0.65)
-        slice(Point(0.306, pose.head, pose.neckShift), 0, 0, 0.796, 0.484)
+        slice(Point(0.215 + reach * 0.4, chest + 0.057, pose.ribShift), 0.092, 0.078, 0.701, 0.551, 0.86)
+        slice(Point(0.255 + reach, pose.head - 0.022, (pose.ribShift + pose.neckShift) * 0.5), 0.076, 0.068, 0.746, 0.514, 0.65)
+        slice(Point(0.306 + reach, pose.head, pose.neckShift), 0, 0, 0.796, 0.484)
         let resting = walk.onBed ? 1 - CanineMotion.ease((pose.rise - 0.33) / 0.53) : 0
         let folded = walk.onBed ? walk.motion.foldedWeight : 0
         if resting > 0 {
@@ -142,11 +146,11 @@ private struct CoatMesh {
         }
         let headStart = sections.count
         let gazeHold = walk.onBed ? 1 - CanineMotion.ease((pose.rise - 0.34) / 0.46) : 0
-        let yaw = (-walk.motion.look + pose.ribShift * 1.2) * (1 - gazeHold) + gazeHold * 1.23
+        let yaw = (-walk.motion.look + pose.ribShift * 1.2 + stride.headTurn) * (1 - gazeHold) + gazeHold * 1.23
         let azimuth = walk.viewYaw - yaw
         let frontal = CanineMotion.ease((cos(azimuth) + 0.32) / 1.17)
         let headLift = CanineMotion.ease((pose.rise - 0.14) / 0.24)
-        let base = Point(0.235 - 0.021 * resting, pose.head + resting * (0.104 + 0.024 * headLift), pose.neckShift)
+        let base = Point(0.235 + reach - 0.021 * resting, pose.head + resting * (0.104 + 0.024 * headLift), pose.neckShift)
         func skull(_ x: Float, _ y: Float, _ z: Float = 0) -> Point {
             let snout = max(0, x - 0.112) * gazeHold
             let length = x - 0.33 * snout
@@ -163,13 +167,14 @@ private struct CoatMesh {
         slice(skull(0.211, -0.005), 0, 0, 0.927, 0.483, pose.gaze, yaw: yaw)
         oval(skull(0.198, 0.007), Point(0.019, 0.016, 0.028), 1)
         for sign: Float in [-1, 1] {
-            let drift = sign * 0.012 * sin(pose.phase * 2 - 0.6) * pose.drive
+            let drift = 0.006 * sin(pose.phase * 2 - 1.04 + sign * 0.22) * stride.weight
+            let listen = sign * max(0, sign * yaw) * 0.013 * stride.weight
             slice(skull(0.025, 0.009, sign * 0.045), 0, 0, 0.79, 0.438, 1.57 + pose.gaze, 2, yaw: yaw)
             slice(skull(0.031, 0.044, sign * 0.056), 0.029, 0.041, 0.79, 0.415, 1.57 + pose.gaze, 2, yaw: yaw)
             slice(skull(0.036, 0.077, sign * 0.055), 0.037, 0.046, 0.79, 0.401, 1.57 + pose.gaze, 2, yaw: yaw)
             slice(skull(0.035, 0.121, sign * 0.074), 0.023, 0.038, 0.795, 0.362, 1.57 + pose.gaze, 2, yaw: yaw)
             let flick = earMotion * sign > 0 ? earMotion * folded * 0.021 : 0
-            let tipLag = flick + sign * 0.008 * sin(.pi * CanineMotion.ease((pose.rise-0.26)/0.54))
+            let tipLag = flick + listen + sign * 0.008 * sin(.pi * CanineMotion.ease((pose.rise-0.26)/0.54))
             slice(skull(0.044 + drift * 0.7, 0.157, sign * 0.087 + tipLag), 0.014, 0.020, 0.802, 0.344, 1.57 + pose.gaze, 2, yaw: yaw)
             slice(skull(0.05 + drift, 0.175, sign * 0.091 + tipLag), 0, 0, 0.805, 0.336, 1.57 + pose.gaze, 2, yaw: yaw)
             let farSide = CanineMotion.ease((-sign * sin(azimuth) - 0.38) / 0.45)
@@ -177,7 +182,7 @@ private struct CoatMesh {
             oval(skull(0.112 - socket, 0.035, sign * (0.056 - socket)), Point(0.012, 0.011, 0.012), 1)
             oval(skull(0.119 - socket, 0.039, sign * (0.063 - socket)), Point(repeating: 0.003), 3)
         }
-        let skullScale = 1.16 + 0.26 * resting
+        let skullScale = 1.11 + 0.31 * resting
         let pivot = SIMD4(skull(0.055,0.01), Float(0))
         let scale = SIMD4<Float>(skullScale,skullScale,skullScale,1)
         var correction = SIMD4<Float>.zero
@@ -244,14 +249,19 @@ private struct CoatMesh {
         let hind = id == .rearLeft || id == .rearRight
         let side = Float(limb.paw.x)
         let x: Float = hind ? -0.214 : 0.135
-        let anchor = Point(x + (Float(limb.root.z) - 0.5 - x) * pose.drive,
-                           hind ? pose.hip : pose.shoulder, side + (hind ? sway : pose.ribShift))
+        let socket = pose.stride.socket(id)
+        let glide = (Float(limb.root.z) - 0.5 - x) * pose.drive
+        let anchor = Point(x + glide + socket.x, (hind ? pose.hip : pose.shoulder) + socket.y,
+                           side + (hind ? sway : pose.ribShift))
         let step = (Float(limb.paw.z) - 0.5 - x) * pose.drive
         let unfold = walk.onBed ? pose.unfoldingPaw(hind: hind, near: side > 0)
             : SIMD2<Float>((1 - pose.rise) * (hind ? 0.068 : 0.155 - 0.133 * pose.sit), 0)
         let lead = (side > 0 ? 1 : -1) * min(0.016, (hind ? pose.rearLift : pose.foreLift) * 0.21)
         let lift = (Float(limb.paw.y) - 0.081) * pose.drive + (hind ? pose.rearLift : pose.foreLift) + lead
-        let local = SIMD2(x + step + unfold.x - lead + (hind ? pose.rearReach : pose.reach), side)
+        let swing = Float(limb.swing)
+        let recovery = sin(.pi * swing)
+        let outside = (side > 0 ? Float(0.012) : -0.012) * recovery * recovery * pose.stride.weight
+        let local = SIMD2(x + step + unfold.x - lead + (hind ? pose.rearReach : pose.reach), side + outside)
         let toe = plants[index].position(local: local, origin: walk.origin, heading: walk.motion.heading ?? 0,
                                          contact: limb.planted, swing: Float(limb.swing), weight: pose.drive)
         let clearance = max(0, lift + unfold.y)

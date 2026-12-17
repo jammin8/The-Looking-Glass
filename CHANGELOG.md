@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Drive Thunder’s back, head and four limb sockets from a recorded canine walk. Round the chest and waist, give swinging paws lateral clearance and let the tail open into a loose hook after he stands.
 - Close the open ends on Thunder’s body and paws. Shift his weight over each supporting leg, let his shoulders glide, and curl his toes in swing while keeping planted paws flat.
 - Skip a redundant joint solve for each rendered leg. Save once when leaving the foreground and check weather refresh deadlines independently of disk saves.
 - Blend separate paint samples at the rump and shoulder so marks keep their shape, and wrap the tail brushwork around its curved surface.

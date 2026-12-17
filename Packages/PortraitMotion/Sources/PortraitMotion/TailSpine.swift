@@ -24,7 +24,9 @@ public struct TailSpine: Sendable {
             let bounce = (0.085 + 0.16 * t) * sin(phase * 2 - 0.6) * pose.drive
             let sway = (0.17 + 0.24 * t) * sin(phase) * pose.drive
             let lift = bounce + extensionAmount * (0.25 + 1.22 * t) - pose.pitch * 1.4
-            let target = SIMD2(lift, sway - steering * (0.21 + 0.37 * t))
+            let hook = (2.05 * t - 0.27) * pose.stride.weight * CanineMotion.ease((pose.rise - 0.69) / 0.31)
+            let lateralDrive = sway - steering * (0.21 + 0.37 * t)
+            let target = SIMD2(lift + hook, lateralDrive)
             let rate = 31 - 19 * t
             let decay = exp(-rate * dt)
             let error = bend[i] - target
