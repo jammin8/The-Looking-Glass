@@ -128,8 +128,8 @@ final class CanineSkin {
         let pad = paw + V(0,0.008,0)
         span(i,top,anchor,0.95)
         span(i+1,anchor,elbow,0.94)
-        span(i+2,elbow,wrist,1.08)
-        span(i+3,wrist,pad,1.06)
+        span(i+2,elbow,wrist,1.08 + 0.11 * reclining)
+        span(i+3,wrist,pad,1.10 + 0.17 * reclining)
         place(i+4,pad,simd_quatf(angle: pitch, axis: V(0,0,1)),1.06)
     }
 

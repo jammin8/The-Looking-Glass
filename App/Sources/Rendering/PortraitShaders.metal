@@ -835,6 +835,16 @@ inline float paintedFrame(float2 w, int room, bool portrait) {
     return invSmoothstep(-.003,.009,distance);
 }
 
+fragment float4 indirectLight(FullscreenVertexOut in [[stage_in]],
+        texture2d<float> key [[texture(0)]], texture2d<float> fire [[texture(1)]],
+        texture2d<float> candles [[texture(2)]], constant float4 &weights [[buffer(0)]],
+        constant float &candle [[buffer(1)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float2 uv = float2(in.uv.x,1.0-in.uv.y);
+    float3 radiance = key.sample(s,uv).rgb * weights.xyz + fire.sample(s,uv).rgb * weights.w;
+    return float4(saturate(radiance + candles.sample(s,uv).rgb * candle),1);
+}
+
 fragment float4 roomOilPaintingFragment(
     FullscreenVertexOut in [[stage_in]],
     texture2d<float> plateDay [[texture(0)]],
@@ -956,7 +966,9 @@ fragment float4 roomOilPaintingFragment(
             float darken = invSmoothstep(.5,1.55,length(hearth))*invSmoothstep(.02,.36,source.z);
             ground *= 1.0-darken*.945;
         }
-        if (sg.fireFlagsAndToe.x > 0.5 && lgSkyTex.get_width() > 4) {
+        if (sg.fireFlagsAndToe.x > 1.5) {
+            wash += .36 * lgSkyTex.sample(s,texUV).rgb;
+        } else if (sg.fireFlagsAndToe.x > 0.5 && lgKeyTex.get_width() > 4) {
             float3 key = lgKeyTex.sample(s, texUV).rgb * sg.lightGroupGains0.y * sg.keyTintAndYuleGain.xyz;
             float3 amber = lgHearthTex.sample(s, texUV).rgb * sg.lightGroupGains0.z
                          + lgCandlesTex.sample(s, texUV).rgb * sg.lightGroupGains0.w;
@@ -1117,14 +1129,16 @@ fragment float4 roomOilPaintingFragment(
 
     bool drawLead = dogCoversPixel(uv, r);
     bool drawGuest = supportsGuest && dogCoversPixel(uv, guest);
-    bool depthNeeded = oakSheenMask > 0.0 || abs(fx.passage.z) > 0.001 || fx.summerFirefliesWeight > 0.05
+    float2 passageOffset = (uv - fx.passage.xy) * float2(u.resolution.x / u.resolution.y, 1.0);
+    bool corridor = abs(fx.passage.z) > .001 && dot(passageOffset,passageOffset) < .0036;
+    bool fireflyArea = fx.summerFirefliesWeight > 0.05 && uv.x > .43 && uv.x < .95 && uv.y < .58 && uv.y > .017;
+    bool depthNeeded = oakSheenMask > 0.0 || corridor || fireflyArea
         || drawLead || drawGuest;
     float roomDepthM = (depthNeeded && sceneDepth16.get_width() > 4)
         ? mix(r.depthMinM, r.depthMaxM, sceneDepth16.sample(s, texUV).r)
         : 10.0;
-    if (abs(fx.passage.z) > 0.001 && roomDepthM > 8.0) {
-        float2 delta = (uv - fx.passage.xy) * float2(u.resolution.x / u.resolution.y, 1.0);
-        float light = dot(delta, delta);
+    if (corridor && roomDepthM > 8.0) {
+        float light = dot(passageOffset, passageOffset);
         float halo = exp(-light * 3800.0);
         float pin = exp(-light * 85000.0);
         col += float3(1.0, 0.48, 0.17) * max(fx.passage.z, 0.0) * (0.035 * halo + 0.32 * pin);
@@ -1355,7 +1369,7 @@ fragment float4 roomOilPaintingFragment(
         col += float3(0.42, 0.56, 0.88) * ribRim * galaxyActive * 0.42;
     }
 
-    if (fx.summerFirefliesWeight > 0.05 && roomDepthM > 2.4) {
+    if (fireflyArea && roomDepthM > 2.4) {
         float fireflyDepthVis = smoothstep(2.4, 3.2, roomDepthM);
         for (int f = 0; f < 2; ++f) {
             float ff = float(f);
@@ -1658,11 +1672,11 @@ fragment float4 skinPigment(SkinVarying in [[stage_in]], constant float &blink [
     float blaze = .020+.014*smoothstep(.642,.691,p.y)+.040*(1.0-smoothstep(.592,.633,p.y));
     float white = front*(1.0-smoothstep(blaze-.004,blaze+.004,side+edge*.55));
     ink = max(ink,hood*(1.0-white));
-    float2 cell = (p.y > .54 ? float2(p.z+.23*p.x,p.y-.46*p.x)*46.0 : brush*32.0);
+    float2 cell = (p.y > .54 ? float2(p.z+.23*p.x,p.y-.46*p.x)*46.0 : brush*28.0);
     float2 seed = floor(cell);
     float2 offset = float2(hash21(seed),hash21(seed+17.3))*.56+.22;
-    float speck = furSpot(fract(cell)-offset,.08+.15*hash21(seed+5.4));
-    float density = p.y > .54 ? .53 : (p.y < .24 ? .37 : .23);
+    float speck = furSpot(fract(cell)-offset,.115+.18*hash21(seed+5.4));
+    float density = p.y > .54 ? .53 : (p.y < .24 ? .47 : .36);
     float ticking = speck*smoothstep(1.0-density,1.0-density+.19,hash21(seed+8.6));
     ink = max(ink,ticking*.91);
     float3 ivory = float3(.86,.794,.684);
