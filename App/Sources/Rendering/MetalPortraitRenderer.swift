@@ -208,13 +208,15 @@ final class MetalPortraitRenderer {
     private var fireFlipbookFPS: Double = 24.0
     private var fireFlipbookExposure: Float = 1.0
     private var fireLuminanceCurve: [Float] = []
+    private var indirectLight: IndirectLightPass?
+    private var paintedTree = false
     private var lgSkyTex: (any MTLTexture)?
     private var lgKeyTex: (any MTLTexture)?
     private var lgHearthTex: (any MTLTexture)?
     private var lgCandlesTex: (any MTLTexture)?
     private var lgYuleTex: (any MTLTexture)?
     private var hasLightGroups: Bool {
-        (lgSkyTex?.width ?? 0) > 4 && lgKeyTex != nil && lgHearthTex != nil && lgCandlesTex != nil
+        (oilGroundTex != nil || (lgSkyTex?.width ?? 0) > 4) && lgKeyTex != nil && lgHearthTex != nil && lgCandlesTex != nil
     }
     private var lgExposures = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
     private var lgYuleExposure: Float = 1.0
@@ -451,11 +453,11 @@ final class MetalPortraitRenderer {
             let compDesc = MTLRenderPipelineDescriptor()
             compDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
             compDesc.fragmentFunction = library.makeFunction(name: "roomFinalCompositeFragment")
-            compDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            compDesc.colorAttachments[0].pixelFormat = .bgra8Unorm_srgb
             self.compositePipeline = try device.makeRenderPipelineState(descriptor: compDesc)
 
             let oilDesc = MTLRenderPipelineDescriptor()
-            oilDesc.vertexFunction = library.makeFunction(name: "fullscreenVertex")
+            oilDesc.vertexFunction = library.makeFunction(name: "paintedRoomVertex")
             func hallFunction(supportsGuest: Bool) throws -> any MTLFunction {
                 let constants = MTLFunctionConstantValues()
                 var value = supportsGuest
@@ -463,7 +465,7 @@ final class MetalPortraitRenderer {
                 return try library.makeFunction(name: "roomOilPaintingFragment", constantValues: constants)
             }
             oilDesc.fragmentFunction = try hallFunction(supportsGuest: true)
-            oilDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            oilDesc.colorAttachments[0].pixelFormat = .bgra8Unorm_srgb
             self.oilPaintingPipeline = try device.makeRenderPipelineState(descriptor: oilDesc)
             if let solo = try? hallFunction(supportsGuest: false) {
                 oilDesc.fragmentFunction = solo
@@ -481,6 +483,7 @@ final class MetalPortraitRenderer {
         self.fallbackClearTex = Self.make1x1Texture(device: device, rgba: [0, 0, 0, 0])
         self.paperToothTex = Self.makeColdPressPaperTexture(device: device, size: 512)
         self.moistureFieldPass = MoistureFieldPass(device: device, library: library)
+        self.indirectLight = IndirectLightPass(device: device, library: library)
         self.windowPass = WindowPass(device: device, library: library)
         self.walkingPass = WalkingPass(device: device, library: library)
         self.buildStarCatalogueBuffer()
@@ -521,7 +524,7 @@ final class MetalPortraitRenderer {
 
     func configureLayer(_ layer: CAMetalLayer) {
         layer.device = device
-        layer.pixelFormat = .bgra8Unorm
+        layer.pixelFormat = .bgra8Unorm_srgb
         #if DEBUG
         inspection.configure(layer)
         #else
@@ -552,6 +555,7 @@ final class MetalPortraitRenderer {
         let orientSubdir = isPortrait ? "\(baseFolder)/portrait" : "\(baseFolder)/landscape"
         telemetry.activeRoomStyle = style
         loadedOrientationIsPortrait = isPortrait
+        indirectLight?.reset()
         moistureFieldPass?.reset()
         atmosphere.clear()
         starGridKey = nil
@@ -584,17 +588,18 @@ final class MetalPortraitRenderer {
                 loadBundledStraightRGBA(name, subdirectory: oilDir)
             }
 
-            oilGroundTex = heroDogLoafTex != nil && roamingWalk1Tex != nil ? loadOilRGB("oil_ground") : nil
+            oilGroundTex = heroDogLoafTex != nil && (roamingWalk1Tex != nil || paintedThunder) ? loadOilRGB("oil_ground") : nil
             if oilGroundTex != nil && windowLandscapes == nil {
                 windowLandscapes = loadRoomImage("window_landscapes", from: "Rooms")
                 print("[LookingGlass] Painted window terrain loaded=\(windowLandscapes != nil)")
             }
             ordinaryHallTex = style == .candlelitWinterHall && oilGroundTex != nil ? loadOilRGB("oil_hall") : nil
-            lgSkyTex = loadOilRGB("lg_sky")
+            lgSkyTex = oilGroundTex == nil ? loadOilRGB("lg_sky") : nil
             lgKeyTex = loadOilRGB("lg_key")
             lgHearthTex = loadOilRGB("lg_hearth")
             lgCandlesTex = loadOilRGB("lg_candles")
-            lgYuleTex = loadOilRGB("lg_yule")
+            lgYuleTex = oilGroundTex == nil ? loadOilRGB("lg_yule") : nil
+            paintedTree = oilGroundTex != nil && Self.bundledImageURL("lg_yule", subdirectory: oilDir) != nil
             oilPlateDayTex = oilGroundTex != nil || hasLightGroups ? nil : loadOilRGB("plate_day")
             oilPlateDuskTex = oilGroundTex != nil || hasLightGroups ? nil : loadOilRGB("plate_dusk")
             oilPlateNightTex = oilGroundTex != nil || hasLightGroups ? nil : loadOilRGB("plate_night")
@@ -771,6 +776,7 @@ final class MetalPortraitRenderer {
         lgHearthTex = nil
         lgCandlesTex = nil
         lgYuleTex = nil
+        paintedTree = false
         milkyWayEquirectTex = nil
         fireFlipbookTex = nil
         fireLuminanceCurve = []
@@ -875,9 +881,9 @@ final class MetalPortraitRenderer {
             }
             heroDogSphinxTex = heroDogLoafTex
             heroDogAsleepTex = heroDogLoafBlinkTex
-            roamingWalk1Tex = loadSprite(["thunder_walk_right_01"])
-            roamingWalk3Tex = loadSprite(["thunder_walk_right_03"])
-            roamingSitWindowTex = loadSprite(["thunder_sit_window"])
+            roamingWalk1Tex = paintedThunder ? nil : loadSprite(["thunder_walk_right_01"])
+            roamingWalk3Tex = paintedThunder ? nil : loadSprite(["thunder_walk_right_03"])
+            roamingSitWindowTex = paintedThunder ? nil : loadSprite(["thunder_sit_window"])
             roamingRestSphinxTex = heroDogSphinxTex
             roamingRestAsleepTex = heroDogAsleepTex
         } else {
@@ -919,6 +925,17 @@ final class MetalPortraitRenderer {
     }
 
     private func textureForRoamingPose(_ pose: RoamingDogPose) -> (any MTLTexture)? {
+        if paintedThunder {
+            func fallback(_ name: String) -> (any MTLTexture)? {
+                loadBundledStraightRGBA(name, subdirectory: "Dogs/thunder", generatePNGMipmaps: true) ?? roamingWalk2Tex
+            }
+            switch pose {
+            case .walk1 where roamingWalk1Tex == nil: roamingWalk1Tex = fallback("thunder_walk_right_01")
+            case .walk3 where roamingWalk3Tex == nil: roamingWalk3Tex = fallback("thunder_walk_right_03")
+            case .sitWindow where roamingSitWindowTex == nil: roamingSitWindowTex = fallback("thunder_sit_window")
+            default: break
+            }
+        }
         switch pose {
         case .walk1: return roamingWalk1Tex ?? roamingWalk2Tex
         case .walk2: return roamingWalk2Tex ?? roamingWalk1Tex
@@ -1158,7 +1175,7 @@ final class MetalPortraitRenderer {
             var projectedBreathUV: SIMD2<Float>? = nil
 
             var chaiseCushionUV = SIMD2<Float>(0.68, 0.24)
-            if let roamer = roamer3D, roamingWalk1Tex != nil {
+            if let roamer = roamer3D, roamingWalk1Tex != nil || paintedThunder {
                 let rState = roamer.update(
                     elapsedSeconds: elapsedSeconds,
                     behavior: dog,
@@ -1237,23 +1254,6 @@ final class MetalPortraitRenderer {
                         guestWindowPhase = frame.breathPhase
                     }
                 }
-                roamTexA = textureForRoamingPose(rState.pose) ?? clearTex
-                roamTexB = textureForRoamingPose(rState.nextPose) ?? roamTexA
-                if usesLoafBlink, rState.pose == .restSphinx || rState.pose == .restAsleep,
-                   let awake = heroDogLoafTex,
-                   let blink = heroDogLoafBlinkTex {
-                    roamTexA = awake
-                    roamTexB = blink
-                    roamUniforms.poseCrossfade = blinkAmt
-                    if companions.isEmpty {
-                        roamUniforms.surfaceMotion.z = uniforms.dogAttention
-                        roamUniforms.surfaceMotion.w = uniforms.dogEarMotion
-                        roamUniforms.paintedCoat = paintedThunder ? 1 : 0
-                        roamUniforms.eyeCenters = paintedThunder
-                            ? SIMD4<Float>(839, 576, 994, 568) / 1254
-                            : SIMD4<Float>(684, 469, 805, 466) / 1024
-                    }
-                }
                 if companions.isEmpty, usesLoafBlink, let walk = rState.walkProjection,
                    let coat = roamingWalk2Tex, let walkingPass, let pose = walkingPass.encode(walk, coat: coat, portrait: heroDogLoafTex, portraitHeight: rState.spriteSizeUV.y, painted: paintedThunder,
                    blink: heroDogLoafBlinkTex, closure: blinkAmt, attention: uniforms.dogAttention,
@@ -1275,6 +1275,24 @@ final class MetalPortraitRenderer {
                             roamUniforms.pressure[i] = mark.z
                         }
                     }
+                } else {
+                    roamTexA = textureForRoamingPose(rState.pose) ?? clearTex
+                    roamTexB = textureForRoamingPose(rState.nextPose) ?? roamTexA
+                    if usesLoafBlink, rState.pose == .restSphinx || rState.pose == .restAsleep,
+                       let awake = heroDogLoafTex,
+                       let blink = heroDogLoafBlinkTex {
+                        roamTexA = awake
+                        roamTexB = blink
+                        roamUniforms.poseCrossfade = blinkAmt
+                        if companions.isEmpty {
+                            roamUniforms.surfaceMotion.z = uniforms.dogAttention
+                            roamUniforms.surfaceMotion.w = uniforms.dogEarMotion
+                            roamUniforms.paintedCoat = paintedThunder ? 1 : 0
+                            roamUniforms.eyeCenters = paintedThunder
+                                ? SIMD4<Float>(839, 576, 994, 568) / 1254
+                                : SIMD4<Float>(684, 469, 805, 466) / 1024
+                        }
+                    }
                 }
                 telemetry.has3DRoaming = true
                 telemetry.roamingZone = rState.currentZone
@@ -1290,9 +1308,9 @@ final class MetalPortraitRenderer {
                 resolvedSeason: resolvedSeason,
                 isYuleTreeVisible: showYuleTree,
                 isPortrait: isPortrait,
-                roamingZone: guestWindowPhase != nil ? "window_seat" : (roamUniforms.padRoam0 > 0.9 ? telemetry.roamingZone : "moving"),
+                withinBreathReach: oilGroundTex == nil && (guestWindowPhase != nil || (roamUniforms.padRoam0 > 0.9 && telemetry.roamingZone == "window_seat")),
                 breathPhase: guestWindowPhase ?? dog.breathPhase,
-                hasYuleLightGroup: hasLightGroups && lgYuleTex != nil,
+                hasYuleLightGroup: hasLightGroups && (paintedTree || lgYuleTex != nil),
                 projectedBreathPaneUV: projectedBreathUV,
                 hasGlassOakMask: maskGlassOakVaultTex != nil,
                 hasSeasonOverlay: seasonWinterOverlayTex != nil && hasHearthPlate
@@ -1493,6 +1511,12 @@ final class MetalPortraitRenderer {
                 exterior = windowPass.encode(room: Int(styleIndex), atlas: windowLandscapes ?? clearTex, uniforms: params, elapsed: elapsedSeconds,
                                              timestamp: snapshot.timestamp.unixSeconds, visit: visit, command: cmdBuf)
             }
+            var reflected: (any MTLTexture)?
+            if oilGroundTex != nil, let key = lgKeyTex, let hearth = lgHearthTex, let candles = lgCandlesTex {
+                reflected = indirectLight?.encode(key: key, hearth: hearth, candles: candles,
+                                                  sky: siderealUniforms, elapsed: elapsedSeconds, command: cmdBuf)
+                if reflected != nil { siderealUniforms.fireFlagsAndToe.x = 2 }
+            }
             let finalPass = MTLRenderPassDescriptor()
             finalPass.colorAttachments[0].texture = drawable.texture
             finalPass.colorAttachments[0].loadAction = .dontCare
@@ -1517,7 +1541,7 @@ final class MetalPortraitRenderer {
                 enc.setFragmentTexture(seasonWinterOverlayTex ?? clearTex, index: 13)
                 enc.setFragmentTexture(milkyWayEquirectTex ?? fallback, index: 14)
                 enc.setFragmentTexture(fireFlipbookTex ?? fallback, index: 15)
-                enc.setFragmentTexture(lgSkyTex ?? fallback, index: 16)
+                enc.setFragmentTexture(reflected ?? lgSkyTex ?? fallback, index: 16)
                 enc.setFragmentTexture(lgKeyTex ?? fallback, index: 17)
                 enc.setFragmentTexture(lgHearthTex ?? fallback, index: 18)
                 enc.setFragmentTexture(lgCandlesTex ?? fallback, index: 19)
@@ -1560,20 +1584,26 @@ final class MetalPortraitRenderer {
                     var noStars = MetalStarGPU(eqDirAndFlux: .zero, rgbAndStarCount: .zero)
                     enc.setFragmentBytes(&noStars, length: MemoryLayout<MetalStarGPU>.stride, index: 5)
                 }
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                var cells: UInt32 = 96
+                enc.setVertexBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
+                enc.setVertexBytes(&siderealUniforms, length: MemoryLayout<MetalSiderealGalaxyUniforms>.stride, index: 1)
+                enc.setVertexBytes(&livingFX, length: MemoryLayout<MetalLivingHallFXUniforms>.stride, index: 3)
+                enc.setVertexBytes(&cells, length: MemoryLayout<UInt32>.size, index: 2)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 2 * (Int(cells) + 1), instanceCount: Int(cells))
                 enc.endEncoding()
             }
             if !hasLoggedFirstFrame {
                 hasLoggedFirstFrame = true
-                print("[LookingGlass] First LIVING-HALL frame submitted: drawable=\(Int(size.width))x\(Int(size.height)) season=\(resolvedSeason.rawValue) 3dRoam=\(roamUniforms.isActive) groups=\(hasLightGroups) yule=\(lgYuleTex != nil) flipbook=\(hasFireFlip) emitters=\(livingFX.emitterCount) glassMask=\(livingFX.hasGlassOakMask) seasonOverlay=\(livingFX.hasSeasonOverlay) fxStride=\(MemoryLayout<MetalLivingHallFXUniforms>.stride)")
+                print("[LookingGlass] First LIVING-HALL frame submitted: drawable=\(Int(size.width))x\(Int(size.height)) season=\(resolvedSeason.rawValue) 3dRoam=\(roamUniforms.isActive) groups=\(hasLightGroups) indirect=\(reflected != nil) yule=\(paintedTree || lgYuleTex != nil) flipbook=\(hasFireFlip) emitters=\(livingFX.emitterCount) glassMask=\(livingFX.hasGlassOakMask) seasonOverlay=\(livingFX.hasSeasonOverlay) fxStride=\(MemoryLayout<MetalLivingHallFXUniforms>.stride)")
             }
             #if DEBUG
             inspection.capture(drawable.texture, in: cmdBuf, elapsed: elapsedSeconds, foot: roamUniforms.footUV,
                                size: roamUniforms.spriteSizeUV, walking: walkingPass?.contains(roamTexA) == true)
             #endif
-            trackCompletion(cmdBuf, drawable: drawable)
-            if oilGroundTex != nil && snapshot.targetFPS <= 12 && displayTimestamp > 0 {
-                let presentationTime = displayTimestamp + 2.5 / 60.0
+            trackCompletion(cmdBuf, drawable: drawable, targetFPS: snapshot.targetFPS)
+            if oilGroundTex != nil && (snapshot.targetFPS <= 12 || snapshot.targetFPS == 30) && displayTimestamp > 0 {
+                let leadRefreshes = snapshot.targetFPS == 30 ? 3.5 : 2.5
+                let presentationTime = displayTimestamp + leadRefreshes / 60.0
                 cmdBuf.present(drawable, atTime: presentationTime)
             } else {
                 cmdBuf.present(drawable)
@@ -1678,7 +1708,7 @@ final class MetalPortraitRenderer {
             print("[LookingGlass] First frame submitted: drawable=\(Int(size.width))x\(Int(size.height)) baked=\(telemetry.usingBakedRoomTextures) heroDog=\(uniforms.hasHeroDogSprite) sun=\(uniforms.windowSun) sky=\(uniforms.exteriorSky) fire=\(uniforms.hearthFire) candle=\(uniforms.candlelight) moon=\(uniforms.moonlight) stride=\(MemoryLayout<MetalRoomUniforms>.stride)")
         }
 
-        trackCompletion(cmdBuf, drawable: drawable)
+        trackCompletion(cmdBuf, drawable: drawable, targetFPS: snapshot.targetFPS)
 
         cmdBuf.present(drawable)
         cmdBuf.commit()
@@ -1691,10 +1721,10 @@ final class MetalPortraitRenderer {
         telemetry.drawableSize = size
     }
 
-    private func trackCompletion(_ buffer: any MTLCommandBuffer, drawable: any CAMetalDrawable) {
+    private func trackCompletion(_ buffer: any MTLCommandBuffer, drawable: any CAMetalDrawable, targetFPS: Int) {
         #if LG_PROFILE
         let submitted = CACurrentMediaTime()
-        FrameBenchmark.shared.observe(drawable, submitted: submitted)
+        FrameBenchmark.shared.observe(drawable, submitted: submitted, targetFPS: targetFPS)
         #endif
         buffer.addCompletedHandler { [weak self] completed in
             guard completed.status == .completed else { return }

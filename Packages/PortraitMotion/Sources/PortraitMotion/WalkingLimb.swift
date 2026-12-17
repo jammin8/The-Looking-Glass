@@ -2,7 +2,29 @@ import Foundation
 
 public struct WalkingLimb: Sendable {
     public let paw: Vec3
-    public let joint: Vec3
+    private let hind: Bool
+
+    public var joint: Vec3 {
+        TwoBoneIKSolver.solve(hip: root, targetPaw: ankle,
+            upperLen: hind ? 0.152 : 0.163, lowerLen: hind ? 0.139 : 0.150, bendForward: hind).kneePosition
+    }
+
+    public var toePitch: Float {
+        let t = Float(swing)
+        return 16 * t * t * (1 - t) * (1 - t) * (t - 0.68) * (hind ? 1.05 : 1.45)
+    }
+
+    public let pushOff: Float
+
+    public func heelOffset(drive: Float) -> SIMD2<Float> {
+        let angle = pushOff * drive
+        let reach: Float = hind ? 0.040 : 0.038
+        let depth: Float = 0.026
+        let c = cos(angle)
+        let s = sin(angle)
+        return SIMD2(reach*(1-c) - depth*s, -reach*s - depth*(1-c))
+    }
+
     public let ankle: Vec3
     public let root: Vec3
     public let planted: Bool
@@ -10,7 +32,7 @@ public struct WalkingLimb: Sendable {
     public let swing: Double
 
     public init(_ limb: LimbID, distance: Double, forward: SIMD2<Double> = SIMD2(1, 0), correction: SIMD2<Double> = .zero, depthSeparation: Double = 0) {
-        let hind = limb == .rearLeft || limb == .rearRight
+        hind = limb == .rearLeft || limb == .rearRight
         let far = limb == .rearLeft || limb == .frontLeft
         let length = Double(GroundStride.length)
         let cycle = distance / length
@@ -28,6 +50,9 @@ public struct WalkingLimb: Sendable {
         let side = far ? -0.07 : 0.07
         let center = hind ? 0.286 : 0.635
         let lateral = far ? 0.012 : -0.012
+        let loading = CanineMotion.ease(Float((phase - duty + 0.105) / 0.105))
+        let release = 1 - CanineMotion.ease(Float(t / 0.39))
+        pushOff = (hind ? -0.30 : -0.22) * loading * release
         swing = t
         planted = phase < duty
         roll = arc * (1 - t)
@@ -38,9 +63,6 @@ public struct WalkingLimb: Sendable {
         let fraction = hind ? 0.135 : 0.15
         ankle = Vec3(side, paw.y + (hind ? 0.078 : 0.057) + roll * (hind ? 0.015 : 0.026),
                      paw.z - (hind ? 0.038 : 0.026) + (center - paw.z) * fraction + roll * (hind ? -0.010 : 0.069))
-        let solution = TwoBoneIKSolver.solve(hip: root, targetPaw: ankle,
-            upperLen: hind ? 0.152 : 0.163, lowerLen: hind ? 0.139 : 0.150, bendForward: hind)
-        joint = solution.kneePosition
     }
 }
 

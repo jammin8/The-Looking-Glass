@@ -15,7 +15,7 @@ public struct CanineMotion: Sendable {
     }
 
     public var cushionTurn: Float {
-        Self.ease((rise - 0.42) / 0.40)
+        Self.ease((rise - 0.716) / 0.20)
     }
 
     public var portraitRegistration: Float {
@@ -35,7 +35,10 @@ public struct CanineMotion: Sendable {
         heading = current + turn
         look += (min(0.52, max(-0.52, error)) - look) * (1 - exp(-12 * dt))
         pivot = turn
-        rise = min(1, max(0, rise + dt * (moving ? 1.15 : -0.91)))
+        let finishingTurn = !moving && rise >= 0.75 && abs(error - turn) > 0.22
+        if !finishingTurn {
+            rise = min(1, max(0, rise + dt * (moving ? 1.15 : -0.91)))
+        }
         return max(0, cos(error - turn)) * Self.ease((rise - 0.72) / 0.28)
     }
 
@@ -53,6 +56,14 @@ public struct CanineMotion: Sendable {
 }
 
 public struct CaninePose: Sendable {
+    public let tailLift: Float
+    public let restShift: Float
+    public let windowSit: Bool
+    public let sit: Float
+    public let stride: WalkCapture
+    public let pelvisShift: Float
+    public let ribShift: Float
+    public let neckShift: Float
     public let hip: Float
     public let shoulder: Float
     public let head: Float
@@ -68,17 +79,56 @@ public struct CaninePose: Sendable {
     public let drive: Float
     public let rise: Float
 
-    public func unfoldingPaw(hind: Bool, near: Bool) -> SIMD2<Float> {
-        let delay: Float = near ? 0.065 : 0
-        let start: Float = (hind ? 0.39 : 0.22) + delay
-        let duration: Float = hind ? 0.25 : 0.21
-        let phase = CanineMotion.ease((rise - start) / duration)
-        let reach: Float = hind ? 0.073 : 0.089
-        let clearance: Float = hind ? 0.024 : 0.032
-        return SIMD2(reach * (1 - phase), clearance * 4 * phase * (1 - phase))
+    public func foldedPaw(hind: Bool, near: Bool) -> Float {
+        let start: Float = (hind ? 0.390 : 0.183) + (near ? 0.122 : 0)
+        return 1 - CanineMotion.ease((rise - start) / 0.204)
     }
 
-    public init(motion: CanineMotion, flight: Float, compression: Float, seconds: Float, landing: Float = 0, action: JumpAction? = nil, gaze: Float = 0) {
+    public func unfoldingPaw(hind: Bool, near: Bool) -> SIMD2<Float> {
+        let folded = foldedPaw(hind: hind, near: near)
+        if windowSit {
+            return SIMD2((hind ? 0.068 : 0.022) * folded, 0.052 * folded * (1 - folded))
+        }
+        let reach: Float = hind ? 0.073 : 0.089
+        let clearance: Float = hind ? 0.024 : 0.032
+        return SIMD2(reach * folded, clearance * 4 * folded * (1 - folded))
+    }
+
+    public func guidedRearKnee(_ knee: SIMD3<Float>, hipZ: Float, near: Bool) -> SIMD3<Float> {
+        guard !near, !windowSit, rise > 0.385, rise < 0.695 else { return knee }
+        let engage = CanineMotion.ease((rise - 0.385) / 0.085)
+        let release = CanineMotion.ease((rise - 0.57) / 0.125)
+        let lift = CanineMotion.ease((rise - 0.40) / 0.10)
+        let lower = CanineMotion.ease((rise - 0.50) / 0.14)
+        let target = SIMD3<Float>(-0.119, 0.095 + 0.016 * lift - 0.026 * lower, hipZ - 0.003)
+        return knee + (target - knee) * (engage * (1 - release))
+    }
+
+    public var footDrive: Float {
+        stride.weight * CanineMotion.ease((rise - 0.716) / 0.164)
+    }
+
+    public func supportShift(hind: Bool) -> Float {
+        func unload(_ near: Bool) -> Float {
+            let fold = foldedPaw(hind: hind, near: near)
+            return 4 * fold * (1 - fold)
+        }
+        return (unload(false) - unload(true)) * (hind ? 0.012 : 0.015)
+    }
+
+    public var chestReach: Float {
+        CanineMotion.ease((rise - 0.12) / 0.32) * (1 - CanineMotion.ease((rise - 0.46) / 0.43)) * 0.022
+    }
+
+    public var headLead: Float {
+        CanineMotion.ease(rise / 0.23) * (1 - CanineMotion.ease((rise - 0.26) / 0.39))
+    }
+
+    public init(motion: CanineMotion, flight: Float, compression: Float, seconds: Float, landing: Float = 0, action: JumpAction? = nil, gaze: Float = 0, sitting: Bool = false,
+                thump: Float = 0, adjustment: Float = 0) {
+        let quiet = sitting ? Float(0) : motion.foldedWeight
+        tailLift = min(1, max(0, thump)) * quiet
+        restShift = max(-1, min(1, adjustment)) * quiet * 0.013
         let lift = CanineMotion.ease((motion.rise - 0.40) / 0.55)
         let press = CanineMotion.ease((motion.rise - 0.23) / 0.52)
         phase = motion.distance / GroundStride.length * 2 * .pi
@@ -91,12 +141,22 @@ public struct CaninePose: Sendable {
         foreLift = action?.foreLift ?? tuck * 0.085
         rearLift = action?.rearLift ?? reach * 0.74 + landing * 0.091
         pitch = action?.pitch ?? arc * (0.065 - 0.17 * flight)
-        self.gaze = gaze
         balance = action?.balance ?? 0
-        let transfer = cos(2 * phase) * drive * 0.012
-        hip = 0.106 + 0.216 * lift + transfer - compression - pitch + (action == nil ? 0.038 * landing : 0)
-        shoulder = 0.127 + 0.204 * press - transfer - compression + pitch
-        head = shoulder + 0.119 + pitch * 0.58 + gaze * 0.072 + 0.022 * sin(phase * 2 - 0.9) * drive + 0.004 * sin(seconds * 2.3)
+        let walking = action == nil ? drive * (1 - arc) : 0
+        stride = WalkCapture(cycle: motion.distance / GroundStride.length, weight: walking)
+        self.gaze = gaze + stride.nod
+        let rearSupport = phase - 0.58 * .pi
+        let frontSupport = phase - 1.12 * .pi
+        pelvisShift = -0.013 * cos(rearSupport) * walking
+        ribShift = -0.010 * cos(frontSupport) * walking
+        neckShift = -0.005 * cos(frontSupport - 0.38) * walking
+        let rearRise = 0.004 * cos(2 * rearSupport) * walking + stride.pelvis * 0.82
+        let frontRise = 0.003 * cos(2 * frontSupport) * walking + stride.chest
+        hip = 0.106 + 0.216 * lift + rearRise - compression - pitch + (action == nil ? 0.038 * landing : 0)
+        windowSit = sitting
+        sit = sitting ? 1 - press : 0
+        shoulder = 0.127 + 0.204 * press + frontRise - compression + pitch + 0.197 * sit
+        head = shoulder + 0.119 + pitch * 0.58 + gaze * 0.072 - frontRise * 0.8 + stride.head * 0.78 + 0.004 * sin(seconds * 2.3) * (1 - quiet)
     }
 }
 

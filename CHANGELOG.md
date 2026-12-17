@@ -1,6 +1,30 @@
 # Changelog
 
 ## Unreleased
+- Guide the first rear knee along the hip as Thunder gets up and lies down, keeping the thigh clear of the folded paw without moving its contact point.
+- Lay Thunder’s tail beside the haunch on the cushion and lift it along its length for a tap. Draw the rear knee up and inward as the paw passes underneath.
+- Show scheduled tail taps, resting weight shifts and directional listening on Thunder’s 3D rig. Keep the head steady across rest cache refreshes and shade the fur where paws tuck against the body.
+- Finish unfolding Thunder’s paws before pivoting, let him face the cushion before lying down, and separate walking from jumping and window sitting. Give the hind knee clearance ahead of the paw.
+- Spread Thunder’s paw travel over more of each lift and guide his rear paws around the haunches when getting up and settling down.
+- Let Thunder lift his head before he stands, brace through the supporting paws and turn through the neck and spine. Stagger each foot’s release and move the cushion pressure with his weight.
+- Give the hind paws clearance around the haunch while rising and fill out the front wrists. Compare benchmark intervals with the active frame rate, including the 10 fps night setting.
+- Rebind Thunder’s lower legs so the wrists and hocks carry the bend. Preserve more paw volume on soft surfaces and roll each foot over its toes at push-off.
+- Interpolate the vignette and fire glow with room lighting. Give 30 fps motion a separate presentation deadline on the 60 Hz mini 5.
+- Interpolate broad painted-room lighting on a grid and use hardware sRGB conversion. Reorder skin triangles to reuse nearby vertices while retaining the complete dog mesh. Reapply minimum test brightness when the screen changes.
+- Reuse soft indirect Hall lighting at half width and height. Skip unused sky and tree texture uploads, fetch fallback poses only when needed and confine small light effects to their visible bounds. Put the savings toward finer speckling and fuller wrists on Thunder.
+- Preserve individual paw silhouettes on the cushion and bring the pelvis forward when sitting. Replace mirrored coat samples with directional brushwork and soften the eyes.
+- Shorten the ear tips, broaden the forelegs and lower the belly into support at rest. Restore painted mottling and facial brushwork to the skinned model after the first device comparison.
+- Replace the segmented painted dog with a connected skin driven by 40 bones. Keep the markings attached to the skin, model the eyes, nose and lip line, and raise the dog render target from 640 to 896 pixels per side.
+- Drive Thunder’s back, head and four limb sockets from a recorded canine walk. Round the chest and waist, give swinging paws lateral clearance and let the tail open into a loose hook after he stands.
+- Close the open ends on Thunder’s body and paws. Shift his weight over each supporting leg, let his shoulders glide, and curl his toes in swing while keeping planted paws flat.
+- Skip a redundant joint solve for each rendered leg. Save once when leaving the foreground and check weather refresh deadlines independently of disk saves.
+- Blend separate paint samples at the rump and shoulder so marks keep their shape, and wrap the tail brushwork around its curved surface.
+- Fold the tail beside the haunch at the rug and window seat, and wrap the portrait brushwork around the rump when viewed from behind.
+- Let Thunder’s tail flex through turns and jumps, with the tip following the base and settling after movement. Carry the painted flank spots into the walk and soften the transition to the pale tail tip.
+- Carry the body brushwork across the upper legs, soften the curled tail and skip extra geometry on tiny details. Keep cold breath off the glass while Thunder watches from the rug.
+- End the Cottage upright at its sloped lintel and taper the foreleg into the shoulder blade to soften the straight join during a stride.
+- Set Thunder on the open rug facing the Hall window, keeping his articulated coat and raised chest through the sit. Reserve the shared rug space for one dog at a time.
+- Preserve painted window uprights, crossbars and arches in both orientations. Route Thunder along the open aisle beside the dining set and round his body, muzzle and limb contours.
 - Precompute the moving light curve once per frame and skip invisible cloud and star shading below the skyline. Extended the Hall color correction across the arch after the first device comparison.
 - Matched the passing light on foliage, the sill, visiting birds, fur and cast shadows. Added a faint nighttime reflection from lit interiors while keeping firelight independent of cloud cover.
 - Let slow clouds carry soft light across the scenery and into each painted room. Replaced the striped indoor motion, muted violet on the Hall arch and balanced blue Cottage shadows. Reduce Motion holds the new light pattern still.

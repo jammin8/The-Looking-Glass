@@ -107,7 +107,7 @@ final class PortraitSessionController {
     init() {
         let defaults = UserDefaults.standard
         let savedStyle = defaults.string(forKey: Self.roomStyleKey).flatMap(RoomStyleID.init(rawValue:))
-        #if DEBUG
+        #if DEBUG || LG_PROFILE
         let testRoom = ProcessInfo.processInfo.environment["LG_TEST_ROOM"].flatMap(RoomStyleID.init(rawValue:))
         self.selectedRoomStyle = testRoom ?? savedStyle ?? .candlelitWinterHall
         #else
@@ -237,10 +237,24 @@ final class PortraitSessionController {
     }
 
     func handleWillResignOrBackground() {
+        guard isActive else { return }
         isActive = false
+        NotificationCenter.default.removeObserver(self, name: UIScreen.brightnessDidChangeNotification, object: nil)
         soak.finish()
         saveCheckpoint()
         restoreScreenBrightness()
+    }
+
+    private var correctingBrightness = false
+
+    @objc private func screenBrightnessChanged(_ notification: Notification) {
+        guard !correctingBrightness, minimumTestBrightness, isActive, let screen = activeScreen,
+              screen === (notification.object as? UIScreen), screen.brightness > 0 else { return }
+        correctingBrightness = true
+        defer { correctingBrightness = false }
+        screen.brightness = 0
+        nextBrightnessCheck = ProcessInfo.processInfo.systemUptime + 0.15
+        lastAppliedBrightness = -1
     }
 
     private func applyTestBrightness(_ screen: UIScreen?) {
@@ -267,6 +281,10 @@ final class PortraitSessionController {
     }
 
     func handleDidBecomeActive(screen: UIScreen?) {
+        if minimumTestBrightness && !isActive {
+            NotificationCenter.default.addObserver(self, selector: #selector(screenBrightnessChanged(_:)),
+                                                   name: UIScreen.brightnessDidChangeNotification, object: nil)
+        }
         isActive = true
         lastTickUptime = -1
         if let screen {
@@ -310,7 +328,7 @@ final class PortraitSessionController {
             let offset = Int64(TimeZone.current.secondsFromGMT(for: now))
             let date = CivilDate(timestamp: realWallClock(), utcOffsetSeconds: offset)
             deviceNightWindow = NightDimSchedule.defaultOvernight.isInNightWindow(minutesFromMidnight: date.secondsOfDay / 60)
-            weatherService.refreshTimeZoneOffset()
+            weatherService.refreshIfDue()
         }
         if uptime - lastTickUptime >= 0.5 {
             lastTickUptime = uptime
@@ -334,7 +352,6 @@ final class PortraitSessionController {
 
         if uptime - lastSaveUptime >= 120.0 {
             saveCheckpoint()
-            weatherService.refreshIfDue()
         }
 
         let thermal = currentThermalLevel()

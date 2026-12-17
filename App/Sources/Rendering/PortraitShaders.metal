@@ -185,10 +185,11 @@ inline float3 spectralLight(float2 uv, constant RoomUniforms& u) {
     return float3(0.0);
 }
 
-inline float3 linearToSRGB(float3 c) {
-    float3 lo = c * 12.92;
-    float3 hi = 1.055 * pow(max(c, float3(0.0)), float3(1.0 / 2.4)) - 0.055;
-    return select(hi, lo, c <= float3(0.0031308));
+inline float4 displayColor(float3 color, float2 pixel) {
+    float3 linearColor = saturate(color);
+    float dither = (hash21(pixel)-.5) / 255.0;
+    float3 step = max(float3(.0774),2.20*sqrt(linearColor));
+    return float4(saturate(linearColor+step*dither),1);
 }
 
 inline float windowArchMask(float2 uv) {
@@ -552,9 +553,7 @@ fragment float4 roomFinalCompositeFragment(
     float paperHeight = canvas.r;
     col *= mix(1.0 - u.grainStrength, 1.0 + u.grainStrength * 0.75, paperHeight);
 
-    float3 encoded = linearToSRGB(clamp(col, 0.0, 1.0));
-    float dither = (hash21(uv * u.resolution) - 0.5) * (1.0 / 255.0);
-    return float4(clamp(encoded + dither, 0.0, 1.0), 1.0);
+    return displayColor(col,in.position.xy);
 }
 
 inline float4 sampleDogPose(texture2d<float> pose, sampler filtering, float2 coord, float height) {
@@ -790,8 +789,115 @@ inline float3 compositeDog(float3 col, float2 uv, float2 texUV, float roomDepthM
 
 
 
+inline float paintedFrame(float2 w, int room, bool portrait) {
+    float x = w.x, y = w.y;
+    float distance;
+    if (room == 2) {
+        float left = portrait ? .19 : .186;
+        float right = portrait ? .85 : .87;
+        float jamb = portrait ? .44 : .45;
+        float latch = portrait ? .70 : .72;
+        float lintel = portrait ? .325-.235*x : .196-.207*x;
+        float casement = max(abs(x-latch)-.021,lintel-y);
+        distance = min(abs(x-jamb)-.052,casement);
+        if (x < jamb) {
+            float upper = portrait ? .266+.204*x : .236+.213*x;
+            float lower = portrait ? .645+.058*x : .62+.053*x;
+            distance = min(distance,min(abs(x-left)-.014,min(abs(y-upper),abs(y-lower))-.012));
+        } else if (x > latch) {
+            float upper = portrait ? .307+.18*(1.0-x) : .247+.16*(1.0-x);
+            float middle = portrait ? .52+.15*(1.0-x) : .486+.095*(1.0-x);
+            float lower = portrait ? .736+.077*(1.0-x) : .721+.053*(1.0-x);
+            float glazing = min(abs(x-right)-.012,min(abs(y-upper),min(abs(y-middle),abs(y-lower)))-.009);
+            distance = min(distance,max(glazing,lintel-y));
+            distance = min(distance,abs(y-lintel)-.012);
+        }
+    } else if (room == 0 && !portrait) {
+        distance = min(abs(x-.5)-.052,abs(y-(.242-.07*x))-.006);
+        float peak = x < .5 ? .25 : .775;
+        distance = min(distance,y-.20*powr(abs(x-peak)*4.0,1.7));
+    } else {
+        float left = room == 0 ? .245 : (room == 1 ? (portrait ? .292 : .23) : (portrait ? .352 : .366));
+        float right = room == 0 ? .662 : (room == 1 ? (portrait ? .698 : .626) : (portrait ? .693 : .728));
+        float width = room == 0 ? .039 : (room == 1 ? .027 : .019);
+        distance = min(abs(x-left),abs(x-right))-width;
+        if (room == 0) {
+            distance = min(distance,min(abs(y-(.628-.042*x))-.009,abs(y-(.78-.03*x))-.004));
+        }
+        if (room == 3) {
+            float peak = x < left ? .145 : (x < right ? .535 : .89);
+            float apex = x < left ? .223 : (x < right ? .25 : .303);
+            float arch = apex + .11*powr(abs(x-peak)*5.5,1.65);
+            distance = min(distance,abs(y-arch)-.010);
+        }
+    }
+    return invSmoothstep(-.003,.009,distance);
+}
+
+fragment float4 indirectLight(FullscreenVertexOut in [[stage_in]],
+        texture2d<float> key [[texture(0)]], texture2d<float> fire [[texture(1)]],
+        texture2d<float> candles [[texture(2)]], constant float4 &weights [[buffer(0)]],
+        constant float &candle [[buffer(1)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float2 uv = float2(in.uv.x,1.0-in.uv.y);
+    float3 radiance = key.sample(s,uv).rgb * weights.xyz + fire.sample(s,uv).rgb * weights.w;
+    return float4(saturate(radiance + candles.sample(s,uv).rgb * candle),1);
+}
+
+struct PaintedVertex {
+    float4 position [[position]];
+    float2 uv;
+    float4 illumination;
+    float3 falloff;
+};
+
+vertex PaintedVertex paintedRoomVertex(uint id [[vertex_id]], uint row [[instance_id]],
+        constant RoomUniforms& u [[buffer(0)]], constant SiderealGalaxyUniforms& sg [[buffer(1)]],
+        constant uint &cells [[buffer(2)]], constant LivingHallFXUniforms& fx [[buffer(3)]]) {
+    float2 uv = float2(float(id >> 1),float(row + (id & 1u))) / float(cells);
+    PaintedVertex out;
+    out.position = float4(uv * 2.0 - 1.0,0,1);
+    out.uv = uv;
+    float daylight = clamp(u.windowSun * 0.65 + u.exteriorSky * 0.55, 0.0, 1.0);
+    float nightness = clamp(1.0 - daylight * 1.45, 0.0, 1.0);
+    float duskPeak = clamp(1.0 - abs(daylight - 0.42) * 2.2, 0.0, 1.0);
+
+    float wDay = smoothstep(0.35, 0.88, daylight);
+    float wNight = smoothstep(0.45, 0.95, nightness);
+    float wDusk = max(0.08, duskPeak * (1.0 - 0.45 * wDay) * (1.0 - 0.45 * wNight));
+    float wSum = max(0.001, wDay + wDusk + wNight);
+
+    float cloud = saturate(u.cloudAndWind.x);
+    float3 skyWash = mix(float3(1.0), float3(0.64, 0.78, 0.98), cloud);
+    float3 night = u.roomStyle == 1 || u.roomStyle == 2 ? float3(0.125, 0.17, 0.34) : float3(0.49, 0.46, 0.63);
+    float3 patchTodTint = (wDay * float3(1.12, 1.14, 1.18) + wDusk + wNight * night) * skyWash / wSum;
+    float4 path = sg.solarPath;
+    float4 source = sg.interiorSource;
+    float2 fromWindow = uv - u.windowRect.xy;
+    float run = fromWindow.x + (0.5-u.windowRect.x + path.x*.35) * fromWindow.y;
+    float distanceFromPane = abs(run) + 0.18*abs(fromWindow.y);
+    float sunPool = invSmoothstep(.04,.54,distanceFromPane) * path.z;
+    float3 warmth = mix(float3(1.0,.57,.31),float3(1,.95,.87),path.y);
+    float sweep = saturate(.5 + run / max(.14,2.0*u.windowRect.z) + .08*sg.windowDrift.w);
+    float passage = (sg.windowDrift.z*sweep+sg.windowDrift.y)*sweep+sg.windowDrift.x;
+    float3 windowLight = sunPool * warmth * .37 + path.w * float3(.062,.10,.18);
+    windowLight *= 1.0 + mix(.063,.17,daylight)*passage;
+    patchTodTint *= 1.0 + passage*saturate(1.12-1.83*distanceFromPane)*(.043*daylight+.024*path.w);
+    float2 lampDelta = (uv-source.xy) * float2(u.resolution.x/u.resolution.y,1.0) / max(.01,source.w);
+    float lamp = source.z * exp(-dot(lampDelta,lampDelta)*1.7);
+    patchTodTint += windowLight + float3(1,.52,.23)*lamp*.62;
+    out.illumination = float4(patchTodTint,lamp);
+    float vignette = invSmoothstep(.56,1.32,length((uv-.5)*float2(1.18,1.04)));
+    float radius = max(.12,u.fireGlowParams.z);
+    float2 fireDistance = (uv-u.fireGlowParams.xy)/float2(radius,radius*1.15);
+    float2 hearthDistance = (uv-fx.hearthArchRect.xy)/float2(.30,.24);
+    out.falloff = float3(mix(.84,1.0,vignette), exp(-dot(fireDistance,fireDistance)*1.55),
+                         exp(-dot(hearthDistance,hearthDistance)*1.75));
+    return out;
+}
+
 fragment float4 roomOilPaintingFragment(
-    FullscreenVertexOut in [[stage_in]],
+    PaintedVertex in [[stage_in]],
     texture2d<float> plateDay [[texture(0)]],
     texture2d<float> plateDusk [[texture(1)]],
     texture2d<float> plateNight [[texture(2)]],
@@ -871,24 +977,10 @@ fragment float4 roomOilPaintingFragment(
         }
         float3 ground = plateDusk.sample(s, fabric).rgb * foldLight;
         float cloud = saturate(u.cloudAndWind.x);
-        float3 skyWash = mix(float3(1.0), float3(0.64, 0.78, 0.98), cloud);
-        float3 night = u.roomStyle == 1 || u.roomStyle == 2 ? float3(0.125, 0.17, 0.34) : float3(0.49, 0.46, 0.63);
-        patchTodTint = (wDay * float3(1.12, 1.14, 1.18) + wDusk + wNight * night) * skyWash / wSum;
         float4 path = sg.solarPath;
         float4 source = sg.interiorSource;
-        float2 fromWindow = uv - u.windowRect.xy;
-        float run = fromWindow.x + (0.5-u.windowRect.x + path.x*.35) * fromWindow.y;
-        float distanceFromPane = abs(run) + 0.18*abs(fromWindow.y);
-        float sunPool = invSmoothstep(.04,.54,distanceFromPane) * path.z;
-        float3 warmth = mix(float3(1.0,.57,.31),float3(1,.95,.87),path.y);
-        float sweep = saturate(.5 + run / max(.14,2.0*u.windowRect.z) + .08*sg.windowDrift.w);
-        float passage = (sg.windowDrift.z*sweep+sg.windowDrift.y)*sweep+sg.windowDrift.x;
-        float3 windowLight = sunPool * warmth * .37 + path.w * float3(.062,.10,.18);
-        windowLight *= 1.0 + mix(.063,.17,daylight)*passage;
-        patchTodTint *= 1.0 + passage*saturate(1.12-1.83*distanceFromPane)*(.043*daylight+.024*path.w);
-        float2 lampDelta = (uv-source.xy) * float2(u.resolution.x/u.resolution.y,1.0) / max(.01,source.w);
-        float lamp = source.z * exp(-dot(lampDelta,lampDelta)*1.7);
-        patchTodTint += windowLight + float3(1,.52,.23)*lamp*.62;
+        patchTodTint = in.illumination.xyz;
+        float lamp = in.illumination.w;
         float3 wash = patchTodTint;
         float warmStroke = saturate(ground.r-ground.b);
         if (u.roomStyle == 1 || u.roomStyle == 2) {
@@ -911,7 +1003,9 @@ fragment float4 roomOilPaintingFragment(
             float darken = invSmoothstep(.5,1.55,length(hearth))*invSmoothstep(.02,.36,source.z);
             ground *= 1.0-darken*.945;
         }
-        if (sg.fireFlagsAndToe.x > 0.5 && lgSkyTex.get_width() > 4) {
+        if (sg.fireFlagsAndToe.x > 1.5) {
+            wash += .36 * lgSkyTex.sample(s,texUV).rgb;
+        } else if (sg.fireFlagsAndToe.x > 0.5 && lgKeyTex.get_width() > 4) {
             float3 key = lgKeyTex.sample(s, texUV).rgb * sg.lightGroupGains0.y * sg.keyTintAndYuleGain.xyz;
             float3 amber = lgHearthTex.sample(s, texUV).rgb * sg.lightGroupGains0.z
                          + lgCandlesTex.sample(s, texUV).rgb * sg.lightGroupGains0.w;
@@ -978,17 +1072,17 @@ fragment float4 roomOilPaintingFragment(
                 float wood = smoothstep(.05,.29,paint.r-paint.b)*invSmoothstep(.02,.15,paint.b);
                 float clearance = (1.0-.90*lead)*(1.0-.82*wood);
                 bool portrait = u.resolution.y > u.resolution.x;
-                float bars = abs(abs(pane.x)-.34);
+                float rail = paintedFrame(w,u.roomStyle,portrait);
                 if (u.roomStyle == 2) {
-                    bars = abs(pane.x + .12);
-                    float rightJamb = portrait ? .365 : .425;
-                    float aperture = smoothstep(-.079,-.025,pane.x)*invSmoothstep(rightJamb-.055,rightJamb,pane.x);
-                    clearance = mix(clearance,1.0,aperture);
+                    float gap = smoothstep(.49,.51,w.x)*invSmoothstep(portrait ? .668 : .69,portrait ? .685 : .71,w.x);
+                    float belowBeam = smoothstep(.0,.035,w.y-(portrait ? .39*w.x-.188 : .28*w.x-.161));
+                    clearance = mix(clearance,1.0,gap*belowBeam);
+                } else if (u.roomStyle == 3 && w.y < .39) {
+                    float tracery = smoothstep(.004,.033,paint.r-paint.g*.81)*invSmoothstep(.0,.08,paint.b-paint.r);
+                    rail = max(rail,tracery);
                 }
-                if (u.roomStyle == 0 || u.roomStyle == 3) bars = portrait ? bars : abs(pane.x);
-                float rail = invSmoothstep(.018,.046,bars);
                 float4 view = exterior.sample(s,w);
-                float paneCoverage = clearance*(1.0-.96*rail);
+                float paneCoverage = clearance*(1.0-rail);
                 glassMask *= mix(paneCoverage,1.0,view.a);
                 float3 transmitted = view.rgb;
                 float reflection = sg.interiorSource.z*(1.0-daylight)*(1.0-view.a);
@@ -1072,14 +1166,16 @@ fragment float4 roomOilPaintingFragment(
 
     bool drawLead = dogCoversPixel(uv, r);
     bool drawGuest = supportsGuest && dogCoversPixel(uv, guest);
-    bool depthNeeded = oakSheenMask > 0.0 || abs(fx.passage.z) > 0.001 || fx.summerFirefliesWeight > 0.05
+    float2 passageOffset = (uv - fx.passage.xy) * float2(u.resolution.x / u.resolution.y, 1.0);
+    bool corridor = abs(fx.passage.z) > .001 && dot(passageOffset,passageOffset) < .0036;
+    bool fireflyArea = fx.summerFirefliesWeight > 0.05 && uv.x > .43 && uv.x < .95 && uv.y < .58 && uv.y > .017;
+    bool depthNeeded = oakSheenMask > 0.0 || corridor || fireflyArea
         || drawLead || drawGuest;
     float roomDepthM = (depthNeeded && sceneDepth16.get_width() > 4)
         ? mix(r.depthMinM, r.depthMaxM, sceneDepth16.sample(s, texUV).r)
         : 10.0;
-    if (abs(fx.passage.z) > 0.001 && roomDepthM > 8.0) {
-        float2 delta = (uv - fx.passage.xy) * float2(u.resolution.x / u.resolution.y, 1.0);
-        float light = dot(delta, delta);
+    if (corridor && roomDepthM > 8.0) {
+        float light = dot(passageOffset, passageOffset);
         float halo = exp(-light * 3800.0);
         float pin = exp(-light * 85000.0);
         col += float3(1.0, 0.48, 0.17) * max(fx.passage.z, 0.0) * (0.035 * halo + 0.32 * pin);
@@ -1129,10 +1225,7 @@ fragment float4 roomOilPaintingFragment(
     } else if (u.fireGlowParams.w > 0.5) {
         float slowOctave = 0.55 * sin(smoothT * 2.1) + 0.45 * sin(smoothT * 4.7 + 1.3);
         float warmPulse = 1.0 + slowOctave * 0.055 * u.hearthFire;
-        float2 glowCenter = u.fireGlowParams.xy;
-        float glowRadius = max(0.12, u.fireGlowParams.z);
-        float glowDist = length((uv - glowCenter) / float2(glowRadius, glowRadius * 1.15));
-        float fireFalloff = exp(-glowDist * glowDist * 1.55);
+        float fireFalloff = in.falloff.y;
         col *= mix(float3(1.0), float3(warmPulse, 1.0 + (warmPulse - 1.0) * 0.65, 1.0 + (warmPulse - 1.0) * 0.25), fireFalloff);
     }
 
@@ -1144,8 +1237,7 @@ fragment float4 roomOilPaintingFragment(
 
         if (activeGothicHearth) {
             float hearthBreath = fx.hearthPulse;
-            float2 hDist = (uv - fbCenter) / float2(0.30, 0.24);
-            float hFall = exp(-dot(hDist, hDist) * 1.75);
+            float hFall = in.falloff.z;
             col *= mix(float3(1.0), float3(1.0 + hearthBreath * 0.075 * fireAmt, 1.0 + hearthBreath * 0.048 * fireAmt, 1.0 + hearthBreath * 0.018 * fireAmt), hFall);
         }
 
@@ -1310,7 +1402,7 @@ fragment float4 roomOilPaintingFragment(
         col += float3(0.42, 0.56, 0.88) * ribRim * galaxyActive * 0.42;
     }
 
-    if (fx.summerFirefliesWeight > 0.05 && roomDepthM > 2.4) {
+    if (fireflyArea && roomDepthM > 2.4) {
         float fireflyDepthVis = smoothstep(2.4, 3.2, roomDepthM);
         for (int f = 0; f < 2; ++f) {
             float ff = float(f);
@@ -1344,9 +1436,7 @@ fragment float4 roomOilPaintingFragment(
     }
 
     col += spectralLight(uv, u);
-    float vig = invSmoothstep(0.56, 1.32, length((uv - 0.5) * float2(1.18, 1.04)));
-    col *= mix(0.84, 1.0, vig);
-
+    col *= in.falloff.x;
     col *= sg.displayWhitePoint.xyz;
 
     float nightToe = sg.fireFlagsAndToe.w * (wNight / wSum);
@@ -1357,9 +1447,7 @@ fragment float4 roomOilPaintingFragment(
     float paperHeight = canvas.r;
     col *= mix(1.0 - u.grainStrength * 0.65, 1.0 + u.grainStrength * 0.50, paperHeight);
 
-    float3 encoded = linearToSRGB(clamp(col, 0.0, 1.0));
-    float dither = (hash21(uv * u.resolution) - 0.5) * (1.0 / 255.0);
-    return float4(clamp(encoded + dither, 0.0, 1.0), 1.0);
+    return displayColor(col,in.position.xy);
 }
 
 struct CanineSection {
@@ -1376,6 +1464,8 @@ struct CanineVertex {
     float3 portrait;
     float bindWeight;
     float material [[flat]];
+    float tip;
+    float3 secondBrush;
 };
 
 vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id]],
@@ -1383,9 +1473,10 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
                                   constant float4x4 &transform [[buffer(1)]],
                                   constant float4 &frame [[buffer(2)]],
                                   constant float4 &face [[buffer(3)]],
-                                  constant float4 &bind [[buffer(4)]]) {
+                                  constant float4 &bind [[buffer(4)]],
+                                  constant float2 &spine [[buffer(5)]]) {
     CanineSection ring = rings[strip * 2 + (id & 1)];
-    float a = float(id >> 1) * 0.3926990817;
+    float a = float(id >> 1) * 0.2617993878;
     float3 radius = ring.axis.xyz * cos(a) + ring.lateral.xyz * sin(a);
     float4 clip = transform * float4(ring.center.xyz + radius, 1.0);
     float2 local = (clip.xy / clip.w * 0.5 + 0.5 - frame.xy) / frame.zw;
@@ -1420,7 +1511,9 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
         bool rear = ring.mapping.w < 0;
         float along = abs(ring.mapping.w) - .01;
         float2 origin = rear ? float2(.285,.591) : float2(.606,.698);
-        float2 fiber = float2(radius.x*1.17 - radius.z*.72, -radius.y*.78);
+        float2 fiber = float2(.72*radius.x-.85*radius.z,-.61*radius.y+.38*radius.x);
+        float stride = smoothstep(.30,.91,along);
+        fiber.x += stride*(rear ? -.029 : .018);
         float2 brush = origin + float2(.047*along,along*(rear ? .275 : .169)) + fiber;
         out.portrait = float3(brush,mix(.58, .93,paint-2.0));
     } else if (paint > 0.0) {
@@ -1431,6 +1524,39 @@ vertex CanineVertex canineVertex(uint id [[vertex_id]], uint strip [[instance_id
         float bib = .644 + .63 * (torso.y-.482);
         torso.y = mix(torso.y,bib,smoothstep(.536,.616,torso.x));
         out.portrait = float3(torso,paint);
+    }
+    out.secondBrush = float3(0);
+    bool upperLeg = paint >= 2.0;
+    float join = upperLeg ? invSmoothstep(.085,.285,abs(ring.mapping.w)) : 1.0-saturate(paint);
+    if (upperLeg || (paint >= 0 && ring.center.w == 0)) {
+        float back = mix(spine.x,spine.y,smoothstep(-.21,.13,localPoint.x));
+        float2 coatUV = float2(.5+localPoint.x*.91-.23*localPoint.z,.618+back-localPoint.y);
+        out.uv = mix(out.uv,coatUV,join);
+        float flank = smoothstep(-.35,-.27,localPoint.x)*invSmoothstep(.13,.21,localPoint.x);
+        float2 spots = float2(.382+.88*localPoint.x-.24*localPoint.z,.628+.98*(back-localPoint.y));
+        spots.y += .09*smoothstep(.46,.57,spots.x);
+        float rump = invSmoothstep(-.32,-.20,localPoint.x);
+        float2 hindUV = float2(.272-.94*localPoint.z,.639+.89*(spine.x-localPoint.y));
+        float split = rump * (1.0-saturate(paint)) * (1.0-bind.y);
+        if (upperLeg) {
+            split = join * (1.0-bind.y);
+            out.secondBrush = float3(mix(spots,hindUV,rump),split);
+        } else {
+            out.secondBrush = float3(hindUV,split);
+        }
+        float coverage = .86*max(flank,rump)*join;
+        float3 movingCoat = float3(spots,coverage);
+        if (upperLeg) {
+            out.portrait.z = mix(out.portrait.z,coverage,join);
+        } else {
+            out.portrait = mix(movingCoat,out.portrait,saturate(paint));
+        }
+        radius = mix(radius,float3(localPoint.x*.067,localPoint.y-back,localPoint.z),join);
+    }
+    out.tip = ring.center.w == 5 ? ring.mapping.w : 0;
+    if (ring.center.w == 5) {
+        float2 tangentUV = float2(-ring.mapping.y,ring.mapping.x);
+        out.uv += tangentUV * (.47*sin(a) + .15*sin(2.0*a));
     }
     out.bindWeight = bind.y;
     if (bind.y > 0) {
@@ -1453,9 +1579,14 @@ fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [
     float2 mapped = painted != 0 ? in.uv * float2(1.017, 1.03) - float2(0.009, 0.052) : in.uv;
     float4 fur = coat.sample(s, mapped);
     float2 ivory = painted != 0 ? float2(0.32, 0.528) : float2(0.35, 0.645);
-    float3 pale = coat.sample(s, ivory + fract(in.uv * 5.0) * 0.029).rgb;
+    float2 grain = 1.0-abs(fract(in.uv * 2.5)*2.0-1.0);
+    float3 pale = coat.sample(s, ivory + grain * 0.029).rgb;
     float3 color = mix(pale, fur.rgb, fur.a);
-    if (in.material > 3.5) color = mix(pale, color, 0.23);
+    if (in.material > 4.5) {
+        float3 dark = mix(float3(.039,.021,.063),color,.51);
+        float edge = dot(color,float3(.25,.64,.11))-.32;
+        color = mix(dark,mix(pale,color,.48),smoothstep(.42,.84,in.tip+.14*edge));
+    } else if (in.material > 3.5) color = mix(pale, color, 0.23);
     else if (in.material > 2.5) color = float3(0.78, 0.63, 0.43);
     else if (in.material > 1.5) color = painted != 0 ? mix(float3(0.039, 0.021, 0.063), color, 0.36) : mix(float3(0.035, 0.032, 0.031), color, 0.22);
     else if (in.material > 0.5) color = float3(0.008, 0.006, 0.005);
@@ -1463,6 +1594,10 @@ fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [
     color *= 0.84 + 0.28 * n.y + 0.09 * n.x;
     if (painted == 2 && in.portrait.z > .001) {
         float4 detail = portrait.sample(s,in.portrait.xy);
+        if (in.secondBrush.z > .001) {
+            float4 other = portrait.sample(s,in.secondBrush.xy);
+            detail = mix(detail,other,in.secondBrush.z);
+        }
         if (detail.a < .43 * in.bindWeight) discard_fragment();
         if (closure > .001 && in.portrait.y < .5) {
             float2 eye = in.portrait.x < .73 ? float2(.669,.459) : float2(.793,.453);
@@ -1472,4 +1607,146 @@ fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [
         color = mix(color,detail.rgb,detail.a*in.portrait.z);
     }
     return float4(color,1);
+}
+
+struct SkinPoint {
+    short2 xy;
+    short2 zMaterial;
+    char4 normal;
+    uchar4 joints;
+    uchar4 weights;
+};
+
+struct SkinVarying {
+    float4 position [[position]];
+    float3 rest;
+    float3 normal;
+    float material [[flat]];
+    float contact;
+};
+
+vertex SkinVarying skinVertex(uint id [[vertex_id]], device const SkinPoint *points [[buffer(0)]],
+        constant float4x4 &transform [[buffer(1)]], constant float4 &frame [[buffer(2)]],
+        constant float4x4 *bones [[buffer(3)]], constant float2 &expression [[buffer(4)]],
+        constant float4 *pads [[buffer(5)]]) {
+    float blink = expression.x;
+    SkinPoint point = points[id];
+    float3 p = float3(float2(point.xy),float(point.zMaterial.x)) / 32768.0;
+    float material = float(point.zMaterial.y);
+    float4 w = float4(point.weights) / 255.0;
+    uchar4 j = point.joints;
+    float4x4 skin = bones[j.x]*w.x + bones[j.y]*w.y;
+    if (point.weights.z != 0) skin += bones[j.z]*w.z + bones[j.w]*w.w;
+    SkinVarying out;
+    out.rest = p;
+    out.material = material;
+    if (material == 1 || (material == 3 && p.y > .61)) {
+        p.y = mix(.639+(p.y-.639)*1.31,.6385,blink*.97);
+        p.z *= 1.028;
+        p.x += .0014;
+        p.x -= blink*.0025;
+    }
+    float3 n = float3(point.normal.xyz) / 127.0;
+    float3 x = skin[0].xyz, y = skin[1].xyz, z = skin[2].xyz;
+    float3 areaNormal = cross(y,z)*n.x + cross(z,x)*n.y + cross(x,y)*n.z;
+    float3 rotated = (skin * float4(n,0)).xyz;
+    out.normal = dot(areaNormal,rotated) > .0001 ? areaNormal : rotated;
+    float4 posed = skin * float4(p,1);
+    float body = invSmoothstep(.49,.575,p.y);
+    float underside = invSmoothstep(.34,.45,p.y)*smoothstep(.14,.26,p.y);
+    float tuck = expression.y*body;
+    posed.y -= tuck*(.002+.024*underside);
+    posed.z *= 1.0+tuck*.105;
+    posed.y = max(-.002,posed.y);
+    out.contact = 0;
+    if (p.y > .105 && p.y < .49 && material == 0) {
+        uint side = p.z > 0 ? 2u : 0u;
+        float3 rear = posed.xyz - pads[side].xyz;
+        float3 front = posed.xyz - pads[side+1].xyz;
+        float nearest = min(dot(rear,rear), dot(front,front));
+        out.contact = smoothstep(.105,.17,p.y) * invSmoothstep(.0009,.009,nearest);
+    }
+    float4 clip = transform * posed;
+    float2 local = (clip.xy / clip.w * .5 + .5 - frame.xy) / frame.zw;
+    bool ortho = transform[0].w == 0 && transform[1].w == 0 && transform[2].w == 0;
+    float depth = ortho ? clip.z : (clip.w - transform[3].w) * .44 + .5 * clip.w;
+    out.position = float4((local*2.0-float2(0,.6))*clip.w,depth,clip.w);
+    return out;
+}
+
+inline float furSpot(float2 local, float radius) {
+    return 1.0-smoothstep(radius*.72,radius*1.19,length(local));
+}
+
+fragment float4 skinPigment(SkinVarying in [[stage_in]], constant float &blink [[buffer(1)]],
+                            texture2d<float> portrait [[texture(1)]]) {
+    constexpr sampler paint(filter::linear, address::clamp_to_edge);
+    float3 p = in.rest;
+    float3 n = in.normal * rsqrt(max(.000001,dot(in.normal,in.normal)));
+    float side = abs(p.z);
+    float2 brush = float2(p.x-.47*p.z,p.y+.24*p.x+.21*p.z);
+    float stroke = valueNoise(brush*float2(117,264))-.5;
+    float wash = valueNoise(brush*51.0)-.5;
+    float edge = wash*.016+stroke*.008;
+    float light = .79+.21*n.y+.085*n.x+.085*wash+.115*stroke;
+    if (in.material == 1) {
+        float2 eye = float2((side-.045)*.72,p.y-.639);
+        float iris = smoothstep(.0033,.0052,length(eye))*invSmoothstep(.006,.009,length(eye));
+        iris *= invSmoothstep(-.003,.005,eye.y);
+        float3 amber = mix(float3(.006,.004,.004),float3(.179,.063,.016),iris);
+        float glint = furSpot(eye-float2(.0019,.0021),.0015);
+        return float4(amber*(1.0-.9*blink)+glint*(1.0-blink)*.57,1);
+    }
+    if (in.material > 1.5) {
+        float shine = in.material == 2 ? .048*pow(saturate(n.y*.84+n.x*.53),6.0) : 0.0;
+        return float4((in.material == 3 ? float3(.066,.044,.046) : float3(.012,.009,.014))*light+shine,1);
+    }
+    float saddle = .098-abs(p.x-.081+(p.y-.41)*.21)+edge;
+    float ink = smoothstep(-.008,.008,saddle)*smoothstep(.303,.352,p.y+edge);
+    float2 flank = (p.xy-float2(-.155,.411))*float2(.88,1.14);
+    float patch = furSpot(flank,.074+edge);
+    ink = max(ink,patch*smoothstep(-.02,.055,p.z));
+    float rump = smoothstep(.199,.24,-p.x+edge)*smoothstep(.32,.39,p.y+edge);
+    ink = max(ink,rump);
+    if (p.x < -.31) ink = 1.0-smoothstep(.496,.542,p.y+edge);
+    float hood = smoothstep(.529,.552,p.y+edge+(p.x-.31)*.25);
+    float front = smoothstep(.325,.391,p.x);
+    float blaze = .020+.014*smoothstep(.642,.691,p.y)+.040*(1.0-smoothstep(.592,.633,p.y));
+    float white = front*(1.0-smoothstep(blaze-.004,blaze+.004,side+edge*.55));
+    ink = max(ink,hood*(1.0-white));
+    float2 cell = (p.y > .54 ? float2(p.z+.23*p.x,p.y-.46*p.x)*46.0 : brush*28.0);
+    float2 seed = floor(cell);
+    float2 offset = float2(hash21(seed),hash21(seed+17.3))*.56+.22;
+    float speck = furSpot(fract(cell)-offset,.115+.18*hash21(seed+5.4));
+    float density = p.y > .54 ? .53 : (p.y < .24 ? .47 : .36);
+    float ticking = speck*smoothstep(1.0-density,1.0-density+.19,hash21(seed+8.6));
+    ink = max(ink,ticking*.91);
+    float3 ivory = float3(.86,.794,.684);
+    float3 charcoal = float3(.032,.029,.044)+float3(.024,.026,.04)*saturate(n.y);
+    float2 swatch = float2(p.x+.31*p.y-.58*p.z, p.y-.32*p.x+.36*p.z);
+    swatch += float2(edge*.52, .006*stroke);
+    float2 paleUV = float2(.286,.75) + swatch*float2(.239,-.298);
+    float2 darkUV = float2(.465,.79) + swatch*float2(.19,-.385);
+    paleUV = clamp(paleUV,float2(.157,.515),float2(.39,.806));
+    darkUV = clamp(darkUV,float2(.431,.511),float2(.537,.782));
+    float3 whitePaint = portrait.sample(paint,paleUV).rgb;
+    float3 blackPaint = portrait.sample(paint,darkUV).rgb;
+    float3 pigment = mix(mix(ivory,whitePaint,.66),mix(charcoal,blackPaint,.64),ink);
+    float2 cheekUV = float2(.731-1.38*p.z,.458-1.50*(p.y-.64)+.71*max(0.0,p.x-.42));
+    float cheek = smoothstep(.32,.40,p.x)*smoothstep(.51,.557,p.y);
+    float2 orbit = (cheekUV-float2(p.z>0 ? .669 : .793,.457))/float2(.034,.024);
+    cheek *= smoothstep(.95,1.5,length(orbit));
+    cheek *= invSmoothstep(.453,.48,p.x);
+    if (cheek > .001) {
+        float4 facePaint = portrait.sample(paint,cheekUV);
+        pigment = mix(pigment,facePaint.rgb,cheek*facePaint.a*.81);
+    }
+    if (p.y > .663) {
+        float2 earUV = float2(.722-1.55*p.z,.412-1.28*(p.y-.67));
+        float4 earPaint = portrait.sample(paint,earUV);
+        pigment = mix(pigment,earPaint.rgb,earPaint.a*smoothstep(.663,.714,p.y)*.87);
+    }
+    float rim = smoothstep(.66,.75,p.y) * smoothstep(.3,.33,p.x);
+    pigment += float3(.051,.018,.015)*rim;
+    return float4(pigment*light*(1.0-.38*in.contact),1);
 }

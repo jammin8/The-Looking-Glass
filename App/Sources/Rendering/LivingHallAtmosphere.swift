@@ -161,7 +161,7 @@ final class LivingHallAtmosphereController {
         resolvedSeason: HallSeasonMode,
         isYuleTreeVisible: Bool = true,
         isPortrait: Bool,
-        roamingZone: String,
+        withinBreathReach: Bool,
         breathPhase: Double,
         hasYuleLightGroup: Bool,
         projectedBreathPaneUV: SIMD2<Float>? = nil,
@@ -219,7 +219,7 @@ final class LivingHallAtmosphereController {
 
         let outdoorTempC = snapshot.weather.temperatureCelsius ?? (isWinter ? 2.0 : 12.0)
         let isColdEnoughForBreath = outdoorTempC < 7.0
-        let atColdWindow = (roamingZone == "window_seat") && isColdEnoughForBreath
+        let atColdWindow = withinBreathReach && isColdEnoughForBreath
         let exhaleProgress = max(0.0, min(1.0, (breathPhase - 0.34) / 0.60))
         let exhalePulse = atColdWindow ? Float(sin(exhaleProgress * .pi)) : 0
         if atColdWindow {

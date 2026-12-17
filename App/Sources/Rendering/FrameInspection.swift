@@ -27,16 +27,17 @@ final class FrameInspection {
     private var index = 0
     private let moments = [6.0, 24.0, 27.12, 27.5, 27.91, 28.55, 29.8]
     private var requestedWalk = false
+    private let windowWalk = ProcessInfo.processInfo.environment["LG_INSPECT_WINDOW_WALK"] == "1"
     private let jumping = ProcessInfo.processInfo.environment["LG_INSPECT_JUMP"] == "1"
     private var returning = false
 
     func jumpDestination(at seconds: Double) -> String? {
-        guard enabled, route, jumping else { return nil }
+        guard enabled, route, jumping || windowWalk else { return nil }
         if !requestedWalk, seconds >= 3 {
             requestedWalk = true
-            return "persian_rug"
+            return windowWalk ? "window_seat" : "persian_rug"
         }
-        if requestedWalk, !returning, seconds >= 10 {
+        if requestedWalk, !returning, seconds >= (windowWalk ? 15 : 10) {
             returning = true
             return "daybed"
         }
@@ -62,8 +63,9 @@ final class FrameInspection {
         var source = texture
         let temporarySlot: DispatchSemaphore?
         if route {
+            if windowWalk && sparse && elapsed < 2 + Double(index) * 0.25 { return }
             if transitions && !(2.85...4.25).contains(elapsed) && !(13.4...16.3).contains(elapsed) { return }
-            if sparse && !transitions && (index >= routeMoments.count || elapsed < routeMoments[index]) { return }
+            if sparse && !transitions && !windowWalk && (index >= routeMoments.count || elapsed < routeMoments[index]) { return }
             guard elapsed >= 2, elapsed < (jumping ? 18 : 27), index < 760, pending.wait(timeout: .now()) == .success else { return }
             temporarySlot = pending
             width /= 2
@@ -76,7 +78,11 @@ final class FrameInspection {
                 scaler = MPSImageBilinearScale(device: texture.device)
             }
             guard let reduced, let scaler else { pending.signal(); return }
-            scaler.encode(commandBuffer: command, sourceTexture: texture, destinationTexture: reduced)
+            guard let encoded = texture.makeTextureView(pixelFormat: .bgra8Unorm) else {
+                pending.signal()
+                return
+            }
+            scaler.encode(commandBuffer: command, sourceTexture: encoded, destinationTexture: reduced)
             source = reduced
             filename = String(format: "route-%08d.jpg", Int(elapsed * 1000))
         } else if gait {

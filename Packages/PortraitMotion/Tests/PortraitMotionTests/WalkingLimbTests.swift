@@ -1,8 +1,33 @@
+import Foundation
 import Testing
 import PortraitMotion
 
 @Suite("Distance driven four beat gait")
 struct WalkingLimbTests {
+    @Test func toePivotStaysPlanted() {
+        for id in LimbID.allCases {
+            let hind = id == .rearLeft || id == .rearRight
+            let reach: Float = hind ? 0.040 : 0.038
+            var highest: Float = 0
+            var previous: Float?
+            for tick in 0...500 {
+                let limb = WalkingLimb(id, distance: Double(tick) * Double(GroundStride.length) / 500)
+                let offset = limb.heelOffset(drive: 1)
+                let angle = limb.pushOff
+                if let previous { #expect(abs(previous-angle) < 0.01) }
+                previous = angle
+                #expect(limb.heelOffset(drive: 0) == .zero)
+                if limb.planted {
+                    highest = max(highest, offset.y)
+                    #expect(abs(offset.x + reach*cos(angle) + 0.026*sin(angle) - reach) < 0.00001)
+                    #expect(abs(offset.y + reach*sin(angle) - 0.026*cos(angle) + 0.026) < 0.00001)
+                }
+                if limb.swing > 0.4 { #expect(angle == 0) }
+            }
+            #expect(highest > 0.007)
+        }
+    }
+
     @Test func contacts() {
         let length = Double(GroundStride.length)
         for (index, limb) in [LimbID.rearLeft, .frontLeft, .rearRight, .frontRight].enumerated() {

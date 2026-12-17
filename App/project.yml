@@ -41,6 +41,8 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: Sources
+      - path: Resources/Canine.skin
+        buildPhase: resources
       - path: Resources/Rooms
         optional: true
         buildPhase: resources

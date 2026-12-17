@@ -199,3 +199,170 @@ func cameraRegistrationHoldsUntilUnfolding(rest: Float, fps: Int) {
         }
     }
 }
+
+@Test func weightFollowsSupportingFeet() {
+    for (cycle, side) in [(Float(0.29), Float(-1)), (0.79, 1)] {
+        var motion = CanineMotion()
+        motion.advance(meters: GroundStride.length * cycle, jumping: false, seconds: 0.3)
+        let rear = CaninePose(motion: motion, flight: 0, compression: 0, seconds: 0)
+        #expect(rear.pelvisShift * side > 0.012)
+        #expect(abs(rear.ribShift) < 0.003)
+        motion.advance(meters: GroundStride.length * 0.27, jumping: false, seconds: 0.3)
+        let front = CaninePose(motion: motion, flight: 0, compression: 0, seconds: 0)
+        #expect(front.ribShift * side > 0.009)
+        #expect(abs(front.neckShift) < abs(front.ribShift))
+        let flight = CaninePose(motion: motion, flight: 0.5, compression: 0, seconds: 0)
+        #expect(abs(flight.pelvisShift) + abs(flight.ribShift) < 0.00001)
+    }
+}
+
+@Test func toesRollOnlyDuringRecovery() {
+    for id in LimbID.allCases {
+        let steps = (0...200).map { WalkingLimb(id, distance: Double(GroundStride.length) * Double($0) / 200) }
+        #expect(steps.filter(\.planted).allSatisfy { $0.toePitch == 0 })
+        #expect(steps.contains { $0.toePitch < -0.2 })
+        #expect(steps.contains { $0.toePitch > 0.03 })
+        #expect(steps.allSatisfy { abs($0.toePitch) < 0.45 })
+    }
+}
+
+@Test(arguments: [12, 30, 60])
+func braceBeforeUnfolding(fps: Int) {
+    var dog = CanineMotion()
+    let dt = 1 / Float(fps)
+    for moving in [true, false] {
+        var peak: Float = 0
+        for _ in 0..<(fps * 2) {
+            _ = dog.steer(toward: 0, moving: moving, seconds: dt)
+            let p = CaninePose(motion: dog, flight: 0, compression: 0, seconds: 0)
+            peak = max(peak, p.chestReach)
+            if p.rise > 0.09 && p.rise < 0.18 {
+                #expect(p.headLead > 0)
+                #expect(p.foldedPaw(hind: false, near: false) == 1)
+            }
+            for hind in [true, false] {
+                let left = p.unfoldingPaw(hind: hind, near: false)
+                let right = p.unfoldingPaw(hind: hind, near: true)
+                let shift = p.supportShift(hind: hind)
+                #expect((left.y - right.y) * shift >= 0)
+                #expect(abs(shift) <= 0.015)
+                if left.y == 0 && right.y == 0 { #expect(shift == 0) }
+                if left.y > 0 && right.y > 0 { #expect(min(left.y,right.y) < 0.019) }
+            }
+            if p.rise == 0 || p.rise == 1 {
+                #expect(p.headLead == 0 && p.chestReach == 0)
+            }
+        }
+        #expect(peak > 0.021)
+    }
+}
+
+@Test(arguments: [30, 60])
+func pawTravelDuringRise(fps: Int) {
+    for hind in [true, false] {
+        for near in [true, false] {
+            var dog = CanineMotion()
+            var last: Float?
+            for moving in [true, false] {
+                for _ in 0..<(fps * 2) {
+                    _ = dog.steer(toward: 0, moving: moving, seconds: 1 / Float(fps))
+                    let pose = CaninePose(motion: dog, flight: 0, compression: 0, seconds: 0)
+                    let paw = pose.unfoldingPaw(hind: hind, near: near)
+                    let folded = pose.foldedPaw(hind: hind, near: near)
+                    let position = paw.x + folded * (hind ? 0.063 : 0.069)
+                    if let last {
+                        #expect(abs(position - last) * Float(fps) < 1.35)
+                        #expect(moving ? position <= last : position >= last)
+                    }
+                    last = position
+                }
+            }
+        }
+    }
+}
+
+@Test(arguments: [10, 12, 30, 60])
+func cushionPivotWaitsForSupport(fps: Int) {
+    let dt = 1 / Float(fps)
+    var dog = CanineMotion()
+    let rest: Float = -0.34
+    for moving in [true, false] {
+        for _ in 0..<(fps * 3) {
+            let heading = dog.cushionHeading(toward: moving ? 2.7 : rest, rest: rest)
+            let speed = dog.steer(toward: heading, moving: moving, seconds: dt)
+            dog.advance(meters: speed * dt * 0.6, jumping: false, seconds: dt)
+            let pose = CaninePose(motion: dog, flight: 0, compression: 0, seconds: 0)
+            if pose.rise < 0.716 {
+                #expect(pose.footDrive == 0)
+                #expect(abs((dog.heading ?? rest) - rest) < 0.23)
+            }
+            if pose.rise < 0.4 { #expect(abs(dog.pivot) < 0.01) }
+        }
+        #expect(dog.rise == (moving ? 1 : 0))
+    }
+}
+
+@Test func flightDoesNotInheritStride() {
+    var dog = CanineMotion()
+    for _ in 0..<30 {
+        _ = dog.steer(toward: 0, moving: true, seconds: 1 / 30)
+        dog.advance(meters: 0.02, jumping: false, seconds: 1 / 30)
+    }
+    let leap = BedTraversal(rise: -0.5, distance: 2)
+    let sample = leap.sample(progress: 0.8)
+    let pose = CaninePose(motion: dog, flight: sample.flight, compression: sample.compression, seconds: 2, action: sample.action)
+    #expect(dog.drive > 0.95)
+    #expect(sample.action != nil)
+    #expect(pose.footDrive == 0)
+}
+
+@Test func restGesturesReleaseBeforeWalking() {
+    var motion = CanineMotion()
+    func sample(_ t: Float, sitting: Bool = false) -> CaninePose {
+        CaninePose(motion: motion, flight: 0, compression: 0, seconds: t, sitting: sitting,
+                   thump: 1, adjustment: -1)
+    }
+    let reclined = sample(0)
+    #expect(reclined.head == sample(0.7).head)
+    #expect(reclined.tailLift == 1)
+    #expect(reclined.restShift < 0)
+    #expect(sample(0, sitting: true).tailLift == 0)
+    var previous = reclined.tailLift
+    for _ in 0..<30 {
+        _ = motion.steer(toward: 0, moving: true, seconds: 1 / 30)
+        let pose = sample(1)
+        #expect(pose.tailLift <= previous)
+        previous = pose.tailLift
+        if pose.rise >= 0.37 {
+            #expect(pose.restShift == 0)
+            #expect(pose.tailLift == 0)
+        }
+    }
+}
+
+@Test
+func firstRearKneeTracksHipDuringDeepFlexion() {
+    let solved = SIMD3<Float>(-0.138, 0.05, -0.14)
+    var dog = CanineMotion()
+    var guidedSamples = 0
+    var previous = solved
+    for _ in 0..<1000 {
+        _ = dog.steer(toward: 0, moving: true, seconds: 0.001)
+        let pose = CaninePose(motion: dog, flight: 0, compression: 0, seconds: 0)
+        let hipZ = -0.07 + pose.supportShift(hind: true)
+        let knee = pose.guidedRearKnee(solved, hipZ: hipZ, near: false)
+        #expect(pose.guidedRearKnee(solved, hipZ: hipZ, near: true) == solved)
+        if pose.rise <= 0.385 || pose.rise >= 0.695 {
+            #expect(knee == solved)
+        }
+        if (0.47...0.57).contains(pose.rise) {
+            #expect(abs(knee.z - hipZ) < 0.004)
+            #expect(knee.y > 0.097)
+            guidedSamples += 1
+        }
+        let delta = knee - previous
+        #expect(max(abs(delta.x), abs(delta.y), abs(delta.z)) < 0.002)
+        previous = knee
+    }
+    #expect(guidedSamples > 80)
+}
