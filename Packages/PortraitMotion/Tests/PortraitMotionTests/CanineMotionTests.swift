@@ -225,3 +225,34 @@ func cameraRegistrationHoldsUntilUnfolding(rest: Float, fps: Int) {
         #expect(steps.allSatisfy { abs($0.toePitch) < 0.45 })
     }
 }
+
+@Test(arguments: [12, 30, 60])
+func braceBeforeUnfolding(fps: Int) {
+    var dog = CanineMotion()
+    let dt = 1 / Float(fps)
+    for moving in [true, false] {
+        var peak: Float = 0
+        for _ in 0..<(fps * 2) {
+            _ = dog.steer(toward: 0, moving: moving, seconds: dt)
+            let p = CaninePose(motion: dog, flight: 0, compression: 0, seconds: 0)
+            peak = max(peak, p.chestReach)
+            if p.rise > 0.09 && p.rise < 0.18 {
+                #expect(p.headLead > 0)
+                #expect(p.foldedPaw(hind: false, near: false) == 1)
+            }
+            for hind in [true, false] {
+                let left = p.unfoldingPaw(hind: hind, near: false)
+                let right = p.unfoldingPaw(hind: hind, near: true)
+                let shift = p.supportShift(hind: hind)
+                #expect((left.y - right.y) * shift >= 0)
+                #expect(abs(shift) <= 0.015)
+                if left.y == 0 && right.y == 0 { #expect(shift == 0) }
+                if left.y > 0 && right.y > 0 { #expect(min(left.y,right.y) < 0.019) }
+            }
+            if p.rise == 0 || p.rise == 1 {
+                #expect(p.headLead == 0 && p.chestReach == 0)
+            }
+        }
+        #expect(peak > 0.021)
+    }
+}

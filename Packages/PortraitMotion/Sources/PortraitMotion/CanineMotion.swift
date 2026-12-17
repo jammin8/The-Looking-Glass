@@ -73,14 +73,33 @@ public struct CaninePose: Sendable {
     public let drive: Float
     public let rise: Float
 
+    public func foldedPaw(hind: Bool, near: Bool) -> Float {
+        let start: Float = (hind ? 0.403 : 0.183) + (near ? 0.112 : 0)
+        return 1 - CanineMotion.ease((rise - start) / (hind ? 0.193 : 0.175))
+    }
+
     public func unfoldingPaw(hind: Bool, near: Bool) -> SIMD2<Float> {
-        let delay: Float = near ? 0.065 : 0
-        let start: Float = (hind ? 0.39 : 0.22) + delay
-        let duration: Float = hind ? 0.25 : 0.21
-        let phase = CanineMotion.ease((rise - start) / duration)
+        let folded = foldedPaw(hind: hind, near: near)
         let reach: Float = hind ? 0.073 : 0.089
         let clearance: Float = hind ? 0.024 : 0.032
-        return SIMD2(reach * (1 - phase), clearance * 4 * phase * (1 - phase))
+        let travel = CanineMotion.ease(folded)
+        return SIMD2(reach * travel, clearance * 4 * folded * (1 - folded))
+    }
+
+    public func supportShift(hind: Bool) -> Float {
+        func unload(_ near: Bool) -> Float {
+            let fold = foldedPaw(hind: hind, near: near)
+            return 4 * fold * (1 - fold)
+        }
+        return (unload(false) - unload(true)) * (hind ? 0.012 : 0.015)
+    }
+
+    public var chestReach: Float {
+        CanineMotion.ease((rise - 0.12) / 0.32) * (1 - CanineMotion.ease((rise - 0.46) / 0.43)) * 0.022
+    }
+
+    public var headLead: Float {
+        CanineMotion.ease(rise / 0.23) * (1 - CanineMotion.ease((rise - 0.26) / 0.39))
     }
 
     public init(motion: CanineMotion, flight: Float, compression: Float, seconds: Float, landing: Float = 0, action: JumpAction? = nil, gaze: Float = 0, sitting: Bool = false) {

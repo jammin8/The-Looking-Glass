@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Let Thunder lift his head before he stands, brace through the supporting paws and turn through the neck and spine. Stagger each foot’s release and move the cushion pressure with his weight.
 - Give the hind paws clearance around the haunch while rising and fill out the front wrists. Compare benchmark intervals with the active frame rate, including the 10 fps night setting.
 - Rebind Thunder’s lower legs so the wrists and hocks carry the bend. Preserve more paw volume on soft surfaces and roll each foot over its toes at push-off.
 - Interpolate the vignette and fire glow with room lighting. Give 30 fps motion a separate presentation deadline on the 60 Hz mini 5.

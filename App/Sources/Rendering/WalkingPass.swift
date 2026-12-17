@@ -260,10 +260,13 @@ private struct CoatMesh {
         let socket = pose.stride.socket(id)
         let glide = (Float(limb.root.z) - 0.5 - x) * pose.drive
         let haunch = CanineMotion.ease((pose.shoulder - pose.hip - 0.055) / 0.155)
-        let seat = haunch * (1 - CanineMotion.ease((pose.rise - 0.5) / 0.46))
+        let seat: Float = walk.onBed ? 0 : haunch * (1 - CanineMotion.ease((pose.rise - 0.5) / 0.46))
         let shoulderFit: Float = skin == nil ? 0 : (hind ? 0.008 * pose.rise + 0.057 * seat : 0.034 * pose.rise)
-        let anchor = Point(x + glide + socket.x + shoulderFit, (hind ? pose.hip : pose.shoulder) + socket.y,
-                           side + (hind ? sway : pose.ribShift))
+        let brace = skin != nil && walk.onBed
+        let shift = brace ? pose.supportShift(hind: hind) : 0
+        let reach = brace ? pose.chestReach * (hind ? 0.43 : 1) : 0
+        let anchor = Point(x + glide + socket.x + shoulderFit + reach, (hind ? pose.hip : pose.shoulder) + socket.y,
+                           side + shift + (hind ? sway : pose.ribShift))
         let step = (Float(limb.paw.z) - 0.5 - x) * pose.drive
         let unfold = walk.onBed ? pose.unfoldingPaw(hind: hind, near: side > 0)
             : SIMD2<Float>((1 - pose.rise) * (hind ? 0.068 : 0.155 - 0.133 * pose.sit), 0)
@@ -272,18 +275,21 @@ private struct CoatMesh {
         let swing = Float(limb.swing)
         let recovery = sin(.pi * swing)
         let outside = (side > 0 ? Float(0.012) : -0.012) * recovery * recovery * pose.stride.weight
-        let support = skin == nil ? Float(0) : (1 - seat) * (1 - CanineMotion.ease((pose.rise - (hind ? 0.39 : 0.22)) / 0.30))
+        let folded = walk.onBed ? pose.foldedPaw(hind: hind, near: side > 0)
+            : 1 - CanineMotion.ease((pose.rise - (hind ? 0.39 : 0.22)) / 0.30)
+        let support = skin == nil ? Float(0) : (1 - seat) * (walk.onBed ? CanineMotion.ease(folded) : folded)
         let padReach: Float = hind ? 0.063 : (walk.onBed ? 0.069 : 0)
         let extensionX = x + step + unfold.x - lead + (hind ? pose.rearReach : pose.reach)
         let clearanceArc = skin != nil && hind ? min(1, unfold.y / 0.024) : 0
         let haunchClearance = 0.31 * clearanceArc + (hind ? 0.17 * support * (1 - support) : 0)
         let local = SIMD2(extensionX + support * padReach, side * (1 + support * 0.46 + haunchClearance) + outside)
         let toe = plants[index].position(local: local, origin: walk.origin, heading: walk.motion.heading ?? 0,
-                                         contact: limb.planted, swing: Float(limb.swing), weight: pose.drive)
+                                         contact: limb.planted, swing: Float(limb.swing), weight: unfold.y > 0 ? 0 : pose.drive)
         let clearance = max(0, lift + unfold.y)
         let clip = walk.transform * SIMD4<Float>(toe.x + 0.005, 0, toe.y, 1)
         let uv = SIMD2(clip.x,clip.y) * (0.5 / max(0.001,clip.w)) + SIMD2<Float>(repeating: 0.5)
-        let weight = walk.load * (1 - walk.motion.foldedWeight * 0.62)
+        let loadTransfer = shift * (side > 0 ? Float(16) : -16)
+        let weight = walk.load * (1 - walk.motion.foldedWeight * 0.62) * (1 + loadTransfer)
         prints[index].advance(at: uv, clearance: clearance, load: weight, seconds: walk.seconds)
         let sink = prints[index].pressure * 0.016 * (1 - CanineMotion.ease(clearance / 0.018)) * min(1,walk.load)
         let heel = skin == nil ? SIMD2<Float>.zero : limb.heelOffset(drive: pose.drive)
@@ -295,7 +301,7 @@ private struct CoatMesh {
         let sweep = hind ? 0.063 * trailing : flex * (skin == nil ? 0.065 : 0.078)
         let wristHeight: Float = hind ? (skin == nil ? 0.072 : 0.081) - 0.014 * trailing : 0.047
         let restWeight: Float = walk.onBed ? 1 : (skin == nil ? 0 : 1 - seat)
-        let fold = restWeight * (1 - CanineMotion.ease((pose.rise - (hind ? 0.39 : 0.22)) / 0.30))
+        let fold = restWeight * folded
         let wristFold: Float = skin == nil ? 0.72 : 0.53
         let foldReach: Float = skin != nil && hind ? 0.047 : 0.034
         let wrist = paw + Point(offset - step * 0.14 + sweep - foldReach * fold, wristHeight * (1 - wristFold * fold - 0.12 * support) + flex * 0.026, 0)
