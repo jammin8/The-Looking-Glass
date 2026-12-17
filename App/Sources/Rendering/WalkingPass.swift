@@ -24,6 +24,7 @@ private struct Section {
 }
 
 private struct CoatMesh {
+    var skin: CanineSkin?
     var sections = [Section]()
     var faceFrame = SIMD4<Float>.zero
     var coatBind = SIMD4<Float>.zero
@@ -101,6 +102,14 @@ private struct CoatMesh {
         sections.removeAll(keepingCapacity: true)
         let pose = walk.pose
         let sway = pose.pelvisShift
+        tail.advance(pose: pose, turn: walk.motion.pivot, seconds: walk.seconds, onBed: walk.onBed)
+        if let skin {
+            skin.pose(walk, tail: tail, attention: attention, ear: earMotion)
+            for (index, id) in [LimbID.rearLeft, .frontLeft, .rearRight, .frontRight].enumerated() {
+                leg(id, walk, sway, index)
+            }
+            return
+        }
         let hip = pose.hip, chest = pose.shoulder
         let stride = pose.stride
         let bridge = stride.lumbar - (stride.pelvis * 0.82 + stride.chest) * 0.5
@@ -217,7 +226,6 @@ private struct CoatMesh {
             sections[i].mapping.z = -0.001 - frontal
             sections[i].mapping.w = 1 / skullScale
         }
-        tail.advance(pose: pose, turn: walk.motion.pivot, seconds: walk.seconds, onBed: walk.onBed)
         let visibility = 1 - 0.76 * resting
         let root = Point(-0.269, hip + 0.045 * visibility, sway)
         for i in 0...TailSpine.count {
@@ -286,6 +294,11 @@ private struct CoatMesh {
         let articulated = bend + ((anchor + wrist) * 0.5 - bend) * extensionWeight
         let tucked = Point(hind ? -0.192 : 0.072,0.049,side * 1.37)
         let knee = articulated + (tucked - articulated) * fold
+        let toePitch = limb.toePitch * pose.drive * CanineMotion.ease(clearance / 0.019)
+        if let skin {
+            skin.leg(index, anchor: anchor, knee: knee, wrist: wrist, paw: paw, pitch: toePitch)
+            return
+        }
         let u: Float = hind ? 0.298 : 0.618
         let thigh = atan2(knee.y-anchor.y, knee.x-anchor.x)
         let shin = atan2(wrist.y-knee.y, wrist.x-knee.x)
@@ -318,7 +331,7 @@ private struct CoatMesh {
         }
         slice(paw - Point(0.007, 0, 0), 0.017, 0.018, u, 0.715, ankle, 4)
         slice(paw, 0, 0, u, 0.715, ankle, 4)
-        oval(paw + Point(0.005, 0.002, 0), Point(0.037 + 0.008 * fold, 0.017 + 0.006 * fold, 0.026 + 0.006 * fold), 4, pitch: limb.toePitch * pose.drive * CanineMotion.ease(clearance / 0.019))
+        oval(paw + Point(0.005, 0.002, 0), Point(0.037 + 0.008 * fold, 0.017 + 0.006 * fold, 0.026 + 0.006 * fold), 4, pitch: toePitch)
         for i in start..<sections.count {
             let ring = (i - start + 1) / 2
             let along = min(1, Float(ring) / 13)
@@ -335,6 +348,7 @@ final class WalkingPass {
     private let depth: any MTLTexture
     private let target: any MTLTexture
     private var mesh = CoatMesh()
+    private let skin: CanineSkin?
     private var cachedRest: (WalkProjection, ObjectIdentifier)?
     func impression(_ index: Int) -> SIMD4<Float> {
         let mark = mesh.prints[index]
@@ -347,7 +361,7 @@ final class WalkingPass {
         descriptor.fragmentFunction = library.makeFunction(name: "canineCoat")
         descriptor.colorAttachments[0].pixelFormat = .rgba8Unorm_srgb
         descriptor.depthAttachmentPixelFormat = .depth16Unorm
-        let spec = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: 640, height: 640, mipmapped: false)
+        let spec = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: 896, height: 896, mipmapped: false)
         spec.usage = [.renderTarget, .shaderRead]
         spec.storageMode = .private
         guard let pipeline = try? device.makeRenderPipelineState(descriptor: descriptor),
@@ -360,6 +374,8 @@ final class WalkingPass {
         state.isDepthWriteEnabled = true
         guard let depth = device.makeTexture(descriptor: spec),
               let depthState = device.makeDepthStencilState(descriptor: state) else { return nil }
+        skin = CanineSkin(device: device, library: library)
+        if skin != nil { print("[Portrait] Connected canine skin loaded") }
         self.depth = depth
         self.depthState = depthState
         self.pipeline = pipeline
@@ -386,6 +402,7 @@ final class WalkingPass {
         pass.depthAttachment.clearDepth = 1
         pass.depthAttachment.storeAction = .dontCare
         guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+        mesh.skin = painted ? skin : nil
         mesh.build(walk, portraitHeight: painted ? portraitHeight : 0, attention: attention, earMotion: earMotion)
         encoder.setRenderPipelineState(pipeline)
         encoder.setDepthStencilState(depthState)
@@ -404,6 +421,12 @@ final class WalkingPass {
         var framing = walk.framing
         encoder.setVertexBytes(&transform, length: MemoryLayout<simd_float4x4>.stride, index: 1)
         encoder.setVertexBytes(&framing, length: MemoryLayout<SIMD4<Float>>.stride, index: 2)
+        if let skin = mesh.skin {
+            skin.draw(encoder, closure: closure)
+            encoder.endEncoding()
+            if still { cachedRest = (walk,identity) }
+            return target
+        }
         var spine = SIMD2<Float>(walk.pose.hip,walk.pose.shoulder)
         encoder.setVertexBytes(&spine, length: MemoryLayout<SIMD2<Float>>.stride, index: 5)
         mesh.roundContours()

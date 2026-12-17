@@ -1565,3 +1565,96 @@ fragment float4 canineCoat(CanineVertex in [[stage_in]], texture2d<float> coat [
     }
     return float4(color,1);
 }
+
+struct SkinPoint {
+    short2 xy;
+    short2 zMaterial;
+    char4 normal;
+    uchar4 joints;
+    uchar4 weights;
+};
+
+struct SkinVarying {
+    float4 position [[position]];
+    float3 rest;
+    float3 normal;
+    float material [[flat]];
+};
+
+vertex SkinVarying skinVertex(uint id [[vertex_id]], device const SkinPoint *points [[buffer(0)]],
+        constant float4x4 &transform [[buffer(1)]], constant float4 &frame [[buffer(2)]],
+        constant float4x4 *bones [[buffer(3)]], constant float &blink [[buffer(4)]]) {
+    SkinPoint point = points[id];
+    float3 p = float3(float2(point.xy),float(point.zMaterial.x)) / 32768.0;
+    float material = float(point.zMaterial.y);
+    float4 w = float4(point.weights) / 255.0;
+    uchar4 j = point.joints;
+    float4x4 skin = bones[j.x]*w.x + bones[j.y]*w.y + bones[j.z]*w.z + bones[j.w]*w.w;
+    SkinVarying out;
+    out.rest = p;
+    out.material = material;
+    if (material == 1 || (material == 3 && p.y > .61)) {
+        p.y = mix(p.y,.6385,blink*.97);
+        p.x -= blink*.0025;
+    }
+    float3 n = float3(point.normal.xyz) / 127.0;
+    out.normal = (skin * float4(n,0)).xyz;
+    float4 clip = transform * (skin * float4(p,1));
+    float2 local = (clip.xy / clip.w * .5 + .5 - frame.xy) / frame.zw;
+    bool ortho = transform[0].w == 0 && transform[1].w == 0 && transform[2].w == 0;
+    float depth = ortho ? clip.z : (clip.w - transform[3].w) * .44 + .5 * clip.w;
+    out.position = float4((local*2.0-float2(0,.6))*clip.w,depth,clip.w);
+    return out;
+}
+
+inline float furSpot(float2 local, float radius) {
+    return 1.0-smoothstep(radius*.72,radius*1.19,length(local));
+}
+
+fragment float4 skinPigment(SkinVarying in [[stage_in]], constant float &blink [[buffer(1)]]) {
+    float3 p = in.rest;
+    float3 n = in.normal * rsqrt(max(.000001,dot(in.normal,in.normal)));
+    float side = abs(p.z);
+    float2 brush = float2(p.x-.47*p.z,p.y+.24*p.x+.21*p.z);
+    float stroke = valueNoise(brush*float2(117,264))-.5;
+    float wash = valueNoise(brush*51.0)-.5;
+    float edge = wash*.016+stroke*.008;
+    float light = .79+.21*n.y+.085*n.x+.085*wash+.115*stroke;
+    if (in.material == 1) {
+        float2 eye = float2((side-.045)*.72,p.y-.639);
+        float iris = smoothstep(.002,.0049,length(eye));
+        float3 amber = mix(float3(.006,.004,.004),float3(.23,.099,.031),iris);
+        float glint = furSpot(eye-float2(.0017,.0021),.0019);
+        return float4(amber*(1.0-.9*blink)+glint*(1.0-blink)*.89,1);
+    }
+    if (in.material > 1.5) {
+        float shine = in.material == 2 ? .048*pow(saturate(n.y*.84+n.x*.53),6.0) : 0.0;
+        return float4(float3(.012,.009,.014)*light+shine,1);
+    }
+    float saddle = .098-abs(p.x-.081+(p.y-.41)*.21)+edge;
+    float ink = smoothstep(-.008,.008,saddle)*smoothstep(.303,.352,p.y+edge);
+    float2 flank = (p.xy-float2(-.155,.411))*float2(.88,1.14);
+    float patch = furSpot(flank,.074+edge);
+    ink = max(ink,patch*smoothstep(-.02,.055,p.z));
+    float rump = smoothstep(.199,.24,-p.x+edge)*smoothstep(.32,.39,p.y+edge);
+    ink = max(ink,rump);
+    if (p.x < -.31) ink = 1.0-smoothstep(.523,.552,p.y+edge);
+    float hood = smoothstep(.529,.552,p.y+edge+(p.x-.31)*.25);
+    float front = smoothstep(.325,.391,p.x);
+    float blaze = .020+.014*smoothstep(.642,.691,p.y)+.040*(1.0-smoothstep(.592,.633,p.y));
+    float white = front*(1.0-smoothstep(blaze-.004,blaze+.004,side+edge*.55));
+    ink = max(ink,hood*(1.0-white));
+    float2 cell = (p.y > .54 ? float2(p.z+.23*p.x,p.y-.46*p.x)*46.0 : brush*32.0);
+    float2 seed = floor(cell);
+    float2 offset = float2(hash21(seed),hash21(seed+17.3))*.56+.22;
+    float speck = furSpot(fract(cell)-offset,.08+.15*hash21(seed+5.4));
+    float density = p.y > .54 ? .53 : (p.y < .24 ? .37 : .23);
+    float ticking = speck*smoothstep(1.0-density,1.0-density+.19,hash21(seed+8.6));
+    ink = max(ink,ticking*.91);
+    float3 ivory = float3(.86,.794,.684);
+    float3 charcoal = float3(.032,.029,.044)+float3(.024,.026,.04)*saturate(n.y);
+    float3 pigment = mix(ivory,charcoal,ink);
+    float rim = smoothstep(.66,.75,p.y) * smoothstep(.3,.33,p.x);
+    pigment += float3(.051,.018,.015)*rim;
+    return float4(pigment*light,1);
+}
