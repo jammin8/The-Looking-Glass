@@ -848,11 +848,12 @@ struct PaintedVertex {
     float4 position [[position]];
     float2 uv;
     float4 illumination;
+    float3 falloff;
 };
 
 vertex PaintedVertex paintedRoomVertex(uint id [[vertex_id]], uint row [[instance_id]],
         constant RoomUniforms& u [[buffer(0)]], constant SiderealGalaxyUniforms& sg [[buffer(1)]],
-        constant uint &cells [[buffer(2)]]) {
+        constant uint &cells [[buffer(2)]], constant LivingHallFXUniforms& fx [[buffer(3)]]) {
     float2 uv = float2(float(id >> 1),float(row + (id & 1u))) / float(cells);
     PaintedVertex out;
     out.position = float4(uv * 2.0 - 1.0,0,1);
@@ -886,6 +887,12 @@ vertex PaintedVertex paintedRoomVertex(uint id [[vertex_id]], uint row [[instanc
     float lamp = source.z * exp(-dot(lampDelta,lampDelta)*1.7);
     patchTodTint += windowLight + float3(1,.52,.23)*lamp*.62;
     out.illumination = float4(patchTodTint,lamp);
+    float vignette = invSmoothstep(.56,1.32,length((uv-.5)*float2(1.18,1.04)));
+    float radius = max(.12,u.fireGlowParams.z);
+    float2 fireDistance = (uv-u.fireGlowParams.xy)/float2(radius,radius*1.15);
+    float2 hearthDistance = (uv-fx.hearthArchRect.xy)/float2(.30,.24);
+    out.falloff = float3(mix(.84,1.0,vignette), exp(-dot(fireDistance,fireDistance)*1.55),
+                         exp(-dot(hearthDistance,hearthDistance)*1.75));
     return out;
 }
 
@@ -1218,10 +1225,7 @@ fragment float4 roomOilPaintingFragment(
     } else if (u.fireGlowParams.w > 0.5) {
         float slowOctave = 0.55 * sin(smoothT * 2.1) + 0.45 * sin(smoothT * 4.7 + 1.3);
         float warmPulse = 1.0 + slowOctave * 0.055 * u.hearthFire;
-        float2 glowCenter = u.fireGlowParams.xy;
-        float glowRadius = max(0.12, u.fireGlowParams.z);
-        float glowDist = length((uv - glowCenter) / float2(glowRadius, glowRadius * 1.15));
-        float fireFalloff = exp(-glowDist * glowDist * 1.55);
+        float fireFalloff = in.falloff.y;
         col *= mix(float3(1.0), float3(warmPulse, 1.0 + (warmPulse - 1.0) * 0.65, 1.0 + (warmPulse - 1.0) * 0.25), fireFalloff);
     }
 
@@ -1233,8 +1237,7 @@ fragment float4 roomOilPaintingFragment(
 
         if (activeGothicHearth) {
             float hearthBreath = fx.hearthPulse;
-            float2 hDist = (uv - fbCenter) / float2(0.30, 0.24);
-            float hFall = exp(-dot(hDist, hDist) * 1.75);
+            float hFall = in.falloff.z;
             col *= mix(float3(1.0), float3(1.0 + hearthBreath * 0.075 * fireAmt, 1.0 + hearthBreath * 0.048 * fireAmt, 1.0 + hearthBreath * 0.018 * fireAmt), hFall);
         }
 
@@ -1433,9 +1436,7 @@ fragment float4 roomOilPaintingFragment(
     }
 
     col += spectralLight(uv, u);
-    float vig = invSmoothstep(0.56, 1.32, length((uv - 0.5) * float2(1.18, 1.04)));
-    col *= mix(0.84, 1.0, vig);
-
+    col *= in.falloff.x;
     col *= sg.displayWhitePoint.xyz;
 
     float nightToe = sg.fireFlagsAndToe.w * (wNight / wSum);

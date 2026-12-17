@@ -1584,9 +1584,10 @@ final class MetalPortraitRenderer {
                     var noStars = MetalStarGPU(eqDirAndFlux: .zero, rgbAndStarCount: .zero)
                     enc.setFragmentBytes(&noStars, length: MemoryLayout<MetalStarGPU>.stride, index: 5)
                 }
-                var cells: UInt32 = oilGroundTex == nil ? 1 : 96
+                var cells: UInt32 = 96
                 enc.setVertexBytes(&uniforms, length: MemoryLayout<MetalRoomUniforms>.stride, index: 0)
                 enc.setVertexBytes(&siderealUniforms, length: MemoryLayout<MetalSiderealGalaxyUniforms>.stride, index: 1)
+                enc.setVertexBytes(&livingFX, length: MemoryLayout<MetalLivingHallFXUniforms>.stride, index: 3)
                 enc.setVertexBytes(&cells, length: MemoryLayout<UInt32>.size, index: 2)
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 2 * (Int(cells) + 1), instanceCount: Int(cells))
                 enc.endEncoding()
@@ -1600,8 +1601,9 @@ final class MetalPortraitRenderer {
                                size: roamUniforms.spriteSizeUV, walking: walkingPass?.contains(roamTexA) == true)
             #endif
             trackCompletion(cmdBuf, drawable: drawable)
-            if oilGroundTex != nil && snapshot.targetFPS <= 12 && displayTimestamp > 0 {
-                let presentationTime = displayTimestamp + 2.5 / 60.0
+            if oilGroundTex != nil && (snapshot.targetFPS <= 12 || snapshot.targetFPS == 30) && displayTimestamp > 0 {
+                let leadRefreshes = snapshot.targetFPS == 30 ? 3.5 : 2.5
+                let presentationTime = displayTimestamp + leadRefreshes / 60.0
                 cmdBuf.present(drawable, atTime: presentationTime)
             } else {
                 cmdBuf.present(drawable)
