@@ -15,7 +15,7 @@ public struct CanineMotion: Sendable {
     }
 
     public var cushionTurn: Float {
-        Self.ease((rise - 0.42) / 0.40)
+        Self.ease((rise - 0.716) / 0.20)
     }
 
     public var portraitRegistration: Float {
@@ -35,7 +35,10 @@ public struct CanineMotion: Sendable {
         heading = current + turn
         look += (min(0.52, max(-0.52, error)) - look) * (1 - exp(-12 * dt))
         pivot = turn
-        rise = min(1, max(0, rise + dt * (moving ? 1.15 : -0.91)))
+        let finishingTurn = !moving && rise >= 0.75 && abs(error - turn) > 0.22
+        if !finishingTurn {
+            rise = min(1, max(0, rise + dt * (moving ? 1.15 : -0.91)))
+        }
         return max(0, cos(error - turn)) * Self.ease((rise - 0.72) / 0.28)
     }
 
@@ -53,6 +56,7 @@ public struct CanineMotion: Sendable {
 }
 
 public struct CaninePose: Sendable {
+    public let windowSit: Bool
     public let sit: Float
     public let stride: WalkCapture
     public let pelvisShift: Float
@@ -80,9 +84,16 @@ public struct CaninePose: Sendable {
 
     public func unfoldingPaw(hind: Bool, near: Bool) -> SIMD2<Float> {
         let folded = foldedPaw(hind: hind, near: near)
+        if windowSit {
+            return SIMD2((hind ? 0.068 : 0.022) * folded, 0.052 * folded * (1 - folded))
+        }
         let reach: Float = hind ? 0.073 : 0.089
         let clearance: Float = hind ? 0.024 : 0.032
         return SIMD2(reach * folded, clearance * 4 * folded * (1 - folded))
+    }
+
+    public var footDrive: Float {
+        stride.weight * CanineMotion.ease((rise - 0.716) / 0.164)
     }
 
     public func supportShift(hind: Bool) -> Float {
@@ -126,6 +137,7 @@ public struct CaninePose: Sendable {
         let rearRise = 0.004 * cos(2 * rearSupport) * walking + stride.pelvis * 0.82
         let frontRise = 0.003 * cos(2 * frontSupport) * walking + stride.chest
         hip = 0.106 + 0.216 * lift + rearRise - compression - pitch + (action == nil ? 0.038 * landing : 0)
+        windowSit = sitting
         sit = sitting ? 1 - press : 0
         shoulder = 0.127 + 0.204 * press + frontRise - compression + pitch + 0.197 * sit
         head = shoulder + 0.119 + pitch * 0.58 + gaze * 0.072 - frontRise * 0.8 + stride.head * 0.78 + 0.004 * sin(seconds * 2.3)

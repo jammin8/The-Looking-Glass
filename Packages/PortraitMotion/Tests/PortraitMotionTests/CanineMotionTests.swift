@@ -280,3 +280,38 @@ func pawTravelDuringRise(fps: Int) {
         }
     }
 }
+
+@Test(arguments: [10, 12, 30, 60])
+func cushionPivotWaitsForSupport(fps: Int) {
+    let dt = 1 / Float(fps)
+    var dog = CanineMotion()
+    let rest: Float = -0.34
+    for moving in [true, false] {
+        for _ in 0..<(fps * 3) {
+            let heading = dog.cushionHeading(toward: moving ? 2.7 : rest, rest: rest)
+            let speed = dog.steer(toward: heading, moving: moving, seconds: dt)
+            dog.advance(meters: speed * dt * 0.6, jumping: false, seconds: dt)
+            let pose = CaninePose(motion: dog, flight: 0, compression: 0, seconds: 0)
+            if pose.rise < 0.716 {
+                #expect(pose.footDrive == 0)
+                #expect(abs((dog.heading ?? rest) - rest) < 0.23)
+            }
+            if pose.rise < 0.4 { #expect(abs(dog.pivot) < 0.01) }
+        }
+        #expect(dog.rise == (moving ? 1 : 0))
+    }
+}
+
+@Test func flightDoesNotInheritStride() {
+    var dog = CanineMotion()
+    for _ in 0..<30 {
+        _ = dog.steer(toward: 0, moving: true, seconds: 1 / 30)
+        dog.advance(meters: 0.02, jumping: false, seconds: 1 / 30)
+    }
+    let leap = BedTraversal(rise: -0.5, distance: 2)
+    let sample = leap.sample(progress: 0.8)
+    let pose = CaninePose(motion: dog, flight: sample.flight, compression: sample.compression, seconds: 2, action: sample.action)
+    #expect(dog.drive > 0.95)
+    #expect(sample.action != nil)
+    #expect(pose.footDrive == 0)
+}

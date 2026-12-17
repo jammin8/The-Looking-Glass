@@ -73,11 +73,11 @@ final class CanineSkin {
         let p = walk.pose
         let folded = walk.onBed ? 1 - CanineMotion.ease((p.rise - 0.33) / 0.53) : 0
         reclining = (1 - CanineMotion.ease((p.shoulder - 0.155) / 0.145)) * (1 - CanineMotion.ease((p.rise - 0.27) / 0.53))
-        let seated: Float = walk.onBed ? 0 : CanineMotion.ease((p.shoulder - p.hip - 0.055) / 0.155) * (1 - CanineMotion.ease((p.rise - 0.5) / 0.46))
-        let brace = walk.onBed ? p.chestReach : 0
+        let seated = p.sit
+        let brace = !p.windowSit ? p.chestReach : 0
         let headLead = walk.onBed ? p.headLead : 0
-        let foreShift = walk.onBed ? p.supportShift(hind: false) : 0
-        let rearShift = walk.onBed ? p.supportShift(hind: true) : 0
+        let foreShift = !p.windowSit ? p.supportShift(hind: false) : 0
+        let rearShift = !p.windowSit ? p.supportShift(hind: true) : 0
         let bend = -walk.motion.look * (1 - folded)
         let pelvis = V(-0.214 + brace * 0.43 + 0.045 * reclining + 0.075 * seated,p.hip + 0.027 + reclining * 0.002,p.pelvisShift + rearShift)
         let chest = V(0.087 + brace,p.shoulder + 0.034 + reclining * 0.001,p.ribShift + foreShift)

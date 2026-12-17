@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Finish unfolding Thunder’s paws before pivoting, let him face the cushion before lying down, and separate walking from jumping and window sitting. Give the hind knee clearance ahead of the paw.
 - Spread Thunder’s paw travel over more of each lift and guide his rear paws around the haunches when getting up and settling down.
 - Let Thunder lift his head before he stands, brace through the supporting paws and turn through the neck and spine. Stagger each foot’s release and move the cushion pressure with his weight.
 - Give the hind paws clearance around the haunch while rising and fill out the front wrists. Compare benchmark intervals with the active frame rate, including the 10 fps night setting.
