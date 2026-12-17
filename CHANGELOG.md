@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Show scheduled tail taps, resting weight shifts and directional listening on Thunder’s 3D rig. Keep the head steady across rest cache refreshes and shade the fur where paws tuck against the body.
 - Finish unfolding Thunder’s paws before pivoting, let him face the cushion before lying down, and separate walking from jumping and window sitting. Give the hind knee clearance ahead of the paw.
 - Spread Thunder’s paw travel over more of each lift and guide his rear paws around the haunches when getting up and settling down.
 - Let Thunder lift his head before he stands, brace through the supporting paws and turn through the neck and spine. Stagger each foot’s release and move the cushion pressure with his weight.

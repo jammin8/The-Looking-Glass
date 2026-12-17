@@ -315,3 +315,27 @@ func cushionPivotWaitsForSupport(fps: Int) {
     #expect(sample.action != nil)
     #expect(pose.footDrive == 0)
 }
+
+@Test func restGesturesReleaseBeforeWalking() {
+    var motion = CanineMotion()
+    func sample(_ t: Float, sitting: Bool = false) -> CaninePose {
+        CaninePose(motion: motion, flight: 0, compression: 0, seconds: t, sitting: sitting,
+                   thump: 1, adjustment: -1)
+    }
+    let reclined = sample(0)
+    #expect(reclined.head == sample(0.7).head)
+    #expect(reclined.tailLift == 1)
+    #expect(reclined.restShift < 0)
+    #expect(sample(0, sitting: true).tailLift == 0)
+    var previous = reclined.tailLift
+    for _ in 0..<30 {
+        _ = motion.steer(toward: 0, moving: true, seconds: 1 / 30)
+        let pose = sample(1)
+        #expect(pose.tailLift <= previous)
+        previous = pose.tailLift
+        if pose.rise >= 0.37 {
+            #expect(pose.restShift == 0)
+            #expect(pose.tailLift == 0)
+        }
+    }
+}

@@ -262,7 +262,7 @@ private struct CoatMesh {
         let seat = pose.sit
         let shoulderFit: Float = skin == nil ? 0 : (hind ? 0.008 * pose.rise + 0.057 * seat : 0.034 * pose.rise)
         let brace = skin != nil && !pose.windowSit
-        let shift = brace ? pose.supportShift(hind: hind) : 0
+        let shift = brace ? pose.supportShift(hind: hind) + pose.restShift * (hind ? -0.42 : 1) : 0
         let reach = brace ? pose.chestReach * (hind ? 0.43 : 1) : 0
         let anchor = Point(x + glide + socket.x + shoulderFit + reach, (hind ? pose.hip : pose.shoulder) + socket.y,
                            side + shift + (hind ? sway : pose.ribShift))
@@ -405,7 +405,7 @@ final class WalkingPass {
 
     func encode(_ walk: WalkProjection, coat: any MTLTexture, portrait: (any MTLTexture)?, portraitHeight: Float, painted: Bool, blink: (any MTLTexture)?, closure: Float, attention: Float, earMotion: Float, command: any MTLCommandBuffer) -> (any MTLTexture)? {
         let still = walk.onBed && painted && walk.motion.rise == 0 && walk.motion.drive < 0.0001 &&
-            closure == 0 && attention == 0 && earMotion == 0 && abs(walk.load - 1) < 0.001
+            walk.pose.tailLift == 0 && walk.pose.restShift == 0 && closure == 0 && attention == 0 && earMotion == 0 && abs(walk.load - 1) < 0.001
         let identity = ObjectIdentifier(portrait ?? coat)
         if still, let (last, texture) = cachedRest, texture == identity,
            mesh.prints.allSatisfy({ abs($0.pressure - 0.38) < 0.002 }),

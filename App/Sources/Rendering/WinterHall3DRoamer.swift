@@ -198,6 +198,10 @@ final class WinterHall3DRoamer {
         return true
     }
 
+    #if DEBUG
+    private static let previewRest = ProcessInfo.processInfo.environment["LG_INSPECT_REST"] == "1"
+    #endif
+
     var isWalking: Bool { segmentProgress < 1 || !pathQueue.isEmpty }
     var settling: Bool { !isWalking && motion.rise > 0 }
     var destination: String { pathQueue.last ?? segmentEndNode }
@@ -661,7 +665,16 @@ final class WinterHall3DRoamer {
             let right = SIMD4<Float>(sin(heading), -cos(heading), 0, 0)
             let basis = simd_float4x4(columns: (forward, SIMD4<Float>(0, 0, 1, 0), right, SIMD4(footPos, 1)))
             let h = heightUV * (1.34 / currentSpriteHeightM)
-            let pose = CaninePose(motion: motion, flight: flight, compression: jumpCompression, seconds: Float(elapsedSeconds), landing: landing, action: action, gaze: gaze, sitting: currentNode == "window_seat" && !isSleeping)
+            var adjustment = Float(behavior.reposition) * (behavior.event == .reposition(.roll) ? -1 : 0.56)
+            var thump = Float(behavior.tailThump)
+            #if DEBUG
+            if Self.previewRest {
+                thump = max(0, 1 - abs(Float(elapsedSeconds - 2.25)) / 0.13)
+                adjustment = max(0, 1 - abs(Float(elapsedSeconds - 2.64)) / 0.25)
+            }
+            #endif
+            let pose = CaninePose(motion: motion, flight: flight, compression: jumpCompression, seconds: Float(elapsedSeconds), landing: landing, action: action, gaze: gaze, sitting: currentNode == "window_seat" && !isSleeping,
+                                  thump: thump, adjustment: adjustment)
             walkProjection = WalkProjection(motion: motion, pose: pose, origin: SIMD2(worldPos.x, worldPos.y), onBed: onChaise, viewYaw: heading - cameraHeading, seconds: Float(dt), load: onChaise ? cushion.depth * liftOff : 0, transform: viewProjMat * basis,
                                             framing: SIMD4(footUV.x, footUV.y, h / max(0.5, drawableAspect), h))
         }

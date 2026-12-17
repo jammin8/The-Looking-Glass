@@ -1622,11 +1622,13 @@ struct SkinVarying {
     float3 rest;
     float3 normal;
     float material [[flat]];
+    float contact;
 };
 
 vertex SkinVarying skinVertex(uint id [[vertex_id]], device const SkinPoint *points [[buffer(0)]],
         constant float4x4 &transform [[buffer(1)]], constant float4 &frame [[buffer(2)]],
-        constant float4x4 *bones [[buffer(3)]], constant float2 &expression [[buffer(4)]]) {
+        constant float4x4 *bones [[buffer(3)]], constant float2 &expression [[buffer(4)]],
+        constant float4 *pads [[buffer(5)]]) {
     float blink = expression.x;
     SkinPoint point = points[id];
     float3 p = float3(float2(point.xy),float(point.zMaterial.x)) / 32768.0;
@@ -1645,7 +1647,10 @@ vertex SkinVarying skinVertex(uint id [[vertex_id]], device const SkinPoint *poi
         p.x -= blink*.0025;
     }
     float3 n = float3(point.normal.xyz) / 127.0;
-    out.normal = (skin * float4(n,0)).xyz;
+    float3 x = skin[0].xyz, y = skin[1].xyz, z = skin[2].xyz;
+    float3 areaNormal = cross(y,z)*n.x + cross(z,x)*n.y + cross(x,y)*n.z;
+    float3 rotated = (skin * float4(n,0)).xyz;
+    out.normal = dot(areaNormal,rotated) > .0001 ? areaNormal : rotated;
     float4 posed = skin * float4(p,1);
     float body = invSmoothstep(.49,.575,p.y);
     float underside = invSmoothstep(.34,.45,p.y)*smoothstep(.14,.26,p.y);
@@ -1653,6 +1658,14 @@ vertex SkinVarying skinVertex(uint id [[vertex_id]], device const SkinPoint *poi
     posed.y -= tuck*(.002+.024*underside);
     posed.z *= 1.0+tuck*.105;
     posed.y = max(-.002,posed.y);
+    out.contact = 0;
+    if (p.y > .105 && p.y < .49 && material == 0) {
+        uint side = p.z > 0 ? 2u : 0u;
+        float3 rear = posed.xyz - pads[side].xyz;
+        float3 front = posed.xyz - pads[side+1].xyz;
+        float nearest = min(dot(rear,rear), dot(front,front));
+        out.contact = smoothstep(.105,.17,p.y) * invSmoothstep(.0009,.009,nearest);
+    }
     float4 clip = transform * posed;
     float2 local = (clip.xy / clip.w * .5 + .5 - frame.xy) / frame.zw;
     bool ortho = transform[0].w == 0 && transform[1].w == 0 && transform[2].w == 0;
@@ -1735,5 +1748,5 @@ fragment float4 skinPigment(SkinVarying in [[stage_in]], constant float &blink [
     }
     float rim = smoothstep(.66,.75,p.y) * smoothstep(.3,.33,p.x);
     pigment += float3(.051,.018,.015)*rim;
-    return float4(pigment*light,1);
+    return float4(pigment*light*(1.0-.38*in.contact),1);
 }

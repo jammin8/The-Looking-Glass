@@ -56,6 +56,8 @@ public struct CanineMotion: Sendable {
 }
 
 public struct CaninePose: Sendable {
+    public let tailLift: Float
+    public let restShift: Float
     public let windowSit: Bool
     public let sit: Float
     public let stride: WalkCapture
@@ -112,7 +114,11 @@ public struct CaninePose: Sendable {
         CanineMotion.ease(rise / 0.23) * (1 - CanineMotion.ease((rise - 0.26) / 0.39))
     }
 
-    public init(motion: CanineMotion, flight: Float, compression: Float, seconds: Float, landing: Float = 0, action: JumpAction? = nil, gaze: Float = 0, sitting: Bool = false) {
+    public init(motion: CanineMotion, flight: Float, compression: Float, seconds: Float, landing: Float = 0, action: JumpAction? = nil, gaze: Float = 0, sitting: Bool = false,
+                thump: Float = 0, adjustment: Float = 0) {
+        let quiet = sitting ? Float(0) : motion.foldedWeight
+        tailLift = min(1, max(0, thump)) * quiet
+        restShift = max(-1, min(1, adjustment)) * quiet * 0.013
         let lift = CanineMotion.ease((motion.rise - 0.40) / 0.55)
         let press = CanineMotion.ease((motion.rise - 0.23) / 0.52)
         phase = motion.distance / GroundStride.length * 2 * .pi
@@ -140,7 +146,7 @@ public struct CaninePose: Sendable {
         windowSit = sitting
         sit = sitting ? 1 - press : 0
         shoulder = 0.127 + 0.204 * press + frontRise - compression + pitch + 0.197 * sit
-        head = shoulder + 0.119 + pitch * 0.58 + gaze * 0.072 - frontRise * 0.8 + stride.head * 0.78 + 0.004 * sin(seconds * 2.3)
+        head = shoulder + 0.119 + pitch * 0.58 + gaze * 0.072 - frontRise * 0.8 + stride.head * 0.78 + 0.004 * sin(seconds * 2.3) * (1 - quiet)
     }
 }
 
