@@ -256,3 +256,27 @@ func braceBeforeUnfolding(fps: Int) {
         #expect(peak > 0.021)
     }
 }
+
+@Test(arguments: [30, 60])
+func pawTravelDuringRise(fps: Int) {
+    for hind in [true, false] {
+        for near in [true, false] {
+            var dog = CanineMotion()
+            var last: Float?
+            for moving in [true, false] {
+                for _ in 0..<(fps * 2) {
+                    _ = dog.steer(toward: 0, moving: moving, seconds: 1 / Float(fps))
+                    let pose = CaninePose(motion: dog, flight: 0, compression: 0, seconds: 0)
+                    let paw = pose.unfoldingPaw(hind: hind, near: near)
+                    let folded = pose.foldedPaw(hind: hind, near: near)
+                    let position = paw.x + folded * (hind ? 0.063 : 0.069)
+                    if let last {
+                        #expect(abs(position - last) * Float(fps) < 1.35)
+                        #expect(moving ? position <= last : position >= last)
+                    }
+                    last = position
+                }
+            }
+        }
+    }
+}

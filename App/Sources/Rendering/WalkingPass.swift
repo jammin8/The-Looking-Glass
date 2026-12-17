@@ -277,11 +277,11 @@ private struct CoatMesh {
         let outside = (side > 0 ? Float(0.012) : -0.012) * recovery * recovery * pose.stride.weight
         let folded = walk.onBed ? pose.foldedPaw(hind: hind, near: side > 0)
             : 1 - CanineMotion.ease((pose.rise - (hind ? 0.39 : 0.22)) / 0.30)
-        let support = skin == nil ? Float(0) : (1 - seat) * (walk.onBed ? CanineMotion.ease(folded) : folded)
+        let support = skin == nil ? Float(0) : (1 - seat) * folded
         let padReach: Float = hind ? 0.063 : (walk.onBed ? 0.069 : 0)
         let extensionX = x + step + unfold.x - lead + (hind ? pose.rearReach : pose.reach)
         let clearanceArc = skin != nil && hind ? min(1, unfold.y / 0.024) : 0
-        let haunchClearance = 0.31 * clearanceArc + (hind ? 0.17 * support * (1 - support) : 0)
+        let haunchClearance = (0.48 + 0.09 * (1 - folded)) * clearanceArc + (hind ? 0.17 * support * (1 - support) : 0)
         let local = SIMD2(extensionX + support * padReach, side * (1 + support * 0.46 + haunchClearance) + outside)
         let toe = plants[index].position(local: local, origin: walk.origin, heading: walk.motion.heading ?? 0,
                                          contact: limb.planted, swing: Float(limb.swing), weight: unfold.y > 0 ? 0 : pose.drive)

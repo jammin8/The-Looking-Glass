@@ -74,16 +74,15 @@ public struct CaninePose: Sendable {
     public let rise: Float
 
     public func foldedPaw(hind: Bool, near: Bool) -> Float {
-        let start: Float = (hind ? 0.403 : 0.183) + (near ? 0.112 : 0)
-        return 1 - CanineMotion.ease((rise - start) / (hind ? 0.193 : 0.175))
+        let start: Float = (hind ? 0.390 : 0.183) + (near ? 0.122 : 0)
+        return 1 - CanineMotion.ease((rise - start) / 0.204)
     }
 
     public func unfoldingPaw(hind: Bool, near: Bool) -> SIMD2<Float> {
         let folded = foldedPaw(hind: hind, near: near)
         let reach: Float = hind ? 0.073 : 0.089
         let clearance: Float = hind ? 0.024 : 0.032
-        let travel = CanineMotion.ease(folded)
-        return SIMD2(reach * travel, clearance * 4 * folded * (1 - folded))
+        return SIMD2(reach * folded, clearance * 4 * folded * (1 - folded))
     }
 
     public func supportShift(hind: Bool) -> Float {
