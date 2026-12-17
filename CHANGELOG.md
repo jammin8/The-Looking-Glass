@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Rebind Thunder’s lower legs so the wrists and hocks carry the bend. Preserve more paw volume on soft surfaces and roll each foot over its toes at push-off.
 - Interpolate the vignette and fire glow with room lighting. Give 30 fps motion a separate presentation deadline on the 60 Hz mini 5.
 - Interpolate broad painted-room lighting on a grid and use hardware sRGB conversion. Reorder skin triangles to reuse nearby vertices while retaining the complete dog mesh. Reapply minimum test brightness when the screen changes.
 - Reuse soft indirect Hall lighting at half width and height. Skip unused sky and tree texture uploads, fetch fallback poses only when needed and confine small light effects to their visible bounds. Put the savings toward finer speckling and fuller wrists on Thunder.

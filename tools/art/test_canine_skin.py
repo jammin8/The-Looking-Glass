@@ -27,6 +27,18 @@ class CanineSkinTests(unittest.TestCase):
             self.assertLess(max(point[8:12]), self.bones)
             self.assertEqual(sum(point[12:]), 255)
 
+    def test_distal_joints_and_toes(self):
+        counts = dict.fromkeys([19, 24, 33, 38], 0)
+        for v in struct.iter_unpack('<4h4b8B', self.data[976:self.end]):
+            x, y, z = v[:3]
+            joint = (33 if x < 0 else 19) + (5 if z > 0 else 0)
+            if y < 0.025 * 32768:
+                self.assertEqual((v[8], v[12]), (joint + 1, 255))
+            if v[8] == joint and v[12] >= 160:
+                counts[joint] += 1
+        for count in counts.values():
+            self.assertGreater(count, 30)
+
     def test_triangle_locality(self):
         cache = {}
         misses = 0

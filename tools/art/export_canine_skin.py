@@ -47,6 +47,27 @@ def cluster_skin(vertices, indices):
     return packed, result
 
 
+def ramp(value, low, high):
+    t = min(1, max(0, (value-low)/(high-low)))
+    return t*t*(3-2*t)
+
+
+def paw_weights(xyz, weights):
+    x, y, z = xyz
+    hind = x < 0
+    joint = (33 if hind else 19) + (5 if z > 0 else 0)
+    height = .114 if hind else .074
+    blend = 1-ramp(y, height+.005, height+.038)
+    if not blend:
+        return weights
+    toe = 1-ramp(y, .026, .056)
+    shin = ramp(y, height-.020, height+.023)
+    influence = {i: w*(1-blend) for w, i in weights}
+    for i, w in [(joint-1, shin), (joint, (1-shin)*(1-toe)), (joint+1, (1-shin)*toe)]:
+        influence[i] = influence.get(i, 0) + blend*w
+    return [(w, i) for i, w in influence.items() if w > 0]
+
+
 rig = next(o for o in bpy.context.scene.objects if o.type == "ARMATURE")
 rig.data.pose_position = 'REST'
 bpy.context.view_layer.update()
@@ -83,6 +104,8 @@ for o in sorted(bpy.context.scene.objects, key=lambda obj: obj.name == 'Canine i
         xyz = axes(transform @ v.co)
         n = axes((normal @ v.normal).normalized())
         weights = [(g.weight, names.index(o.vertex_groups[g.group].name)) for g in v.groups if g.weight > 0] if body else [(1, 8)]
+        if body:
+            weights = paw_weights(xyz, weights)
         weights = sorted(weights, reverse=True)[:4]
         total = sum(w for w, _ in weights)
         assert total > 0

@@ -284,7 +284,9 @@ private struct CoatMesh {
         let weight = walk.load * (1 - walk.motion.foldedWeight * 0.62)
         prints[index].advance(at: uv, clearance: clearance, load: weight, seconds: walk.seconds)
         let sink = prints[index].pressure * 0.016 * (1 - CanineMotion.ease(clearance / 0.018)) * min(1,walk.load)
-        let paw = Point(toe.x, 0.015 + clearance - sink + support * 0.006, toe.y)
+        let heel = skin == nil ? SIMD2<Float>.zero : limb.heelOffset(drive: pose.drive)
+        let heelHeight: Float = skin == nil ? 0.015 - sink : 0.026 - min(0.004, sink * 0.42)
+        let paw = Point(toe.x + heel.x, heelHeight + clearance + support * 0.006 + heel.y, toe.y)
         let flex = Float(limb.roll) * pose.drive
         let offset: Float = hind ? (skin == nil ? -0.048 : -0.024) : -0.025
         let trailing = CanineMotion.ease(-pose.rearReach / 0.14)
@@ -292,7 +294,9 @@ private struct CoatMesh {
         let wristHeight: Float = hind ? (skin == nil ? 0.072 : 0.081) - 0.014 * trailing : 0.047
         let restWeight: Float = walk.onBed ? 1 : (skin == nil ? 0 : 1 - seat)
         let fold = restWeight * (1 - CanineMotion.ease((pose.rise - (hind ? 0.39 : 0.22)) / 0.30))
-        let wrist = paw + Point(offset - step * 0.14 + sweep - 0.034 * fold, wristHeight * (1 - 0.72 * fold - 0.12 * support) + flex * 0.026, 0)
+        let wristFold: Float = skin == nil ? 0.72 : 0.53
+        let foldReach: Float = skin != nil && hind ? 0.047 : 0.034
+        let wrist = paw + Point(offset - step * 0.14 + sweep - foldReach * fold, wristHeight * (1 - wristFold * fold - 0.12 * support) + flex * 0.026, 0)
         func v(_ p: Point) -> Vec3 { Vec3(Double(p.z), Double(p.y), Double(p.x)) }
         let k = TwoBoneIKSolver.solve(hip: v(anchor), targetPaw: v(wrist), upperLen: hind ? 0.152 : 0.163,
                                       lowerLen: hind ? 0.139 : 0.150, bendForward: hind).kneePosition
@@ -303,7 +307,7 @@ private struct CoatMesh {
         let knee = articulated + (tucked - articulated) * fold
         let toePitch = limb.toePitch * pose.drive * CanineMotion.ease(clearance / 0.019)
         if let skin {
-            skin.leg(index, anchor: anchor, knee: knee, wrist: wrist, paw: paw, pitch: toePitch)
+            skin.leg(index, anchor: anchor, knee: knee, wrist: wrist, paw: paw, pitch: toePitch + limb.pushOff * pose.drive)
             return
         }
         let u: Float = hind ? 0.298 : 0.618
