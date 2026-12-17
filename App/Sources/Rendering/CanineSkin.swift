@@ -127,8 +127,8 @@ final class CanineSkin {
         let elbow = hind ? knee : knee + (anchor - knee) * 0.35
         span(i,top,anchor,0.95)
         span(i+1,anchor,elbow,0.94)
-        span(i+2,elbow,wrist,1.13 + 0.09 * reclining)
-        span(i+3,wrist,paw,1.16 + 0.12 * reclining)
+        span(i+2,elbow,wrist,(hind ? 1.13 : 1.20) + 0.09 * reclining)
+        span(i+3,wrist,paw,(hind ? 1.16 : 1.27) + 0.12 * reclining)
         place(i+4,paw,simd_quatf(angle: pitch, axis: V(0,0,1)),1.06)
     }
 

@@ -1600,7 +1600,7 @@ final class MetalPortraitRenderer {
             inspection.capture(drawable.texture, in: cmdBuf, elapsed: elapsedSeconds, foot: roamUniforms.footUV,
                                size: roamUniforms.spriteSizeUV, walking: walkingPass?.contains(roamTexA) == true)
             #endif
-            trackCompletion(cmdBuf, drawable: drawable)
+            trackCompletion(cmdBuf, drawable: drawable, targetFPS: snapshot.targetFPS)
             if oilGroundTex != nil && (snapshot.targetFPS <= 12 || snapshot.targetFPS == 30) && displayTimestamp > 0 {
                 let leadRefreshes = snapshot.targetFPS == 30 ? 3.5 : 2.5
                 let presentationTime = displayTimestamp + leadRefreshes / 60.0
@@ -1708,7 +1708,7 @@ final class MetalPortraitRenderer {
             print("[LookingGlass] First frame submitted: drawable=\(Int(size.width))x\(Int(size.height)) baked=\(telemetry.usingBakedRoomTextures) heroDog=\(uniforms.hasHeroDogSprite) sun=\(uniforms.windowSun) sky=\(uniforms.exteriorSky) fire=\(uniforms.hearthFire) candle=\(uniforms.candlelight) moon=\(uniforms.moonlight) stride=\(MemoryLayout<MetalRoomUniforms>.stride)")
         }
 
-        trackCompletion(cmdBuf, drawable: drawable)
+        trackCompletion(cmdBuf, drawable: drawable, targetFPS: snapshot.targetFPS)
 
         cmdBuf.present(drawable)
         cmdBuf.commit()
@@ -1721,10 +1721,10 @@ final class MetalPortraitRenderer {
         telemetry.drawableSize = size
     }
 
-    private func trackCompletion(_ buffer: any MTLCommandBuffer, drawable: any CAMetalDrawable) {
+    private func trackCompletion(_ buffer: any MTLCommandBuffer, drawable: any CAMetalDrawable, targetFPS: Int) {
         #if LG_PROFILE
         let submitted = CACurrentMediaTime()
-        FrameBenchmark.shared.observe(drawable, submitted: submitted)
+        FrameBenchmark.shared.observe(drawable, submitted: submitted, targetFPS: targetFPS)
         #endif
         buffer.addCompletedHandler { [weak self] completed in
             guard completed.status == .completed else { return }

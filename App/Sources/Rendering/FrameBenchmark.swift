@@ -13,7 +13,7 @@ final class FrameBenchmark {
     private var gpu = [[Double](), [Double]()]
     private var intervals = [[Double](), [Double]()]
     private var submissions = [0, 0]
-    private var presented = [[Double](), [Double]()]
+    private var presented = Array(repeating: [(time: Double, fps: Int)](), count: 2)
     private var timeline = [Double]()
     private var last = 0.0
 
@@ -29,10 +29,13 @@ final class FrameBenchmark {
             }
             finished = true
             for i in 0...1 {
-                let times = presented[i].sorted()
-                let gaps = zip(times, times.dropFirst()).map { ($1 - $0) * 1000 }
-                let late = gaps.filter { $0 > (i == 0 ? 91.67 : 41.67) }.count
-                print("[Benchmark] stage=\(i) submitted=\(submissions[i]) displayed=\(times.count) presentation=\(summary(gaps)) late=\(late) maxMs=\(gaps.max() ?? 0)")
+                let times = presented[i].sorted { $0.time < $1.time }
+                let gaps = zip(times, times.dropFirst()).map { ($1.time - $0.time) * 1000 }
+                let late = zip(gaps, times).filter { gap, frame in
+                    gap > 1000.0 / Double(max(1, frame.fps)) + 1000.0 / 120.0
+                }.count
+                let rates = Set(times.map { $0.fps }).sorted()
+                print("[Benchmark] stage=\(i) submitted=\(submissions[i]) displayed=\(times.count) presentation=\(summary(gaps)) late=\(late) maxMs=\(gaps.max() ?? 0) targetFPS=\(rates)")
                 print("[Benchmark] stage=\(i) cpu=\(summary(cpu[i])) gpu=\(summary(gpu[i])) interval=\(summary(intervals[i])) thermal=\(ProcessInfo.processInfo.thermalState.rawValue)")
             }
             return 0
@@ -49,7 +52,7 @@ final class FrameBenchmark {
         intervals[stage].append((time - last) * 1000)
     }
 
-    func observe(_ drawable: any CAMetalDrawable, submitted: Double) {
+    func observe(_ drawable: any CAMetalDrawable, submitted: Double, targetFPS: Int) {
         guard enabled, !finished, submitted - start < 55 else { return }
         let index = stage(submitted)
         if let index { submissions[index] += 1 }
@@ -58,7 +61,7 @@ final class FrameBenchmark {
             guard timestamp > 0 else { return }
             Task { @MainActor in
                 FrameBenchmark.shared.timeline.append(timestamp)
-                if let index { FrameBenchmark.shared.presented[index].append(timestamp) }
+                if let index { FrameBenchmark.shared.presented[index].append((timestamp, targetFPS)) }
             }
         }
     }
